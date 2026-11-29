@@ -172,6 +172,26 @@ test("非法页面参数指向它的声明，非正高度固化为无限", () =>
     }
 });
 
+test("布局结果不能改写默认纸张、显式页首或调用者提供的分页参数", () => {
+    for (const source of ["1", "@page(width=320px) 1"]) {
+        assert(!Reflect.set(compileValid(source).layout.pages[0].config, "width", 123), "page config must reject writes");
+    }
+
+    const config = normalizePageConfig({ width: 400, height: 110 });
+    const { pages } = paginateLayoutLines([{ pageStart: { config, justify: true } }, {}], () => ({ height: 15, gap: 5 }));
+    deepStrictEqual(pages.length, 2);
+    config.width = 300;
+    deepStrictEqual(pages[0].config.width, 400);
+    assert(pages[0].config === pages[1].config && Object.isFrozen(pages[0].config), "automatic sheets share one immutable snapshot");
+});
+
+test("序列化 page 后，极小 px 和 em 长度仍可无损读回", () => {
+    const source = "@set(fontsize=20px) @page(left=0.0000001px, right=0.0000001em) 1";
+    const parsed = compileValid(source);
+    const restored = compileValid(parsed.ast.toString(source));
+    deepStrictEqual(restored.layout.pages[0].config, parsed.layout.pages[0].config);
+});
+
 test("有限高度的页面把系统分页并分配行间距", () => {
     const paged = layoutOf(`
 @page(width=200px, height=80px, top=10px, bottom=10px, left=20px, right=20px) @set(br.gap=5px)
@@ -211,31 +231,39 @@ test("首页惰性开启：配置和注释不占页，显式页、空格文本�
     expectCompileError("@page(width=240px) @page(left=210px)", "E_INVALID_PAGE_CONFIG");
 });
 
-test("一次覆盖只影响新页，自动或显式分页后恢复版心、页码和小节号", () => {
+test("once 不改写默认值；自动续页沿用版心和编号，下一次显式开页才读默认值", () => {
     const first = '@page(width=240px,height=80px,left=10px,right=10px,top=10px,bottom=20px,numbering="1/1",barNumbering="(1)",fillRatio=-1)';
     const once = '@page(width=320px,left=40px,numbering="",barNumbering="",once=true)';
-    for (const boundary of ["@br()", "@page()"]) {
-        const layout = compileValid(`${first} 1 2 | ${once} 3 4 | ${boundary} 5 6 |`).layout;
-        deepStrictEqual(layout.pages.map(p => p.bounds.w), [240, 320, 240]);
-        const notes = layout.objects.filter(n => !n.T.isZero());
-        assert(nearly(notes[0].box.x, notes[4].box.x) && nearly(notes[2].box.x - notes[0].box.x, 30),
-            "horizontal layout must use the current sheet's left margin");
-        const bars = layout.objects.filter(n => n.kind === "bar");
-        assert(nearly(bars[0].box.x, bars[2].box.x) && nearly(bars[1].box.x - bars[0].box.x, 80),
-            "stretched rows must use each sheet's available width");
-        const texts = layout.attachments.flatMap(attachmentCommands).filter(c => c.kind === "text").map(c => c.text);
-        deepStrictEqual(texts.sort(), ["(3)", "1/3", "3/3"]);
+    const layout = compileValid(`${first} 1 | ${once} 2 | @br() 3 | @page() 4 |`).layout;
+    deepStrictEqual(layout.pages.map(p => p.bounds.w), [240, 320, 320, 240]);
+    for (const [kind, shift] of [["note", 30], ["bar", 80]] as const) {
+        const [a, b, c, d] = layout.objects.filter(n => n.kind === kind).map(n => n.box.x);
+        assert(nearly(b - a, shift) && nearly(c, b) && nearly(d, a), `${kind} must follow the active margins`);
     }
+    const texts = layout.attachments.flatMap(attachmentCommands).filter(c => c.kind === "text").map(c => c.text);
+    deepStrictEqual(texts.sort(), ["(4)", "1/4", "4/4"]);
 });
 
-test("歌词使一次性覆盖提早到期，没有新增占用时不再重复放置和测量", () => {
-    const lowered = lower(`@page(height=180px,top=4px,bottom=4px) 1 |
-@page(once=true,width=320px,height=72px)
+test("page 与 @set 共用作用域默认值，只写回显式参数并保留长度单位", () => {
+    const { pages } = compileValid(`@set(fontsize=20px, page.width=800px)
+@page(30em) 1 { @page(width=400px) 2 @page() 3 }
+@set(fontsize=24px) @page() 4 @set(page.once=true) @page(width=320px) 5 @page() 6`).layout;
+    deepStrictEqual(pages.map(p => p.bounds.w), [600, 400, 400, 720, 320, 720]);
+});
+
+test("同列最后一条 @page 整份生效，不合并不同声部的参数", () => {
+    const { pages } = compileValid("@page(width=800px) @stack({1 @page(width=600px) 2},{3 @page(left=20px) 4}) @page() 5").layout;
+    deepStrictEqual(pages.map(p => [p.config.width, p.config.marginLeft]), [[800, 40], [800, 20], [800, 40]]);
+});
+
+test("歌词撑高只重排一次，自动续页沿用页高和编号，显式开页恢复默认值", () => {
+    const lowered = lower(`@page(height=78px,top=4px,bottom=4px,barNumbering="(1)") 1 |
+@page(once=true,height=72px,barNumbering="")
 N: 2 |
 L: long
 L: line
 
-3 | @br() 4 | @br() 5 | @br() 6 |`);
+3 | @br() 4 | @page() 5 | @br() 6 |`);
     const passes: number[][] = [];
     const probe: LayoutAttachment = {
         layer: "foreground",
@@ -245,64 +273,37 @@ L: line
         },
     };
     lowered.attachments.push(probe);
-    layoutDocument(lowered, layoutContext);
-    deepStrictEqual(passes, [[0, 1, 3], [0, 1, 2]]);
+    const { pages, attachments } = layoutDocument(lowered, layoutContext);
+    deepStrictEqual(passes, [[0, 1, 3, 4], [0, 1, 2, 4]]);
+    deepStrictEqual(pages.map(p => p.bounds.h), [78, 72, 72, 78]);
+    const numbers = attachments.find(a => a.kind === "bar-number")!.regions;
+    deepStrictEqual(numbers.map(r => r.line), [4, 5]);
+    const last = pages.at(-1)!;
+    assert(numbers.every(r => r.y >= last.bounds.y + last.config.marginTop - 1e-6), "bar numbers must fit the restored page");
 });
 
-test("普通页和 once 页均保留已测占用，并为第二次增高的附件继续重排", () => {
-    for (const [once, after, expected] of [[true, 19, [4, 3]], [true, 56, [4, 3, 2]], [false, 56, [4, 3, 2]]] as const) {
-        const lowered = lower(`@page(height=180px,top=4px,bottom=4px) @page(once=${once},width=320px,height=72px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() 4`);
+test("附件缩小时保留已测占用，再次增高时继续分页", () => {
+    for (const [after, expected] of [[19, [3, 2]], [56, [3, 2, 1]]] as const) {
+        const lowered = lower("@page(height=72px,top=4px,bottom=4px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() 4");
         const ends: number[] = [];
         const track = lowered.rootTrack;
         const probe: LayoutAttachment = {
             layer: "foreground",
             createGeometry({ pages, getVisualAxis }) {
-                const end = pages[1].lineEnd;
+                const end = pages[0].lineEnd;
                 ends.push(end);
-                assert(ends.length <= expected.length, "the once-page boundary must settle");
-                const region = { line: 1, track, x: 0, w: 1, y: getVisualAxis(1, track) - 9, h: end === 4 ? 40 : after };
+                assert(ends.length <= expected.length, "pagination must stop when the attachment needs no more space");
+                const region = { line: 0, track, x: 0, w: 1, y: getVisualAxis(0, track) - 9, h: end === 3 ? 40 : after };
                 return { regions: [region], paint() {} };
             },
         };
         lowered.attachments.push(probe);
         const layout = layoutDocument(lowered, layoutContext);
         deepStrictEqual(ends, expected);
-        const { bounds, config } = layout.pages[1];
+        const { bounds, config } = layout.pages[0];
         const [mark] = layout.attachments[0].regions;
         assert(mark.y + mark.h <= bounds.y + bounds.h - config.marginBottom, "the final mark must fit its page");
     }
-});
-
-test("仅有封页参数的 once 页与自动续页共用版心", () => {
-    const { pages } = compileValid("@page(height=72px,top=4px,bottom=4px) 1 @page(once=true,justify=false) 2 @br() 3 @br() 4").layout;
-    assert(pages.length > 2 && pages.every(p => p.config === pages[0].config), "a control-only boundary must not split a horizontal alignment section at automatic overflow");
-});
-
-test("歌词使一次性覆盖提早到期时，恢复的小节号也须在新页版心内", () => {
-    const layout = compileValid(`@page(height=72px, top=4px, bottom=4px, barNumbering="(1)") 1 |
-@page(once=true, barNumbering="")
-N: 2 |
-L: long
-L: line
-
-3 | @br() 4 | @br() 5 | @br() 6 |`).layout;
-    const restored = layout.attachments.find(a => a.kind === "bar-number")!.regions;
-    assert(restored.some(r => r.line === 2), "the first line moved by the lyrics must regain its bar number");
-    for (const r of restored) {
-        const p = layout.pages.find(p => p.lineStart <= r.line! && r.line! < p.lineEnd)!;
-        assert(r.y >= p.bounds.y + p.config.marginTop - 1e-6, "a restored number must reserve space on its own page");
-    }
-});
-
-test("once 小节号消失后不能拿旧行高判定新页溢出", () => {
-    const layout = compileValid(`@page(height=31px, top=4px, bottom=4px) 1 |
-@page(once=true, height=78px, barNumbering="(1)")
-N: 2 |
-L: long
-L: line
-
-3 | @br() 4 |`).layout;
-    deepStrictEqual(layout.pages.map(p => p.bounds.h), [31, 78, 31, 31]);
 });
 
 test("放不下的内容和无效的版心各自报错", () => {
@@ -323,6 +324,7 @@ test("未请求编号时不登记附件；同列的编号设置抵消后不生�
     deepStrictEqual(lower("@page(width=320px) 1 | @br() 2 |").attachments, []);
     const { layout } = compileValid('@stack({1 | @page(numbering="1", barNumbering="(1)") 2 |}, {3 | @page(numbering="", barNumbering="") 4 |})');
     deepStrictEqual(layout.attachments, []);
+    deepStrictEqual(compileValid('@page(barNumbering="1") 1 | @page(barNumbering="") 2 |').layout.attachments, []);
 });
 
 test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边距带内", () => {
@@ -434,7 +436,7 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
 test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {
     const page = normalizePageConfig({ height: 100, marginTop: 10, marginBottom: 10 });
     const gaps = [5, 5, 5, 5];
-    const start = (config: typeof page, justify = true) => ({ config, continuation: config, justify });
+    const start = (config: typeof page, justify = true) => ({ config, justify });
     const paginate = (heights: number[], starts: (ReturnType<typeof start> | undefined)[], gaps: number[]) =>
         paginateLayoutLines(heights.map((_, i) => ({ pageStart: starts[i] })), i => ({ height: heights[i], gap: gaps[i] }));
     for (const justify of [true, false]) {

@@ -15,7 +15,7 @@ import type {
     TimeLineEvent,
 } from "../layout/types.js";
 import type { Track } from "../lowering/track.js";
-import type { LineGap, PageDirective } from "../layout/page.js";
+import type { LineGap, PageStart } from "../layout/page.js";
 import type { AccidentalMemory } from "../lowering/accidentalMemory.js";
 import type { PlaybackEmitter, PlaybackState } from "../playback/types.js";
 import type { Painter } from "../render/types.js";
@@ -48,8 +48,8 @@ export const DEFAULT_PROGRAM = 0;
 
 /** 每个事件的可选语义声明；核心字段与函数私有的 @ 键分开 */
 export interface TemporalAddon {
-    /** 显式页首，或本行与上一行的间距（px）；同列边界合并，同轨连续边界分别执行。 */
-    breakBefore?: PageDirective | LineGap;
+    /** 同列只切一次：有页首取最后一条，否则行距 gap/minGap（px）分别取最大值。同轨连续边界分别执行。 */
+    breakBefore?: PageStart | LineGap;
     [key: `@${string}`]: unknown;
 }
 

@@ -17,17 +17,16 @@ import {
 } from "./model.js";
 import {
     DEFAULT_PAGE_CONFIG,
-    isPageDirective,
+    isPageStart,
     paginateLayoutLines,
     PageLayoutError,
-    resolvePageStart,
+    validatePageStart,
     type PageConfig,
-    type PageDirective,
-    type LineGap,
     type PageStart,
+    type LineGap,
     type DocumentLayoutPage,
 } from "./page.js";
-import { isLayoutAttachment, LineAttachments } from "./types.js";
+import { isLayoutAttachment, LineAttachmentFactory } from "./types.js";
 import { liftInto, rangeColumns, resolveRange, type QueryLine } from "./range.js";
 import { TranslatingPainter } from "../render/translate.js";
 import type {
@@ -67,12 +66,13 @@ type Overhangs = Map<Track, Extent>[];
 
 interface Placement {
     context: BaseAttachmentContext;
-    recheck?: boolean; // 后置平移前，分页或横排变化仍需在未平移位置测量
+    recheck?: boolean; // 分页变化后，须在施加后置平移前重新测量附件占用
 }
 
 /** breakBefore 为本行与上一行的间距，同列多个换行已逐项取较大值 */
 interface LayoutLine {
     hostExtents: Map<Track, Extent>;
+    config: Readonly<PageConfig>;
     breakBefore?: LineGap;
     pageStart?: PageStart;
     /** lowering 的结果只保留看得见的列 */
@@ -216,7 +216,7 @@ export function layoutDocument(
     const { lines, lineOf } = splitLayoutLines(result);
     const layoutAttachments: LayoutAttachment[] = [];
     for (const attachment of result.attachments) {
-        if (attachment instanceof LineAttachments) layoutAttachments.push(...attachment.create(result, lineOf, lines));
+        if (attachment instanceof LineAttachmentFactory) layoutAttachments.push(...attachment.create(result, lineOf, lines));
         else if (isLayoutAttachment(attachment)) layoutAttachments.push(attachment);
     }
     const lift = liftInto(result.rootTrack);
@@ -286,7 +286,7 @@ export function layoutDocument(
     const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, lineOf, options));
     const views = horizontal.map(line => line.view);
     for (const attachment of documentAttachments) attachment.prepareHorizontal?.(views, context);
-    function placeHorizontal(start: number, end: number, page: PageConfig) {
+    function placeHorizontal(start: number, end: number, page: Readonly<PageConfig>) {
         const width = page.width - page.marginLeft - page.marginRight;
         const regions = horizontal.slice(start, end).map(line => line.layout(width, page.fillRatio));
         if (end - start > 1) alignHorizontalBars(views.slice(start, end), regions, width);
@@ -294,16 +294,15 @@ export function layoutDocument(
             for (const column of views[i].columns) for (const node of column) node.box.x += page.marginLeft;
         }
     }
-    // midi 导入进行自动断行的快通道
-    if (options.horizontalOnly) {
-        if (options.horizontalOnly === "natural") {
-            for (const line of horizontal) line.layout(Infinity);
-        } else {
-            for (let start = 0, end; start < lines.length; start = end) {
-                for (end = start + 1; end < lines.length && !lines[end].pageStart; end++);
-                placeHorizontal(start, end, lines[start].pageStart?.config ?? DEFAULT_PAGE_CONFIG);
-            }
+    if (options.horizontalOnly === "natural") {
+        for (const line of horizontal) line.layout(Infinity);
+    } else {
+        for (let start = 0, end; start < lines.length; start = end) {
+            for (end = start + 1; end < lines.length && !lines[end].pageStart; end++);
+            placeHorizontal(start, end, lines[start].config);
         }
+    }
+    if (options.horizontalOnly) {
         return {
             diagnostics: result.diagnostics,
             objects,
@@ -329,16 +328,13 @@ export function layoutDocument(
         const { gap = 0, minGap = 0 } = line.breakBefore ?? {};
         return { ...solved, gap: Math.max(gap - (top < Infinity ? Math.max(0, top) : 0), Math.min(gap, minGap)) };
     };
-    const bare = lines.map((_, i) => measureLine(i));
-    const expanded = new Map<number, typeof bare[number]>();
-    const sections = new Array<Pick<DocumentLayoutPage, "lineStart" | "lineEnd" | "config">>(lines.length);
-    const rowAt = (i: number, config: PageConfig) => sections[i]?.config === config ? expanded.get(i) ?? bare[i] : bare[i];
+    const rows = lines.map((_, i) => measureLine(i));
     const placeVertically = (reserved: Overhangs, dirty: ReadonlySet<number>): Placement => {
-        for (const i of dirty) expanded.set(i, measureLine(i, reserved[i]));
+        for (const i of dirty) rows[i] = measureLine(i, reserved[i]);
         const before = pages;
         let lineTops: number[];
         try {
-            ({ pages, lineTops } = paginateLayoutLines(lines, rowAt, i => sections[i]?.lineEnd));
+            ({ pages, lineTops } = paginateLayoutLines(lines, i => rows[i]));
         } catch (error) {
             if (!(error instanceof PageLayoutError)) throw error;
             // 用溢出的元素的 span 构成 Error
@@ -360,24 +356,8 @@ export function layoutDocument(
             }
             throw error;
         }
-        // 显式页首与页面设置在本轮固定；页尾不动，横排分段也不会变。
         const repaginated = before.length !== pages.length || pages.some((page, i) => page.lineEnd !== before[i].lineEnd);
-        for (let p = 0; repaginated && p < pages.length;) {
-            const { lineStart, config } = pages[p];
-            let end = pages[p++].lineEnd;
-            while (p < pages.length && !lines[end].pageStart && pages[p].config === config) end = pages[p++].lineEnd;
-            const old = sections[lineStart];
-            if (old?.lineStart === lineStart && old.lineEnd === end && old.config === config) continue;
-            placeHorizontal(lineStart, end, config);
-            for (let i = lineStart; i < end; i++) {
-                if (reserved[i] && sections[i]?.config !== config) {
-                    delete reserved[i];
-                    expanded.delete(i);
-                }
-            }
-            sections.fill({ lineStart, lineEnd: end, config }, lineStart, end);
-        }
-        const visualAxisOf = (line: number, track: Track) => lineTops[line] + ((expanded.get(line) ?? bare[line]).axes.get(track) ?? 0);
+        const visualAxisOf = (line: number, track: Track) => lineTops[line] + (rows[line].axes.get(track) ?? 0);
         lines.forEach(({ columns }, i) => {
             for (const column of columns) for (const node of column) {
                 node.box.y = visualAxisOf(i, node.track) - node.box.visualAxis;
@@ -385,7 +365,7 @@ export function layoutDocument(
             }
         });
 
-        const frame = { pageOfLine: (i: number) => sections[i].config, pages };
+        const frame = { pageOfLine: (i: number) => lines[i].config, pages };
         return { context: attachmentContext(context, domain, frame, visualAxisOf), recheck: repaginated };
     };
 
@@ -476,37 +456,37 @@ function arrangeDecorations(node: VisualTemporalNode) {
  * 同列边界只切一次。控制事件也获得行号，但不进入可见列；自动分页不改变谱面行。
  */
 function splitLayoutLines(result: LoweringResult) {
-    const createLine = (): LayoutLine => ({
+    const createLine = (config: Readonly<PageConfig>): LayoutLine => ({
+        config,
         columns: [],
         hostExtents: new Map(),
     });
 
     const lines: LayoutLine[] = [];
     const indices = new WeakMap<TimeLineEvent, number>();
-    let currentLine = createLine();
-    let base = DEFAULT_PAGE_CONFIG;
-    const pages: PageDirective[] = [];
+    let currentLine = createLine(DEFAULT_PAGE_CONFIG);
     const latestEnd = new Fraction(), end = new Fraction();
     let sustained: TemporalNodeBase | undefined;
 
     for (const column of result.columns) {
-        pages.length = 0;
+        let page: PageStart | undefined;
         let gap: LayoutLine["breakBefore"];
         for (const node of column) {
             const br = node.addon?.breakBefore;
             if (!br) continue;
-            if (isPageDirective(br)) pages.push(br);
+            if (isPageStart(br)) page = br;
             else gap = gap ? { gap: Math.max(gap.gap, br.gap), minGap: Math.max(gap.minGap, br.minGap) } : br;
         }
-        if (pages.length || gap) {
+        if (page || gap) {
             if (sustained && latestEnd.compare(column.t) > 0) throw Diagnostic.error.BreakInsideEvent(sustained.ast.sourceSpan);
-            if (!pages.length || lines.length || currentLine.columns.length || currentLine.pageStart) {
+            if (!page || lines.length || currentLine.columns.length || currentLine.pageStart) {
                 lines.push(currentLine);
-                currentLine = createLine();
+                currentLine = createLine(currentLine.config);
             }
-            if (pages.length) {
-                currentLine.pageStart = resolvePageStart(base, pages);
-                base = currentLine.pageStart.continuation;
+            if (page) {
+                validatePageStart(page);
+                currentLine.pageStart = page;
+                currentLine.config = page.config;
             } else currentLine.breakBefore = gap;
         }
         const visibleColumn: VisualTemporalNode[] = [];
@@ -825,7 +805,7 @@ function layoutSubdomainBlock(
 
     const positions = members.map(member => ({ x: member.box.x, y: 0 }));
     let solved!: VerticalSolution;
-    const localPage = { ...DEFAULT_PAGE_CONFIG, width, marginLeft: 0, marginRight: 0 };
+    const localPage = Object.freeze({ ...DEFAULT_PAGE_CONFIG, width, marginLeft: 0, marginRight: 0 });
     const blockContext = attachmentContext(context, domain, { pageOfLine: () => localPage, pages: [] },
         (_line, track) => solved.axes.get(track) ?? 0);
     const { items, layoutItems } = placeAndMeasure(domain, reserved => {

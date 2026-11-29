@@ -39,10 +39,13 @@ test("休止普通主体覆盖整条图形的命中和起播，隐藏边界不�
     assert.deepEqual(playbackRegionAt(navigation, 9), region);
 });
 
-test("点击页码仍可跳回首次启用页码的 @page", () => {
+test("点击页码跳回实际启用编号的 @page", () => {
     const declaration = '@page(numbering="1/1")';
-    for (const [other, count] of [['@page(left=12px)', 2], ['@page(once=true,numbering="")', 1]]) {
-        const source = `@page(width=300px) @stack({1 ${declaration} 2},{3 ${other} 4}) @page() 5`;
+    for (const [source, count] of [
+        [`${declaration} @page(left=12px) 1`, 2],
+        [`${declaration} @page(numbering="") 1`, 1],
+        [`@stack({1 @page(left=12px) 2},{3 ${declaration} 4}) @page() 5`, 1],
+    ]) {
         const compiled = compileScore(source);
         const navigation = createPreviewNavigationMap(compiled);
         const { regions } = compiled.layout.attachments.find(a => a.kind === "page-number");

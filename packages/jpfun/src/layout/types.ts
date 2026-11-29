@@ -92,7 +92,7 @@ export type LayoutRange = readonly [from: LayoutHost, to: LayoutHost];
 
 /** attachment 根据当前视觉轴生成几何时需要的完整页面信息 */
 export interface AttachmentLayoutContext extends LayoutPrepareContext {
-    pageOfLine(line: number): PageConfig;
+    pageOfLine(line: number): Readonly<PageConfig>;
     pages: readonly DocumentLayoutPage[];
     lines: readonly Omit<HorizontalLineView, "registerHorizontalLayoutHook">[]; // 已完成横向求解的时间列拓扑与主体
     getVisualAxis(line: number, track: Track): number;
@@ -267,10 +267,14 @@ export function isLayoutAttachment(attachment: LoweringAttachment): attachment i
     return typeof (attachment as Partial<LayoutAttachment>).createGeometry === "function";
 }
 
-/** 保留附件声明顺序；依赖行号的派生物只放入本轮 layout 的列表。 */
-export class LineAttachments implements LoweringAttachment {
+/**
+ * 用于切行后才能确定的附件，例如自动连梁的端点分组、需要显示的页码和行首小节号。
+ * Lowering 只登记工厂，不生成这些附件。每次布局切行后、分配附件子域前，
+ * 引擎按登记顺序调用 create，把返回的零个或多个附件放到本轮列表的对应位置，不写回时间流。
+ */
+export class LineAttachmentFactory implements LoweringAttachment {
     readonly sourceSpan = undefined;
-    constructor(readonly create: (result: LoweringResult, lineOf: LineOf, lines: readonly { pageStart?: PageStart }[]) => LayoutAttachment[]) {}
+    constructor(readonly create: (result: LoweringResult, lineOf: LineOf, lines: readonly { config: Readonly<PageConfig>; pageStart?: PageStart }[]) => LayoutAttachment[]) {}
     readonly register = (result: LoweringResult) => { result.attachments.push(this); };
 }
 

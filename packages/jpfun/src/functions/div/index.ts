@@ -1,7 +1,7 @@
 import { ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass, functionAddonKey } from "../ASTtypes.js";
 import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler, LayoutHost, LayoutPoint } from "../../layout/types.js";
-import { LineAttachments } from "../../layout/types.js";
+import { LineAttachmentFactory } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { createAutomaticBeamAttachments } from "../beam/auto.js";
@@ -209,7 +209,7 @@ class DivFunction extends ASTFunctionNode {
         return [];
     }
 
-    private static beams = new LineAttachments(createAutomaticBeamAttachments);
+    private static beams = new LineAttachmentFactory(createAutomaticBeamAttachments);
 
     content: ASTNodeBase;
     n: number;

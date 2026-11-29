@@ -1,6 +1,6 @@
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { DEFAULT_PAGE_CONFIG, PAGE_NUMBER_FONT_SIZE, type PageDirective } from "../../layout/page.js";
-import { LineAttachments } from "../../layout/types.js";
+import { DEFAULT_PAGE_CONFIG, PAGE_NUMBER_FONT_SIZE, type PageStart } from "../../layout/page.js";
+import { LineAttachmentFactory } from "../../layout/types.js";
 import { TemporalNodeBase } from "../temporal.js";
 import type {
     AttachmentGeometry,
@@ -24,6 +24,7 @@ import {
 } from "../ASTtypes.js";
 
 const px = (value: number): LengthValue => ({ value, unit: "px" });
+const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
 
 const PAGE_NUMBER_STYLE: TextStyle = { fontSize: PAGE_NUMBER_FONT_SIZE, textAlign: "center", fill: "#606060" };
 
@@ -59,16 +60,15 @@ class PageNumberAttachment implements LayoutAttachment {
     }
 }
 
-const pageNumbers = new LineAttachments((_result, _lineOf, lines) => {
+const pageNumbers = new LineAttachmentFactory((_result, _lineOf, lines) => {
     for (const { pageStart } of lines) {
-        if (pageStart?.numberingSpan) return [new PageNumberAttachment(pageStart.numberingSpan)];
+        if (pageStart?.config.numbering) return [new PageNumberAttachment(pageStart.sourceSpan)];
     }
     return [];
 });
-const barNumbers = new LineAttachments((result, lineOf, lines) =>
-    lines.some(({ pageStart: p }) => p && (p.config.barNumbering || p.continuation.barNumbering)) ? collectBarNumbers(result, lineOf) : []);
+const barNumbers = new LineAttachmentFactory(collectBarNumbers);
 
-class PageFunction extends ASTFunctionNode implements PageDirective {
+class PageFunction extends ASTFunctionNode implements PageStart {
     static override def = {
         name: ["page"],
         description: "开启一页，可同时改变页面设置",
@@ -80,7 +80,7 @@ class PageFunction extends ASTFunctionNode implements PageDirective {
     numbering="1/1", barNumbering="(1)"
 )
 ~~~
-文档开头的 \`@page\` 开启首页，以后每次调用新开一页。未写的设置继承；\`once=true\` 仅覆盖新开的一页。行距由 \`@br\` 设置。`,
+文档开头的 \`@page\` 开启首页，以后每次调用新开一页。未写的参数取当前作用域的默认值；\`once=true\` 不改写这些默认值。自动续页沿用当前页面设置。行距由 \`@br\` 设置。`,
         allowExtraArgs: false,
         args: [
             { name: "width", description: "页面宽度，须大于左右页边距之和", type: "length" as const, default: px(DEFAULT_PAGE_CONFIG.width) },
@@ -94,14 +94,13 @@ class PageFunction extends ASTFunctionNode implements PageDirective {
             { name: "font", description: "页码/小节号字体，空值沿用当前字体设置", type: "string" as const, default: "" },
             { name: "fillRatio", description: "自然宽度达到该比例后撑满", type: "number" as const, default: DEFAULT_PAGE_CONFIG.fillRatio },
             { name: "justify", description: "结束上一页时是否分配剩余高度", type: "boolean" as const, default: true },
-            { name: "once", description: "设置只对新开的一页有效，下次手动或自动分页时恢复", type: "boolean" as const, default: false },
+            { name: "once", description: "只用于本次调用，不改写后续 @page 的默认参数", type: "boolean" as const, default: false },
         ] as const satisfies FunctionArgDef[],
     };
 
-    readonly patch: Partial<PageConfig> = {};
-    readonly currentFont: string;
-    readonly justify?: boolean;
-    readonly once?: boolean;
+    readonly config: Readonly<PageConfig>;
+    readonly justify: boolean;
+    private readonly sourceArgs: string[] = [];
 
     constructor(
         sourceSpan: SourceSpan,
@@ -110,35 +109,34 @@ class PageFunction extends ASTFunctionNode implements PageDirective {
         parent: ASTNodeBase | null = null,
     ) {
         super(sourceSpan, parent);
-        this.currentFont = ctx.variables.font;
-        for (const [i, arg] of PageFunction.def.args.entries()) {
-            const name = arg.name.toLowerCase();
-            // 与普通函数相同的查找顺序，但缺省项留到按谱面顺序继承，而非用内置默认值填满。
-            const raw = args.get(name) ?? args.get(i) ?? ctx.variables[`page.${name}`];
-            if (raw === undefined) continue;
-            if (arg.type === "length") {
-                const value = ctx.length2px(raw);
-                if (!Number.isFinite(value) || (arg.name !== "height" && value < 0))
-                    throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的尺寸必须有限，边距不能为负", sourceSpan);
-                switch (arg.name) {
-                    case "width":  this.patch.width = value; break;
-                    case "height": this.patch.height = value <= 0 ? Infinity : value; break;
-                    case "top":    this.patch.marginTop = value; break;
-                    case "bottom": this.patch.marginBottom = value; break;
-                    case "left":   this.patch.marginLeft = value; break;
-                    case "right":  this.patch.marginRight = value; break;
-                }
-            } else if (arg.type === "string") {
-                if (arg.name === "font") this.patch.numberingFont = raw || this.currentFont;
-                else this.patch[arg.name] = raw;
-            } else if (arg.type === "number") this.patch[arg.name] = raw;
-            else this[arg.name] = raw;
+        const values = this.getArgValue(args, ctx) as [
+            LengthValue, LengthValue, LengthValue, LengthValue, LengthValue, LengthValue,
+            string, string, string, number, boolean, boolean,
+        ];
+        const [w, h, top, bottom, left, right, numbering, barNumbering, font, fillRatio, justify, once] = values;
+        const [width, height, marginTop, marginBottom, marginLeft, marginRight] =
+            [w, h, top, bottom, left, right].map(length => ctx.length2px(length));
+        if (!Number.isFinite(height) || ![width, marginTop, marginBottom, marginLeft, marginRight].every(n => Number.isFinite(n) && n >= 0))
+            throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的尺寸必须有限，边距不能为负", sourceSpan);
+        const numberingFont = font || (numbering || barNumbering ? ctx.variables.font : "");
+        this.config = Object.freeze({ width, height: height <= 0 ? Infinity : height, marginTop, marginBottom, marginLeft, marginRight, numbering, barNumbering, numberingFont, fillRatio });
+        this.justify = justify;
+
+        for (const [i, { name }] of PageFunction.def.args.entries()) {
+            const argName = name.toLowerCase(), key = `page.${argName}`;
+            const supplied = args.has(i) || args.has(argName);
+            if (!supplied && ctx.variables[key] === undefined) continue;
+            const value = values[i];
+            if (supplied && !once) ctx.setVariable(key, value);
+            const text = typeof value === "string" ? quoteSourceString(value)
+                : typeof value === "object" ? `${decimal.format(value.value)}${value.unit}` : value;
+            this.sourceArgs.push(`${name}=${text}`);
         }
     }
 
     override loweringEnter(ctx: LoweringContext) {
-        if (this.patch.numbering) ctx.deferFinalize(pageNumbers.register);
-        if (this.patch.barNumbering) ctx.deferFinalize(barNumbers.register);
+        if (this.config.numbering) ctx.deferFinalize(pageNumbers.register);
+        if (this.config.barNumbering) ctx.deferFinalize(barNumbers.register);
         const node = new TemporalNodeBase();
         node.ast = this;
         node.mergeKey = -1;
@@ -147,15 +145,7 @@ class PageFunction extends ASTFunctionNode implements PageDirective {
     }
 
     override toString() {
-        const args = Object.entries(this.patch).map(([key, value]) => {
-            if (typeof value === "string") return `${key === "numberingFont" ? "font" : key}=${quoteSourceString(value)}`;
-            if (key === "fillRatio") return `${key}=${value}`;
-            const name = key.startsWith("margin") ? key.slice(6).toLowerCase() : key;
-            return `${name}=${Number.isFinite(value) ? value : 0}px`;
-        });
-        if (this.justify !== undefined) args.push(`justify=${this.justify}`);
-        if (this.once !== undefined) args.push(`once=${this.once}`);
-        return `@page(${args.join(", ")})`;
+        return `@page(${this.sourceArgs.join(", ")})`;
     }
 }
 

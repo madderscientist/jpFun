@@ -11,6 +11,7 @@ import type {
     LayoutAttachment,
     LayoutBox,
     LineOf,
+    PageConfig,
 } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 
@@ -20,7 +21,8 @@ import type { Painter, TextStyle } from "../../render/types.js";
  * 小节边界仅在正时值事件之后遇到 ANCHOR_KEY 时推进（兼容 @rest 补入的虚拟边界，且曲首 |: 不多计）；
  * 若上一行末尾未写小节线，当前小节跨行延续，新行行首因 measureRecorded 为 true 不重复标号。
  */
-export function collectBarNumbers(result: LoweringResult, lineOf: LineOf) {
+export function collectBarNumbers(result: LoweringResult, lineOf: LineOf, lines: readonly { config: Readonly<PageConfig> }[]) {
+    if (!lines.some(line => line.config.barNumbering)) return [];
     const items: { line: number; number: number }[] = [];
     const measureStart = new Fraction();
     let measureNumber = 1;
@@ -37,7 +39,7 @@ export function collectBarNumbers(result: LoweringResult, lineOf: LineOf) {
         } else if (column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
             const line = lineOf(column[0]);
             if (line !== lastLine) {
-                if (lastLine >= 0 && !measureRecorded) items.push({ line, number: measureNumber });
+                if (lastLine >= 0 && !measureRecorded && lines[line].config.barNumbering) items.push({ line, number: measureNumber });
                 lastLine = line;
             }
             measureRecorded = true;
@@ -139,9 +141,8 @@ class BarNumberAttachment implements LayoutAttachment {
     ) {}
 
     createGeometry(context: AttachmentLayoutContext): AttachmentGeometry {
-        const draws = this.items.flatMap(({ line, number }) => {
+        const draws = this.items.map(({ line, number }) => {
             const page = context.pageOfLine(line);
-            if (!page.barNumbering) return [];
             const firstCol = context.lines[line].columns[0];
             // 选取行首列中视觉轴最靠上的宿主，确保小节号只挂在最顶层声部上方
             const topHost = firstCol.reduce((top, host) =>
@@ -164,7 +165,7 @@ class BarNumberAttachment implements LayoutAttachment {
                 ? topHost.box.y + port.y
                 : Math.min(ref.box.y, context.getVisualAxis(line, ref.track) - fontSize * 0.5);
             const baselineY = topY - fontSize * 0.04;
-            return [{
+            return {
                 text,
                 x,
                 y: baselineY,
@@ -177,7 +178,7 @@ class BarNumberAttachment implements LayoutAttachment {
                     line,
                     track: topHost.track,
                 },
-            }];
+            };
         });
 
         return {

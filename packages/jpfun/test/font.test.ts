@@ -97,22 +97,20 @@ test("empty text font overrides the function preset and falls back to the catego
 });
 
 test("page font precedence and serialization", () => {
-    for (const [settings, explicit, expected] of [
-        ["", "", "sans-serif"],
-        ['@set(font="")', ', font=""', "sans-serif"],
-        ['@set(font="Global")', "", "Global"],
-        ['@set(font="Global", page.font="Function")', "", "Function"],
-        ['@set(font="Global", page.font="Function")', ', font=""', "Global"],
-        ['@set(font="Global", page.font="Function")', ', font="Explicit"', "Explicit"],
-    ]) {
+    for (const [settings, explicit, expected, restoredFonts] of [
+        ["", "", "sans-serif", ["Earlier", "Earlier"]],
+        ['@set(font="Global")', "", "Global", ["Earlier", "Earlier"]],
+        ['@set(font="Global", page.font="Function")', "", "Function", ["Function", "Function"]],
+        ['@set(font="Global", page.font="Function")', ', font=""', "Global", ["Global", "Later"]],
+        ['@set(font="Global", page.font="Function")', ', font="Explicit"', "Explicit", ["Explicit", "Explicit"]],
+    ] as const) {
         const source = `${settings} @page(numbering="page 1"${explicit}) 3`;
         const compiled = compileScore(source);
         strictEqual(textsOf(compiled.layout).find(command => command.text === "page 1")?.style.fontFamily, expected);
         const node = compiled.ast.content.find(node => node instanceof ASTFunctionNode && node.callName === "page")!;
         const serialized = node.toString(source);
-        const inherited = !explicit && !settings.includes("page.font");
-        strictEqual(texts(`@page(font="Earlier") ${serialized} 3`)
-            .find(command => command.text === "page 2")?.style.fontFamily, inherited ? "Earlier" : expected);
+        const marks = texts(`${settings} @page(font="Earlier") ${serialized} 3 @set(font="Later") @page() 4`);
+        deepStrictEqual(marks.filter(c => c.text.startsWith("page ")).map(c => c.style.fontFamily), restoredFonts);
     }
 });
 

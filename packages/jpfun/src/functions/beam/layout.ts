@@ -31,7 +31,7 @@ export function createBeamLayoutAttachment(
     return new BeamLayoutAttachment(endPoints, explicit, sourceSpan);
 }
 
-/** 自动分组在收尾阶段读取已经注册的显式 beam 端点 */
+/** 切行后，自动连梁避开已被显式连梁占用的端点 */
 export function collectExplicitBeamEndpoints(
     attachments: readonly LoweringAttachment[],
 ): Set<TemporalNodeBase> {
