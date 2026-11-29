@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compileScore, compilePlayback } from "../../../packages/jpfun/src/index.ts";
+import { compileScore, compilePlayback, lowerScore } from "../../../packages/jpfun/src/index.ts";
 import { loadTinySynth, TinySynthPlayer } from "../tiny-synth.ts";
 import { createMidiBlob } from "../midi-export.ts";
 import { createPlaybackController } from "../playback.ts";
@@ -69,6 +69,7 @@ globalThis.window = {
     AudioContext: AudioContextStub,
     setInterval: () => 1,
     clearInterval() {},
+    setTimeout,
 };
 globalThis.document = {
     createElement: () => new EventTarget(),
@@ -76,7 +77,7 @@ globalThis.document = {
 };
 
 function planOf(source) {
-    return compilePlayback(compileScore(source).lowering);
+    return compilePlayback(lowerScore(source).lowering);
 }
 
 function settingsFor(plan) {
@@ -111,6 +112,7 @@ class ElementStub extends EventTarget {
     replaceChildren() {}
     setAttribute(name, value) { this.attributes[name] = value; }
     matches() { return false; }
+    click() { this.dispatchEvent(new Event("click")); }
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -241,6 +243,23 @@ async function exportedTracks(plan, settings = settingsFor(plan)) {
     assert.equal(blob.type, "audio/midi");
     return [...MidiTrackStub.exported];
 }
+
+test("MIDI export without a valid layout neither installs a playback plan nor clears its error", async context => {
+    const source = "@page(height=36px,top=10px,bottom=10px) 1 2 3 4";
+    assert.throws(() => compileScore(source), error => error.code === "E_PAGE_OVERFLOW");
+    const { controller, elements } = controllerFor(context);
+    controller.setError("请先修复排版错误");
+    MidiTrackStub.exported.length = 0;
+    await controller.downloadMidi(() => planOf(source));
+    const events = MidiTrackStub.exported.flatMap(track => track.events);
+    assert.deepEqual(events.filter(e => e.code === 0x9 && e.value[1] > 0).map(e => e.value[0]), [60, 62, 64, 65]);
+    await assert.rejects(controller.downloadMidi(() => planOf("@up({1 2},3)")), e => e.code === "E_UP_INVALID_CHILD");
+    assert.equal(controller.hasPlan, false);
+    assert.equal(elements.get("#playbackToggle").disabled, true);
+    assert.equal(elements.get("#playbackStatus").textContent, "请先修复排版错误");
+    controller.setPlan(planOf("5"));
+    await controller.downloadMidi(() => assert.fail("reuse the installed plan rather than recompiling"));
+});
 
 test("MIDI exports free meter without zero-valued signatures and retains later fixed meters", async () => {
     for (const meter of ["@meter(0,4)", "@meter(4,0)", "@meter(0,0)"]) {

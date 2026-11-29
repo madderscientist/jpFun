@@ -24,7 +24,7 @@ export interface PlaybackController {
     setPlan(plan: PlaybackPlan): void;
     setError(message: string, hasDiagnostic?: boolean): void;
     seekScoreTime(scoreTime: number): void;
-    downloadMidi(): Promise<void>;
+    downloadMidi(planForExport: () => PlaybackPlan): Promise<void>;
     pause(): void;
     invalidate(): void;
     destroy(): void;
@@ -299,18 +299,15 @@ export function createPlaybackController(options: PlaybackControllerOptions): Pl
     status.addEventListener("click", () => {
         if (statusHasDiagnostics) options.showDiagnostics();
     });
-    async function downloadMidi() {
-        if (!plan && !await options.requestPlan()) {
-            throw new Error("当前没有可导出的演奏计划");
-        }
-        if (!plan) throw new Error("当前没有可导出的演奏计划");
+    async function downloadMidi(planForExport: () => PlaybackPlan) {
         try {
             const fileName = `${fileBaseName(options.getFileName())}.mid`;
-            const blob = await createMidiBlob(plan, settings);
+            // 导出专用计划不装入播放器；没有可用谱面时仍保持走带禁用。
+            const blob = await createMidiBlob(plan ?? planForExport(), savedSettings);
             downloadBlob(blob, fileName);
-            if (audioAvailable !== false) showPlanStatus("MIDI 已生成");
+            if (plan) showPlanStatus("MIDI 已生成");
         } catch (error) {
-            setStatus("error", `MIDI 导出失败：${messageOf(error)}`);
+            if (plan) setStatus("error", `MIDI 导出失败：${messageOf(error)}`);
             throw error;
         }
     }

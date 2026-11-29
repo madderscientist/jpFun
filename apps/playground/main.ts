@@ -538,7 +538,8 @@ for (const button of exportFormatButtons) {
         exportButton.disabled = true;
         for (const item of exportFormatButtons) item.disabled = true;
         try {
-            if (format === "midi") await playback?.downloadMidi();
+            if (format === "midi") await playback?.downloadMidi(() =>
+                compilePlayback((latestCompiled ?? lowerScore(source())).lowering));
             else await preview.download(format, normalizedExportPpi(), currentFileName());
             closeExportMenu(true);
         } catch (error) {
