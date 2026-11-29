@@ -23,7 +23,6 @@ export * from "./functions/note/noteName.js";
 export * from "./functions/note/source-transform.js";
 export * from "./functions/ottava/index.js";
 export * from "./functions/page/index.js";
-export * from "./functions/pagebreak/index.js";
 export * from "./functions/program/index.js";
 export * from "./functions/rest/index.js";
 export * from "./functions/set/index.js";

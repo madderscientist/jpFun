@@ -3,7 +3,7 @@
  *
  * 1. 基于 AST 为无标签 `@tie` / `@beam` 补齐标签，并对重排域内的同名重复标签去重；
  * 2. 将 `@voices` / `@voice` 与 `V:` / `N:` / `L:` 统一拉平为多轨时间流，跨行自动补齐歌词 `@` 与 JE 八度括号；
- * 3. 超宽版心单次 `horizontalOnly` 试排测宽（按对象时间 `obj.t` 直接归入切点段）+ 动态规划选出最优断点；
+ * 3. 单次自然横排测宽（按对象时间 `obj.t` 直接归入切点段）+ 动态规划选出最优断点；
  * 4. 输出规范 `V:` / `N:` / `L:` 语法糖（无词顶层单旋律保持原貌），关系调用挂在最晚端点所在系统末尾。
  */
 import {
@@ -28,7 +28,7 @@ import {
     findClosingQuote,
     layoutDocument,
     markdownToggles,
-    normalizePageConfig,
+    DEFAULT_PAGE_CONFIG,
     preprocessSource,
     quoteSourceString,
     readCall,
@@ -53,7 +53,7 @@ export interface ReflowLineBreaksOptions {
     readonly ranges?: readonly SourceSpan[];
 }
 
-const BARRIER_CALLS = new Set(["page", "head", "pagebreak", "set"]);
+const BARRIER_CALLS = new Set(["page", "head", "set"]);
 const IMPLICIT_RELATIONS = new Set(["tie", "beam"]);
 
 interface Patch { start: number; end: number; order: number; text: string }
@@ -350,7 +350,7 @@ function extractStream(
     for (let i = 0; i < items.length; i++) {
         const item = items[i], name = callNameOf(item);
         if (name === "br") { if (isFixedBreak(masked, item, lastBr === pieces.length)) blocked = true; lastBr = pieces.length; continue; }
-        if (name === "pagebreak") { blocked = true; continue; }
+        if (name === "page") { blocked = true; continue; }
         if (name && isRelationKind(name) && name !== "tuplet") { rels.push(item as ASTFunctionNode); continue; }
         if (item instanceof ASTLabelNode) { pieces.at(-1)?.labels.push(item); continue; }
 
@@ -790,13 +790,13 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
         const parser = new ParserContext({ source: preprocessSource(draft).maskedSource });
         parser.registerFunctions(defaultFunctions);
         const lowering = new LoweringContext().lowerDocument(new ASTBraceNode({ start: 0, end: draft.length }, parser.parse()), parser.diagnostics);
-        const basePage = normalizePageConfig(lowering.page);
-        lowering.page = { ...basePage, width: Math.max(10_000_000, draft.length * 128), marginLeft: 0, marginRight: 0, fillRatio: 1 };
-        const layout = layoutDocument(lowering, createLayoutPrepareContext(defaultFunctions, { textMeasurer: options.textMeasurer }), { horizontalOnly: true });
-        const contentW = basePage.width - basePage.marginLeft - basePage.marginRight;
+        const layout = layoutDocument(lowering, createLayoutPrepareContext(defaultFunctions, { textMeasurer: options.textMeasurer }), { horizontalOnly: "natural" });
 
         blocks.forEach((b, i) => {
             if (!b.cuts.length) return;
+            const line = compiled.layout.objects.find(n => n.ast.sourceSpan.start >= b.span.start && n.ast.sourceSpan.start < b.span.end)?.layoutLine;
+            const page = compiled.layout.pages.find(p => line !== undefined && line >= p.lineStart && line < p.lineEnd)?.config ?? DEFAULT_PAGE_CONFIG;
+            const contentW = page.width - page.marginLeft - page.marginRight;
             const dSpan = draftSpans[i], cutTimes = b.cuts.map(c => c.time);
             const segBounds = Array.from({ length: cutTimes.length + 1 }, () => ({ left: Infinity, right: -Infinity }));
             let originLeft = b.sugar ? 0 : Infinity;

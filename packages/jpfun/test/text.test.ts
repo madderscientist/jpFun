@@ -139,9 +139,9 @@ test("文本源码往返保留换行、制表符和字体字符串", () => {
         assert(commands.every(command => command.style.fontFamily === value), "font must survive serialization");
         const page = `@page(numbering=${quoteSourceString(value)}, font=${quoteSourceString(value)})`;
         const serializedPage = parse(page).content[0].toString(page);
-        const node = parse(serializedPage).content[0];
-        assert("font" in node && node.font === value, "page must preserve the font string");
-        assert("numbering" in node && node.numbering === value, "page must preserve its numbering string");
+        const { config } = compileScore(serializedPage).layout.pages[0];
+        assert(config.numberingFont === value, "page must preserve the font string");
+        assert(config.numbering === value, "page must preserve its numbering string");
 
         const set = `@set(font=${quoteSourceString(value)})`;
         const serializedSet = parse(set).content[0].toString(set);
@@ -233,5 +233,3 @@ test("连续下划线跨多段样式时合并为单条线段，未闭合标记�
     assert(nearly(lower.y - upper.y, upper.style.fontSize * 1.5), "grace multiline text must scale line spacing with size");
     assert(parse(graceSource).toString(graceSource).includes("lineheight=1.5"), "grace multiline text must preserve lineheight ratio on roundtrip");
 });
-
-

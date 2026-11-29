@@ -8,6 +8,7 @@ import {
     DEFAULT_TONALITY,
     DEFAULT_VELOCITY,
     TemporalNodeBase,
+    isVisualTemporalNode,
     type TimeState,
 } from "../functions/temporal.js";
 import type {
@@ -15,7 +16,6 @@ import type {
     LoweringGroup,
     LoweringAttachment,
     LoweringResult,
-    PageConfig,
 } from "./types.js";
 import { Track } from "./track.js";
 import { AccidentalMemory } from "./accidentalMemory.js";
@@ -44,9 +44,6 @@ export class LoweringContext {
     /** 不推进时间的附属对象 */
     private attachments: LoweringAttachment[] = [];
 
-    /** 当前完整文档的页面配置 */
-    private page?: PageConfig;
-
     /**
      * 一个 AST 节点可能不产生 temporal，也可能产生多个 temporal
      * 不包含子节点的 TemporalNode
@@ -65,11 +62,6 @@ export class LoweringContext {
     /** 收集本轮 lowering 产生的诊断信息 */
     diagnostics: Diagnostic[] = [];
 
-    /** 供 page 函数调用 */
-    setPageConfig(page: PageConfig) {
-        this.page = page;
-    }
-
     /**
      * 完整 lowering 入口
      *
@@ -80,7 +72,6 @@ export class LoweringContext {
         this.usedTracks.clear();
         this.activeFinalizers.clear();
         this.attachments = [];
-        this.page = void 0;
         this.astToTemporal = new Map();
         this.activeLoweringGroups = [];
         this.diagnostics = diagnostics;
@@ -97,7 +88,7 @@ export class LoweringContext {
             duration,
             rootTrack,
             tracks: [...this.usedTracks],
-            page: this.page,
+            pageStarts: [],
         });
     }
 
@@ -107,8 +98,13 @@ export class LoweringContext {
     private solidifyColumns(columns: TimeColumn[], duration: Fraction) {
         // 同时刻跨轨的 br 已经合成一列，只换一行；同轨连写仍是多个列，因而累加
         let line = 0;
+        let opened = false;
         for (const column of columns) {
-            if (column.some(node => node.addon?.breakBefore)) line++;
+            if (column.some(node => node.addon?.breakBefore)) {
+                // 首次 @page 占用隐式首页；显式空页与显式空行同样算作已开启。
+                if (opened || !column.some(node => node.addon?.breakBefore === "page")) line++;
+                opened = true;
+            } else if (!opened) opened = column.some(isVisualTemporalNode);
             // 换行列本身归属于换行之后的那一行
             column.layoutLine = line;
         }

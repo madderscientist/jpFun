@@ -4,6 +4,7 @@ import type { Fraction } from "../fraction.js";
 import type { TemporalNodeBase, VisualTemporalNode } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
 import type { HorizontalLayoutHook, SolverOptions } from "./model.js";
+import type { DocumentLayoutPage } from "./page.js";
 import type { LoweringAttachment, LoweringContent, PageConfig } from "../lowering/types.js";
 
 export type { Extent, PageConfig };
@@ -86,9 +87,8 @@ export type LayoutRange = readonly [from: LayoutHost, to: LayoutHost];
 
 /** attachment 根据当前视觉轴生成几何时需要的完整页面信息 */
 export interface AttachmentLayoutContext extends LayoutPrepareContext {
-    width: number;      // 整篇可用的内容宽（页宽减左右边距），与行无关
-    originX: number;    // 内容区的左边界，即页面左边距
-    pages: readonly Rect[]; // 本轮分页得到的纸张边界 page函数用于获取页码内容和位置
+    pageOfLine(line: number): PageConfig;
+    pages: readonly DocumentLayoutPage[];
     lines: readonly Omit<HorizontalLineView, "registerHorizontalLayoutHook">[]; // 已完成横向求解的时间列拓扑与主体
     getVisualAxis(line: number, track: Track): number;
     /** 只包含可见主体的轴局部占用（top 通常为负），不受 attachment 或最终分页坐标影响 */

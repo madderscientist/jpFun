@@ -92,6 +92,20 @@ test("insertion slot after a line break follows the next line onto the next page
     assert.equal(trailingIndex.defaultInsertSlot.region.y, first.region.y + first.region.h + 18);
 });
 
+test("an explicit page moves both the insertion offset and its visible slot, even on an empty tail page", () => {
+    const source = "1 @page() @page(left=70px,top=55px)";
+    const compiled = compileScore(source);
+    const index = createScoreEditIndex(source, compiled);
+    const page = compiled.layout.pages.at(-1);
+    for (const slot of [index.defaultInsertSlot, insertSlotAfter(source, compiled, index, index.streamTargets[0].span)]) {
+        assert.equal(slot.insertAt, source.length);
+        assert.equal(slot.region.x, 70);
+        assert.equal(slot.region.y, page.bounds.y + 55);
+    }
+    const { nextCompiled } = runEdit(source, null, appendNote("2"));
+    assert.deepEqual(nextCompiled.layout.objects.map(n => n.layoutLine), [0, 2]);
+});
+
 test("selecting existing note modifies pitch with advance, octave, accidental, rhythm, and shared div splitting", () => {
     // 1. 修改音高（或改为增时线 `-`）并自动步进到下一音符，末音自动切入 insert 模式
     const step1 = runEdit("1/ 2/ 3/", 0, { type: "set-pitch", pitch: "5" });

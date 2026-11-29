@@ -110,8 +110,9 @@ test("page font precedence and serialization", () => {
         strictEqual(textsOf(compiled.layout).find(command => command.text === "page 1")?.style.fontFamily, expected);
         const node = compiled.ast.content.find(node => node instanceof ASTFunctionNode && node.callName === "page")!;
         const serialized = node.toString(source);
-        strictEqual(texts(`@set(font="Later", page.font="Later") ${serialized} 3`)
-            .find(command => command.text === "page 1")?.style.fontFamily, expected);
+        const inherited = !explicit && !settings.includes("page.font");
+        strictEqual(texts(`@page(font="Earlier") ${serialized} 3`)
+            .find(command => command.text === "page 2")?.style.fontFamily, inherited ? "Earlier" : expected);
     }
 });
 
@@ -186,7 +187,7 @@ test("font is frozen before lowering and later context changes", () => {
         ["", DEFAULT_TEXT_FONT],
         ['@set(font="Frozen")', "Frozen"],
     ]) {
-        const parser = createParser(`${settings} @text(Label) "Sugar" @voice({1}, Lead, "hello") @tempo(96) @page(numbering="page 1")`);
+        const parser = createParser(`${settings} @page(numbering="page 1") @text(Label) "Sugar" @voice({1}, Lead, "hello") @tempo(96)`);
         const nodes = parser.parse();
         const ast = new ASTBraceNode({ start: 0, end: parser.source.length }, nodes);
         parser.setVariable("font", "Later");

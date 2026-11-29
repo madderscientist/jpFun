@@ -82,10 +82,10 @@ export function rangeColumns(
 
 /** 跳过行首零时值系统前缀，取该行指定轨首个占时值主体的左边界 */
 export function lineEntryX(
-    context: Pick<AttachmentLayoutContext, "lines" | "originX">,
+    context: Pick<AttachmentLayoutContext, "lines" | "pageOfLine">,
     line: number,
     track: Track,
-    fallback = context.originX,
+    fallback = context.pageOfLine(line).marginLeft,
 ): number {
     const host = context.lines[line]?.trackRuns.get(track)?.find(item => !item.T.isZero());
     return host?.box.x ?? fallback;
@@ -93,13 +93,14 @@ export function lineEntryX(
 
 /** 取该行所有可见主体的最大右边界，空行回退到版心右沿 */
 export function lineRightX(
-    context: Pick<AttachmentLayoutContext, "lines" | "originX" | "width">,
+    context: Pick<AttachmentLayoutContext, "lines" | "pageOfLine">,
     line: number,
 ): number {
     const runs = context.lines[line]?.trackRuns;
-    if (!runs || runs.size === 0) return context.originX + context.width;
+    const page = context.pageOfLine(line);
+    if (!runs || runs.size === 0) return page.width - page.marginRight;
 
-    let right = context.originX;
+    let right = page.marginLeft;
     for (const run of runs.values()) {
         for (const host of run) right = Math.max(right, host.box.x + host.box.w);
     }

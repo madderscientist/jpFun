@@ -6,7 +6,7 @@ import type { Fraction } from "../fraction.js";
 import type { TimeColumn } from "./loweringContext.js";
 import type { Track, TrackArrangement } from "./track.js";
 
-/** 文档页面的固化尺寸，所有值均为 px */
+/** 一页实际使用的纸张、版心和编号设置；尺寸均为 px */
 export interface PageConfig {
     width: number;       // 纸张总宽度
     height: number;      // 纸张总高度；Infinity 表示只按显式边界分页
@@ -15,6 +15,16 @@ export interface PageConfig {
     marginLeft: number;
     marginRight: number;
     fillRatio: number;   // 自然宽度达到版心比例后撑满
+    numbering: string;
+    barNumbering: string;
+    numberingFont: string; // 页码和行首小节号，不影响正文
+}
+
+/** 显式页首：config 用于新开的一页，continuation 用于随后自动产生的页。 */
+export interface PageStart {
+    config: PageConfig;
+    continuation: PageConfig;
+    justify: boolean;
 }
 
 /** lowering 产生的不推进时间的附属对象；具体能力由 layout/playback 子协议声明 */
@@ -47,7 +57,7 @@ export interface LoweringResult {
     duration: Fraction;             // 当前 lowering 范围的总时长
     rootTrack: Track;               // 纵向音轨树的根
     tracks: readonly Track[];       // 按本轮首次承载 Temporal 的顺序收集，空轨不进入
-    page?: PageConfig;              // 文档页面配置；缺省时 layout 使用默认页面
+    pageStarts: (PageStart | undefined)[]; // 稀疏索引：显式页首所在的谱面行
 }
 
 /**

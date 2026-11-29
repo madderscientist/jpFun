@@ -303,8 +303,7 @@ test("强制换页两侧的行不参与彼此的小节线对齐", () => {
     const b = "1 2 3 4 | 5 6 7 1' | 2'/ 3'/ 4'/ 5'/ 6'/ 5'/ 4'/ 3'/ | 1 - - - |";
     const joined = layoutOf(`${page} ${a} @br() ${b}`);
     assert(sameXs(barAnchors(joined, 0), barAnchors(joined, 1)), "同页相邻行应对齐，否则本用例无法区分");
-    const split = layoutOf(`${page} ${a} @pagebreak() ${b}`);
+    const split = layoutOf(`${page} ${a} @page() ${b}`);
     assert(sameXs(barAnchors(split, 0), barAnchors(layoutOf(`${page} ${a}`), 0)), "换页前的行应保持单行排版");
     assert(sameXs(barAnchors(split, 1), barAnchors(layoutOf(`${page} ${b}`), 0)), "换页后的行应保持单行排版");
 });
-

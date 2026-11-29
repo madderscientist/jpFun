@@ -42,18 +42,15 @@ test("default bundle exports core without converters", async () => {
   assert.equal(target.jpfun.musicXmlToJpFun, undefined);
 });
 
-test("pagebreak and pb preserve options through ESM and IIFE entry points", async () => {
+test("page opens and configures sheets through ESM and IIFE entry points", async () => {
   const target = context();
   await load(target, "jpfun.min.js");
   const entries = [await import(new URL("../packages/jpfun/dist/index.js", import.meta.url)), target.jpfun];
   for (const entry of entries) {
-    for (const name of ["pagebreak", "pb"]) {
-      const result = entry.compileScore(`1 @${name}(justify=false)`);
-      assert.equal(result.diagnostics.length, 0);
-      assert.equal(result.layout.pages.length, 2);
-      const control = result.lowering.columns.flat().find(node => node.addon?.pageBreakBefore !== undefined);
-      assert.equal(control?.addon?.pageBreakBefore, false);
-      assert.equal(control?.addon?.breakBefore?.gap, 0);
-    }
+    const result = entry.compileScore("@page(width=320px) 1 @page(width=420px,justify=false)");
+    assert.equal(result.diagnostics.length, 0);
+    assert.equal(result.layout.pages.length, 2);
+    assert.equal(result.layout.pages[1].bounds.w, 420);
+    assert.equal(result.lowering.pageStarts[1].justify, false);
   }
 });

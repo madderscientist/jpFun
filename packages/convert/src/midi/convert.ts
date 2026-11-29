@@ -24,7 +24,7 @@ export interface MidiToJpFunOptions {
 
 // 和 core 解除直接依赖关系
 export interface MidiLayoutCapability {
-    compileScore: (source: string, options?: { horizontalOnly?: boolean }) => {
+    compileScore: (source: string, options?: { horizontalOnly?: boolean | "natural" }) => {
         layout: {
             objects: {
                 T: { isZero(): boolean };
@@ -332,7 +332,7 @@ function rhythmSuffixes(duration: number, scale: number) {
 }
 
 /**
- * 自动换行不猜“几个音符算一行”：先在超宽页面上排出单行自然宽度，
+ * 自动换行不猜“几个音符算一行”：先不加页面约束测量自然宽度，
  * 再按小节的实际对象边界做动态规划，使各行接近默认页面内容宽。
  */
 function automaticLineBreaks(
@@ -341,10 +341,7 @@ function automaticLineBreaks(
     scale: number,
     capability: MidiLayoutCapability,
 ) {
-    // 超宽页面关闭自动换行，从真实布局对象取得每个小节的自然宽度
-    const naturalWidth = Math.max(1_000_000, source.length * 64);
-    const naturalSource = `@page(width=${naturalWidth}px, height=0px, top=0px, bottom=0px, left=0px, right=0px)\n${source}`;
-    const layout = capability.compileScore(naturalSource, { horizontalOnly: true }).layout;
+    const layout = capability.compileScore(source, { horizontalOnly: "natural" }).layout;
     const measureBounds = bars.map(() => ({ left: Infinity, right: -Infinity }));
     // 测宽候选不含 head，所有正文可见对象均位于第 0 行；按起点归入小节，小节线归入左侧刚结束的小节
     for (const node of layout.objects) {

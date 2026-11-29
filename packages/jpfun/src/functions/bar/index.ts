@@ -2,7 +2,7 @@ import { LengthValue, ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTF
 import { Fraction } from "../../fraction.js";
 import { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { ANCHOR_KEY, isVisualTemporalNode, TemporalNodeBase, type TimeState } from "../temporal.js";
-import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { LoweringResult } from "../../lowering/types.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
 import type {
     AttachmentGeometry,
@@ -19,36 +19,30 @@ import type { Painter, TextStyle } from "../../render/types.js";
  * 小节边界仅在正时值事件之后遇到 ANCHOR_KEY 时推进（兼容 @rest 补入的虚拟边界，且曲首 |: 不多计）；
  * 若上一行末尾未写小节线，当前小节跨行延续，新行行首因 measureRecorded 为 true 不重复标号。
  */
-export function registerBarNumbering(ctx: LoweringContext, pattern: string, font: string) {
-    ctx.deferFinalize(result => {
-        const items: { line: number; number: number }[] = [];
-        const measureStart = new Fraction();
-        let measureNumber = 1;
-        let measureRecorded = false;
-        let lastLine = -1;
+export function collectBarNumbers(result: LoweringResult) {
+    const items: { line: number; number: number }[] = [];
+    const measureStart = new Fraction();
+    let measureNumber = 1;
+    let measureRecorded = false;
+    let lastLine = -1;
 
-        for (const column of result.columns) {
-            if (column.mergeKey === ANCHOR_KEY) {
-                // 只有当前小节已走过正时值才闭合进入下一小节
-                if (column.t.compare(measureStart) > 0) {
-                    measureNumber++;
-                    measureStart.copyFrom(column.t);
-                    measureRecorded = false;
-                }
-            } else if (column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
-                const line = column.layoutLine;
-                if (line !== lastLine) {
-                    // 首行（lastLine < 0）与单行谱不标号；跨行未闭合的小节不重复标号
-                    if (lastLine >= 0 && !measureRecorded) items.push({ line, number: measureNumber });
-                    lastLine = line;
-                }
-                measureRecorded = true;
+    for (const column of result.columns) {
+        if (column.mergeKey === ANCHOR_KEY) {
+            if (column.t.compare(measureStart) > 0) {
+                measureNumber++;
+                measureStart.copyFrom(column.t);
+                measureRecorded = false;
             }
+        } else if (column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
+            const line = column.layoutLine;
+            if (line !== lastLine) {
+                if (lastLine >= 0 && !measureRecorded) items.push({ line, number: measureNumber });
+                lastLine = line;
+            }
+            measureRecorded = true;
         }
-        if (items.length > 0) {
-            result.attachments.push(new BarNumberAttachment(items, pattern, font));
-        }
-    });
+    }
+    if (items.length) result.attachments.push(new BarNumberAttachment(items));
 }
 
 class BarFunction extends ASTFunctionNode {
@@ -141,12 +135,12 @@ class BarNumberAttachment implements LayoutAttachment {
 
     constructor(
         private readonly items: readonly { line: number; number: number }[],
-        private readonly pattern: string,
-        private readonly font: string,
     ) {}
 
     createGeometry(context: AttachmentLayoutContext): AttachmentGeometry {
-        const draws = this.items.map(({ line, number }) => {
+        const draws = this.items.flatMap(({ line, number }) => {
+            const page = context.pageOfLine(line);
+            if (!page.barNumbering) return [];
             const firstCol = context.lines[line].columns[0];
             // 选取行首列中视觉轴最靠上的宿主，确保小节号只挂在最顶层声部上方
             const topHost = firstCol.reduce((top, host) =>
@@ -157,19 +151,19 @@ class BarNumberAttachment implements LayoutAttachment {
             const port = topHost.ports["bar.number"];
             const style: TextStyle = {
                 fontSize: fontSize * 0.5,
-                fontFamily: this.font,
+                fontFamily: page.numberingFont,
                 textAlign: port ? "center" : "right",
                 fill: "#000",
             };
             // 仅将模板中的首个 1 替换为当前小节序号
-            const text = this.pattern.replace("1", String(number));
+            const text = page.barNumbering.replace("1", String(number));
             const metrics = context.textMeasurer.measureText(text, style);
-            const x = port ? topHost.box.x + port.x : context.originX - fontSize * 0.15;
+            const x = port ? topHost.box.x + port.x : page.marginLeft - fontSize * 0.15;
             const topY = port
                 ? topHost.box.y + port.y
                 : Math.min(ref.box.y, context.getVisualAxis(line, ref.track) - fontSize * 0.5);
             const baselineY = topY - fontSize * 0.04;
-            return {
+            return [{
                 text,
                 x,
                 y: baselineY,
@@ -182,7 +176,7 @@ class BarNumberAttachment implements LayoutAttachment {
                     line,
                     track: topHost.track,
                 },
-            };
+            }];
         });
 
         return {

@@ -461,9 +461,16 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         clearPrint();
         document.body.classList.add("print-ready");
         if (!result) return;
-        const [paper] = pageBounds;
-        printHost.replaceChildren(...recordedPages.map(createSvgPage));
-        printStyle.textContent = `@media print { @page { size: ${paper.w}px ${paper.h}px; margin: 0; } }`;
+        const sizes = new Map<string, string>();
+        printHost.replaceChildren(...recordedPages.map(page => {
+            const size = `${page.bounds.w}px ${page.bounds.h}px`;
+            const name = sizes.get(size) ?? `score-${sizes.size}`;
+            sizes.set(size, name);
+            const svg = createSvgPage(page);
+            svg.style.page = name;
+            return svg;
+        }));
+        printStyle.textContent = `@media print { ${Array.from(sizes, ([size, name]) => `@page ${name} { size: ${size}; margin: 0; }`).join("\n")} }`;
     }
 
     function clearPrint() {

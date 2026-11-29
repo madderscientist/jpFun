@@ -47,10 +47,8 @@ export const DEFAULT_PROGRAM = 0;
 
 /** 每个事件的可选语义声明；核心字段与函数私有的 @ 键分开 */
 export interface TemporalAddon {
-    /** 在当前时间列之前换一行，值为与上一行的间距（px）；同列逐项取较大值，同轨连续多列各换一行 */
-    breakBefore?: { gap: number; minGap: number };
-    /** 在所属行之前强制换页；配合 breakBefore 使用，布尔值控制上一页的余白分配 */
-    pageBreakBefore?: boolean;
+    /** 显式页首，或本行与上一行的间距（px）；同列边界合并，同轨连续边界分别执行。 */
+    breakBefore?: "page" | { gap: number; minGap: number };
     [key: `@${string}`]: unknown;
 }
 

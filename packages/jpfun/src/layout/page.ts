@@ -1,7 +1,9 @@
 import type { Rect, PageConfig } from "./types.js";
+import type { PageStart } from "../lowering/types.js";
 
 /** 全局坐标中的页面边界与所含谱面行范围 */
 export interface DocumentLayoutPage {
+    config: PageConfig;
     bounds: Rect;
     lineStart: number;  // 包含
     lineEnd: number;    // 不包含
@@ -28,6 +30,9 @@ export const DEFAULT_PAGE_CONFIG: Readonly<PageConfig> = {
     marginLeft: 40,
     marginRight: 40,
     fillRatio: 0.5,
+    numbering: "",
+    barNumbering: "",
+    numberingFont: "",
 };
 
 /**
@@ -43,6 +48,9 @@ export function normalizePageConfig(source: Partial<PageConfig> = {}): PageConfi
         marginLeft: Math.max(0, source.marginLeft ?? DEFAULT_PAGE_CONFIG.marginLeft),
         marginRight: Math.max(0, source.marginRight ?? DEFAULT_PAGE_CONFIG.marginRight),
         fillRatio: source.fillRatio ?? DEFAULT_PAGE_CONFIG.fillRatio,
+        numbering: source.numbering ?? "",
+        barNumbering: source.barNumbering ?? "",
+        numberingFont: source.numberingFont ?? DEFAULT_PAGE_CONFIG.numberingFont,
     };
 
     if (!Number.isFinite(page.width) || page.width <= 0) {
@@ -70,37 +78,43 @@ export function normalizePageConfig(source: Partial<PageConfig> = {}): PageConfi
 
 /**
  * 把已经测好自然高度的谱面行分页，并给出每行的全局顶部坐标。
- * pageBreaks 按行号索引：undefined 不强制换页，true/false 强制换页并指定上一页是否拉伸。
- * gaps 按行号索引：该行完整盒与上一行完整盒之间的自然间距，缺省为 0；页首行忽略。
+ * pageStarts 只记录显式页首；自动分页后恢复该段的延续设置。
+ * 行高和行距按候选页设置读取：同一行的编号或横向版心改变时，其附件占用可能不同。
  */
 export function paginateLayoutLines(
-    heights: readonly number[],
-    page: PageConfig,
-    pageBreaks: readonly (boolean | undefined)[] = [],
-    gaps: readonly number[] = [],
+    lineCount: number,
+    pageStarts: readonly (PageStart | undefined)[],
+    measure: (line: number, page: PageConfig) => { height: number; gap: number },
 ): { pages: DocumentLayoutPage[]; lineTops: number[] } {
-    const availableHeight = page.height - page.marginTop - page.marginBottom;
     const pages: DocumentLayoutPage[] = [];
     const lineTops: number[] = [];
     let pageTop = 0;
     let start = 0;
-    while (start < heights.length) {
+    let continuation = DEFAULT_PAGE_CONFIG;
+    while (start < lineCount) {
+        const boundary = pageStarts[start];
+        const page = boundary?.config ?? continuation;
+        if (boundary) continuation = boundary.continuation;
+        const availableHeight = page.height - page.marginTop - page.marginBottom;
         // 以本页首行为原点；负行距可能使后续行高于首行。
-        let minY = 0, maxY = heights[start];
+        let lastHeight = measure(start, page).height;
+        let minY = 0, maxY = lastHeight;
         if (maxY > availableHeight + 1e-6) throw new PageLayoutError(start, maxY, availableHeight);
         lineTops[start] = 0;
         let end = start + 1;
-        for (; end < heights.length && pageBreaks[end] === undefined; end++) {
-            const y = lineTops[end - 1] + heights[end - 1] + (gaps[end] ?? 0);
-            const top = Math.min(minY, y), bottom = Math.max(maxY, y + heights[end]);
+        for (; end < lineCount && !pageStarts[end]; end++) {
+            const { height, gap } = measure(end, page);
+            const y = lineTops[end - 1] + lastHeight + gap;
+            const top = Math.min(minY, y), bottom = Math.max(maxY, y + height);
             if (bottom - top > availableHeight + 1e-6) break;
             lineTops[end] = y;
+            lastHeight = height;
             minY = top;
             maxY = bottom;
         }
 
         const contentHeight = maxY - minY;
-        const share = Number.isFinite(page.height) && end < heights.length && pageBreaks[end] !== false
+        const share = Number.isFinite(page.height) && end < lineCount && pageStarts[end]?.justify !== false
             ? Math.max(0, availableHeight - contentHeight) / (end - start) : 0;
         const origin = pageTop + page.marginTop - minY;
         for (let i = start; i < end; i++) {
@@ -111,6 +125,7 @@ export function paginateLayoutLines(
             ? page.height
             : page.marginTop + contentHeight + page.marginBottom;
         pages.push({
+            config: page,
             bounds: {
                 x: 0,
                 y: pageTop,

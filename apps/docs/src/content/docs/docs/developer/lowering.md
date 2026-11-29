@@ -33,13 +33,12 @@ class TemporalNodeBase {
 
 ```ts
 interface TemporalAddon {
-    breakBefore?: LineGap;   // 当前列之前换一行，值为与上一行的 { gap, minGap }
-    pageBreakBefore?: boolean; // 当前行之前换页；布尔值指定上一页是否分配余白
+    breakBefore?: "page" | LineGap; // 显式页首，或本行与上一行的 { gap, minGap }
     [key: `@${string}`]: unknown;
 }
 ```
 
-核心读取明确的通用字段；函数私有语义继续使用 `functionAddonKey` 生成的 `@主函数名`，读取时需收窄 `unknown`。`pageBreakBefore=false` 仍表示换页，必须用 `!== undefined` 判断是否存在。换页控制同时声明行距为 0 的 `breakBefore`，以复用换行、合列和持续事件校验。
+核心读取明确的通用字段；函数私有语义继续使用 `functionAddonKey` 生成的 `@主函数名`，读取时需收窄 `unknown`。换行与换页共用 `breakBefore`，因此合列和持续事件校验只判断一次。`justify` 属于显式页首设置，不是另一种边界标记。
 
 复合节点在 Lowering 时接管宿主的语义；布局时通过 `transferFunctionAddons` 只向内部宿主转移 `@` 键，核心边界声明留在全局事件上。不能在折叠内部换行的成员，在清空或转交 addon 之前完成校验。
 
@@ -82,7 +81,7 @@ interface TemporalAddon {
 | `astToTemporal` | AST 到本轮事件的一对多索引 |
 | `duration` | 反复展开前的谱面音乐总时长 |
 | `rootTrack` / `tracks` | 轨道树根 / 按首次使用顺序收集的实际承载事件的轨道 |
-| `page` | 可选的页面配置，供布局阶段消费 |
+| `pageStarts` | 按谱面行索引的显式页首，保存新页设置、自动分页后的设置及上一页的 `justify` |
 | `diagnostics` | 与解析及后续布局共享的诊断数组 |
 
 AST 在解析后保持只读。事件、分组和测量策略中的运行状态属于本轮 Lowering；重新布局应创建新的 Lowering 结果，不能复用已经被布局写入状态的对象。

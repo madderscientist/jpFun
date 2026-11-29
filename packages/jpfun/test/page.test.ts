@@ -52,7 +52,7 @@ test("br 只换一行，行距由 gap 单处覆盖、@set 设置后续默认", (
 });
 
 test("负行距把后一行移到首行上方时，自然页完整容纳两行并正确衔接下一页", () => {
-    const layout = layoutOf("1 @br(-140px) 2 @pb() 3");
+    const layout = layoutOf("1 @br(-140px) 2 @page() 3");
     const [first, second, third] = layout.objects.map(node => node.box);
     const { marginTop, marginBottom } = DEFAULT_PAGE_CONFIG;
     assert(nearly(second.y - first.y - first.h, -140), "the requested negative gap must be preserved");
@@ -90,11 +90,11 @@ test("默认页面与配置归一化", () => {
         [320, 0, DEFAULT_PAGE_CONFIG.marginBottom, 0.5]);
 
     for (const fillRatio of [0.75, -1, 2]) {
-        assert(compileScore(`@page(fillRatio=${fillRatio}) 1`).lowering.page?.fillRatio === fillRatio,
+        assert(compileScore(`@page(fillRatio=${fillRatio}) 1`).layout.pages[0].config.fillRatio === fillRatio,
             "page declarations must solidify any finite fillRatio, including values outside [0, 1]");
     }
     const infiniteFill = compileScore(`@page(fillRatio=Infinity) 1`);
-    assert(infiniteFill.lowering.page?.fillRatio === DEFAULT_PAGE_CONFIG.fillRatio
+    assert(infiniteFill.layout.pages[0].config.fillRatio === DEFAULT_PAGE_CONFIG.fillRatio
         && infiniteFill.diagnostics.some(item => item.code === "W_INVALID_NUMBER"),
         "page declarations must diagnose non-finite numbers and use the default");
 });
@@ -115,7 +115,7 @@ test("非法页面参数指向它的声明，非正高度固化为无限", () =>
     const naturalPages = compileValid(`@set(br.gap=5px) 1 @br() 2`).layout.pages;
     for (const height of ["0px", "-1px", "-1em"]) {
         const result = compileValid(`@page(height=${height}) @set(br.gap=5px) 1 @br() 2`);
-        assert(result.lowering.page?.height === Infinity, "a non-positive page height must solidify as Infinity");
+        assert(result.layout.pages[0].config.height === Infinity, "a non-positive page height must solidify as Infinity");
         deepStrictEqual(result.layout.pages, naturalPages, "a non-positive page height must use natural-height layout");
     }
 });
@@ -148,15 +148,59 @@ test("有限高度的页面把系统分页并分配行间距", () => {
         "a closed page with one system must keep it at the top instead of centering it");
 });
 
-test("重复与嵌套的 page 声明只报警并保留第一份", () => {
-    for (const [source, code, width] of [
-        ["@page(width=200px) @page(width=-1px) 1", "W_DUPLICATE_PAGE", 200],
-        ["{@page(width=-1px) 1}", "W_PAGE_NOT_TOP_LEVEL", 794],
-    ] as const) {
-        const { diagnostics, layout } = compileScore(source);
-        assert(diagnostics.some(item => item.code === code), source);
-        assert(layout.pages[0].bounds.w === width, "only the first top-level page declaration may take effect");
+test("首页惰性开启：配置和注释不占页，显式页、空格文本和谱头都占页", () => {
+    for (const prefix of ["", "@set(fontsize=20) % 注释\n", "@program(1) "]) {
+        deepStrictEqual(compileValid(`${prefix}@page(width=240px) 1`).layout.pages.map(p => p.bounds.w), [240]);
     }
+    for (const prefix of ["@page()", '@text(" ")', '@head(center={@text(A)})', "1"]) {
+        deepStrictEqual(compileValid(`${prefix} @page(width=240px)`).layout.pages.map(p => p.bounds.w), [794, 240]);
+    }
+    deepStrictEqual(compileValid("{@page(width=240px) 1 @page(left=12px) 2}").layout.pages.map(p => p.config.marginLeft), [40, 12]);
+    expectCompileError("@page(width=240px) @page(left=210px)", "E_INVALID_PAGE_CONFIG");
+});
+
+test("一次覆盖只影响新页，自动或显式分页后恢复版心、页码和小节号", () => {
+    const first = '@page(width=240px,height=80px,left=10px,right=10px,top=10px,bottom=20px,numbering="1/1",barNumbering="(1)",fillRatio=-1)';
+    const once = '@page(width=320px,left=40px,numbering="",barNumbering="",once=true)';
+    for (const boundary of ["@br()", "@page()"]) {
+        const layout = compileValid(`${first} 1 2 | ${once} 3 4 | ${boundary} 5 6 |`).layout;
+        deepStrictEqual(layout.pages.map(p => p.bounds.w), [240, 320, 240]);
+        const notes = layout.objects.filter(n => !n.T.isZero());
+        assert(nearly(notes[0].box.x, notes[4].box.x) && nearly(notes[2].box.x - notes[0].box.x, 30),
+            "horizontal layout must use the current sheet's left margin");
+        const bars = layout.objects.filter(n => n.kind === "bar");
+        assert(nearly(bars[0].box.x, bars[2].box.x) && nearly(bars[1].box.x - bars[0].box.x, 80),
+            "stretched rows must use each sheet's available width");
+        const texts = layout.attachments.flatMap(attachmentCommands).filter(c => c.kind === "text").map(c => c.text);
+        deepStrictEqual(texts.sort(), ["(3)", "1/3", "3/3"]);
+    }
+});
+
+test("歌词使一次性覆盖提早到期时，恢复的小节号也须在新页版心内", () => {
+    const layout = compileValid(`@page(height=72px, top=4px, bottom=4px, barNumbering="(1)") 1 |
+@page(once=true, barNumbering="")
+N: 2 |
+L: long
+L: line
+
+3 | @br() 4 | @br() 5 | @br() 6 |`).layout;
+    const restored = layout.attachments.find(a => a.kind === "bar-number")!.regions;
+    assert(restored.some(r => r.line === 2), "the first line moved by the lyrics must regain its bar number");
+    for (const r of restored) {
+        const p = layout.pages.find(p => p.lineStart <= r.line! && r.line! < p.lineEnd)!;
+        assert(r.y >= p.bounds.y + p.config.marginTop - 1e-6, "a restored number must reserve space on its own page");
+    }
+});
+
+test("once 小节号消失后不能拿旧行高判定新页溢出", () => {
+    const layout = compileValid(`@page(height=31px, top=4px, bottom=4px) 1 |
+@page(once=true, height=78px, barNumbering="(1)")
+N: 2 |
+L: long
+L: line
+
+3 | @br() 4 |`).layout;
+    deepStrictEqual(layout.pages.map(p => p.bounds.h), [31, 78, 31, 31]);
 });
 
 test("放不下的内容和无效的版心各自报错", () => {
@@ -281,75 +325,72 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
         "multi-voice bar numbers must sit directly above the system connector (连谱号)");
 });
 
-test("pb 自动换行换页，不绘制内容也不改变播放时间", () => {
-    const source = `1 2 @pb() 3 4`;
+test("page 自动换行换页，不绘制内容也不改变播放时间", () => {
+    const source = `1 2 @page() 3 4`;
     const result = compileValid(source);
-    const control = result.lowering.columns.flat().find(node => node.addon?.pageBreakBefore !== undefined);
+    const control = result.lowering.columns.flat().find(node => node.addon?.breakBefore === "page");
     assert(control && !isVisualTemporalNode(control) && control.T.isZero(), "pb must be an invisible zero-duration control");
     assert(control.addon?.breakBefore && control.layoutLine === 1, "pb must use the existing line break");
-    assert(!("breakBefore" in control) && !("pageBreakBefore" in control), "boundary declarations must live only in addon");
-    assert(control.ast.toString(source) === "@pagebreak(justify=true)", "pb must serialize using the primary name");
+    assert(!("breakBefore" in control), "boundary declarations must live only in addon");
+    assert(control.ast.toString(source) === "@page()", "serialization must not materialize inherited settings");
     deepStrictEqual(result.layout.objects.map(node => node.layoutLine), [0, 0, 1, 1]);
     assert(result.layout.pages.length === 2, "pb must split even a natural-height document");
 
     const playback = compilePlayback(result.lowering);
-    const original = compilePlayback(lower(source.replace("@pb()", "@br()")));
+    const original = compilePlayback(lower(source.replace("@page()", "@br()  ")));
     deepStrictEqual(playback.diagnostics, []);
     deepStrictEqual(playedNotes(playback), playedNotes(original));
     assert(playback.durationSeconds === original.durationSeconds, "pagination must preserve playback duration");
 
-    for (const name of ["pagebreak", "pb"]) {
-        const configured = compileValid(`@set(${name}.justify=false) 1 @pb() 2 @pagebreak(true) 3`);
-        deepStrictEqual(configured.lowering.columns.flat().filter(node => node.addon?.pageBreakBefore !== undefined)
-            .map(node => node.addon?.pageBreakBefore), [false, true]);
-    }
-    assert(compileValid(`1 @pb(false) 2`).lowering.columns.flat().some(node => node.addon?.pageBreakBefore === false),
-        "the single boolean argument must also accept positional syntax");
-    assert(compileValid("1 @pagebreak() 2").layout.pages.length === 2, "the full function name must work like its alias");
+    const configured = compileValid(`@set(page.justify=false) 1 @page() 2 @page(justify=true) 3`);
+    deepStrictEqual(configured.lowering.pageStarts.filter(s => s !== undefined).map(s => s.justify), [false, true]);
+    for (const old of ["pb", "pagebreak"]) assert(compileScore(`@${old}()`).diagnostics.some(d => d.code === "W_UNKNOWN_FUNCTION"), old);
 });
 
 test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {
     const page = normalizePageConfig({ height: 100, marginTop: 10, marginBottom: 10 });
     const gaps = [5, 5, 5, 5];
+    const start = (config: typeof page, justify = true) => ({ config, continuation: config, justify });
+    const paginate = (heights: number[], starts: Parameters<typeof paginateLayoutLines>[1], gaps: number[]) =>
+        paginateLayoutLines(heights.length, starts, i => ({ height: heights[i], gap: gaps[i] }));
     for (const justify of [true, false]) {
-        const result = paginateLayoutLines([10, 10, 10, 10], page, [undefined, undefined, justify], gaps);
+        const result = paginate([10, 10, 10, 10], [start(page), undefined, start(page, justify)], gaps);
         deepStrictEqual(result.lineTops, [10, justify ? 52.5 : 25, 110, 125]);
         deepStrictEqual(result.pages.map(item => [item.lineStart, item.lineEnd]), [[0, 2], [2, 4]]);
     }
 
     const natural = { ...page, height: Infinity };
     for (const justify of [true, false]) {
-        const result = paginateLayoutLines([10, 10, 10], natural, [undefined, undefined, justify], gaps);
+        const result = paginate([10, 10, 10], [start(natural), undefined, start(natural, justify)], gaps);
         deepStrictEqual(result.lineTops, [10, 25, 55]);
         deepStrictEqual(result.pages.map(item => item.bounds.h), [45, 30]);
     }
 
-    const overflow = paginateLayoutLines([40, 40, 10], page, [undefined, false], gaps);
+    const overflow = paginate([40, 40, 10], [start(page), start(page, false)], gaps);
     deepStrictEqual(overflow.pages.map(item => [item.lineStart, item.lineEnd]), [[0, 1], [1, 3]]);
     deepStrictEqual(overflow.lineTops, [10, 110, 155]);
 
     const negPage = normalizePageConfig({ height: 60, marginTop: 10, marginBottom: 10 });
-    const negResult = paginateLayoutLines([10, 10, 10], negPage, [], [0, -30, -30]);
+    const negResult = paginate([10, 10, 10], [start(negPage)], [0, -30, -30]);
     deepStrictEqual(negResult.pages.map(({ lineStart, lineEnd }) => [lineStart, lineEnd]), [[0, 2], [2, 3]]);
     for (const { bounds, lineStart, lineEnd } of negResult.pages) {
         assert(negResult.lineTops.slice(lineStart, lineEnd).every(y =>
             y >= bounds.y + 10 && y + 10 <= bounds.y + bounds.h - 10), "no line may spill into another page");
     }
 
-    // 端到端确认 @pb(justify) 透传给分页器
+    // justify 只作用于刚结束的一页
     const gapOf = (justify: boolean) => {
-        const [first, second] = layoutOf(`@page(height=200px, top=10px, bottom=10px) @set(br.gap=5px) 1 @br() 2 @pb(${justify}) 3`).objects;
+        const [first, second] = layoutOf(`@page(height=200px, top=10px, bottom=10px) @set(br.gap=5px) 1 @br() 2 @page(justify=${justify}) 3`).objects;
         return second.box.y - first.box.y - first.box.h;
     };
     assert(gapOf(true) > 5 && nearly(gapOf(false), 5), "pb justify must reach the paginator");
 });
 
-test("pb 严格保留空白页、并行归并，并包含在分页绘制中", () => {
+test("page 严格保留空白页、并行归并，并包含在分页绘制中", () => {
     for (const [source, expected] of [
-        ["1 @pb() @pb() 2", 3],
-        // 同时刻的 pb 归并为一次换页，不同时刻的各自换页
-        ["@stack({1 @pb() 2}, {3 @pb(false) 4})", 2],
-        ["@stack({1 @pb() 2 3}, {4 5 @pb() 6})", 3],
+        ["1 @page() @page() 2", 3],
+        ["@stack({1 @page() 2}, {3 @page(justify=false) 4})", 2],
+        ["@stack({1 @page() 2 3}, {4 5 @page() 6})", 3],
     ] as const) {
         const { layout } = compileValid(`@page(height=200px, top=10px, bottom=10px) @set(br.gap=5px) ${source}`);
         assert(layout.pages.length === expected, `${source} must produce ${expected} pages`);
@@ -357,7 +398,7 @@ test("pb 严格保留空白页、并行归并，并包含在分页绘制中", ()
 
     const { layout } = compileValid(`
 @page(height=200px, top=10px, bottom=20px, numbering="1 / 1")
-@pb() N: 1 @pb(false) 2 @pb()
+@page() N: 1 @page(justify=false) 2 @page()
 L: 甲乙`);
     assert(layout.pages.length === 4, "leading and trailing blank pages must be counted");
     const painters = layout.pages.map(() => new RecordingPainter());
@@ -370,14 +411,14 @@ L: 甲乙`);
     }
 });
 
-test("pb 沿用跨持续事件、刚性复合体和单行溢出的校验", () => {
-    expectLoweringError("@stack({1.}, {2 @pb() 3})", "E_BREAK_INSIDE_EVENT");
-    expectLoweringError("@up({1 @pb() 2}, 3)", "E_UP_INVALID_CHILD");
-    expectLoweringError("@grace(3, {1 @pb() 2})", "E_GRACE_INVALID_CONTENT");
-    expectLoweringError("@head(center={@pb()})", "E_HEAD_INTERNAL_BREAK");
-    expectLayoutError("@page(height=36px, top=10px, bottom=10px) @pb() 1", "E_PAGE_OVERFLOW");
-    assert(compileValid("{1 @pb(false) 2}").layout.pages.length === 2, "ordinary content blocks must support pb");
-    for (const [source, code] of [["1 @pb(justify=invalid) 2", "W_INVALID_BOOL"], ["1 @pb(true, false) 2", "W_TOO_MANY_POS_ARGS"]]) {
+test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () => {
+    expectLoweringError("@stack({1.}, {2 @page() 3})", "E_BREAK_INSIDE_EVENT");
+    expectLoweringError("@up({1 @page() 2}, 3)", "E_UP_INVALID_CHILD");
+    expectLoweringError("@grace(3, {1 @page() 2})", "E_GRACE_INVALID_CONTENT");
+    expectLoweringError("@head(center={@page()})", "E_HEAD_INTERNAL_BREAK");
+    expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
+    assert(compileValid("{1 @page(justify=false) 2}").layout.pages.length === 2, "ordinary blocks support page");
+    for (const [source, code] of [["1 @page(justify=invalid) 2", "W_INVALID_BOOL"], ["1 @page(once=invalid) 2", "W_INVALID_BOOL"]]) {
         assert(compileScore(source).diagnostics.some(item => item.code === code), source);
     }
 });

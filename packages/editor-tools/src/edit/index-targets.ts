@@ -13,8 +13,7 @@ import {
     ASTTextNode,
     Fraction,
     getLayoutBounds,
-    layoutPageBounds,
-    normalizePageConfig,
+    DEFAULT_PAGE_CONFIG,
     readCall,
     type CompileScoreResult,
     type Rect,
@@ -213,40 +212,48 @@ function resolvePostGroupInsertOffset(ast: ASTNodeBase, fallbackEnd: number, spa
     return end;
 }
 
-/** 统计指定源码偏移区间内出现的换行节点（`\n\n` 或 `@br`）及其标准行距之和，供插入槽定位到下一行行首 */
+/** 页首抛弃之前累计的行距；同一时间列里的边界只算一次。 */
 function findBreaksBetween(compiled: CompileScoreResult, fromOffset: number, toOffset: number) {
     let count = 0, gap = 0;
+    let pageLine: number | undefined;
     let lastSpan: SourceSpan | null = null;
-    const seen = new Set<ASTNodeBase>();
     for (const column of compiled.lowering.columns) {
-        // 同列的并行换行只换一行，行距取较大值
-        let columnGap = -1;
+        let columnGap = -Infinity, opensPage = false;
         for (const node of column) {
-            if (seen.has(node.ast) || callNameOf(node.ast) !== "br") continue;
-            if (node.ast.sourceSpan.start < fromOffset || node.ast.sourceSpan.end > toOffset) continue;
-            seen.add(node.ast);
-            columnGap = Math.max(columnGap, node.addon?.breakBefore?.gap ?? 0);
-            if (!lastSpan || node.ast.sourceSpan.end > lastSpan.end) lastSpan = { ...node.ast.sourceSpan };
+            const br = node.addon?.breakBefore, span = node.ast.sourceSpan;
+            if (!br || span.start < fromOffset || span.end > toOffset) continue;
+            if (br === "page") opensPage = true;
+            else columnGap = Math.max(columnGap, br.gap);
+            if (!lastSpan || span.end > lastSpan.end) lastSpan = span;
         }
-        if (columnGap >= 0) { count++; gap += columnGap; }
+        if (opensPage) {
+            pageLine = column.layoutLine;
+            count = gap = 0;
+        } else if (columnGap !== -Infinity) {
+            count++;
+            gap += columnGap;
+        }
     }
-    return { count, gap, lastSpan };
+    return { count, gap, pageLine, lastSpan };
 }
 
 /**
  * 根据前驱元素区域与换行次数，计算 `[+]` 插入槽在谱面页面坐标系中的矩形框；
  * 换行后若已知新行首元素区域 `lineRegion`，直接对齐到该行（可能已翻到下一页），否则按行距估算
  */
-function computeInsertSlotGeometry(compiled: CompileScoreResult, afterRegion: Rect | null, breaks: { count: number; gap: number }, lineRegion?: Rect): Rect {
+function computeInsertSlotGeometry(compiled: CompileScoreResult, afterRegion: Rect | null, breaks: ReturnType<typeof findBreaksBetween>, lineRegion?: Rect): Rect {
     const boxW = 17, boxH = 24;
-    const pages = layoutPageBounds(compiled.layout);
+    const pages = compiled.layout.pages;
     const lineBreaks = breaks.count;
-    const nextLine = lineBreaks > 0 ? lineRegion : undefined;
+    const nextLine = breaks.lastSpan ? lineRegion : undefined;
+    // 显式开页后，上一页的音符不再是坐标原点；空白新页与空白首页用同一条定位规则。
+    if (breaks.pageLine !== undefined) afterRegion = null;
     const anchor = nextLine ?? afterRegion;
-    const pageConfig = normalizePageConfig(compiled.lowering.page);
-    const page = (anchor && pages.find(p => anchor.y >= p.y && anchor.y <= p.y + p.h))
-        ?? pages[0] ?? { x: 0, y: 0, w: pageConfig.width, h: 200 };
-    const { marginLeft: left, marginTop: top } = pageConfig;
+    const sheet = pages.find(({ bounds, lineStart }) => anchor
+        ? anchor.y >= bounds.y && anchor.y < bounds.y + bounds.h
+        : lineStart === breaks.pageLine) ?? pages[0];
+    const page = sheet?.bounds ?? { x: 0, y: 0 };
+    const { marginLeft: left, marginTop: top } = sheet?.config ?? DEFAULT_PAGE_CONFIG;
 
     if (nextLine) return { x: page.x + left, y: nextLine.y + (nextLine.h - boxH) / 2, w: boxW, h: boxH };
     if (afterRegion) {

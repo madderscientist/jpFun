@@ -17,7 +17,7 @@ sidebar:
 | [音符](#音符) | `@note` |
 | [时值与小节线](#时值与小节线) | `@div` `@dot` `@dash` `@bar` |
 | [文本与符号](#文本与符号) | `@text` `@symbol` |
-| [换行](#换行) | `@br` `@pagebreak` / `@pb` |
+| [换行](#换行) | `@br` |
 | [声部与歌词](#声部与歌词) | `@voice` `@voices` |
 | [堆叠与和弦](#堆叠与和弦) | `@stack` `@up` `@down` |
 | [琶音倚音与连音](#琶音倚音与连音) | `@arp` `@grace` `@tremolo` `@tuplet` |
@@ -58,8 +58,10 @@ sidebar:
 
 ### 页面与谱头
 
-- `@page(width, height, top, bottom, left, right, numbering, barNumbering, font, fillRatio)`：页面布局。
-    - 仅顶层首次声明有效，其余警告并忽略；`em` 按声明时字号计算。
+- `@page(width, height, top, bottom, left, right, numbering, barNumbering, font, fillRatio, justify=true, once=false)`：开启一页。
+    - 第一条谱面内容或第一个 `@page` 开启首页；此后每次调用都换页，不占音乐时值。`@page() @page()` 留出空白首页，末尾的 `@page()` 保留空白尾页。
+    - 未指定的设置继承；`em` 按调用处字号计算。`once=true` 只覆盖新开的一页，到下一次自动或手动分页即恢复。
+    - `justify` 只决定**上一页**的剩余高度是否分配；`false` 保留自然行距。多声部同刻的调用只开一页，任一 `justify=false` 即不拉伸。
     - 默认：宽 `794px`、高 `0px`、上 `45px`、下 `48px`、左右 `40px`、`fillRatio=0.5`。行距由 [`@br`](#换行) 设置。
     - `height <= 0` 不自动分页，仍可手动换页；正值按整行分页，单行超高报错。自动封页均分剩余高度，末页保持自然行距。
     - `fillRatio`：自然宽度达到版心宽度的该比例时撑满；负值始终撑满，`>= 1` 不自动拉开。
@@ -123,10 +125,6 @@ sidebar:
     - 跳转：`$dc` 回曲首、`$ds` 回标记、`$segno` 标记、`$fine` 终止、`$tocoda` 跳尾声、`$coda` 尾声标记。
 
 ### 换行
-
-- `@pagebreak(justify=true)` / `@pb(...)`：结束当前页
-    - 有限页高下默认分配当前页的剩余空间；`justify=false` 只保留最小行距。无限页高按自然高度结束，不拉伸。
-    - 同时刻的并行调用只换一次页，任一 `justify=false` 则不拉伸；同轨连续调用分别执行。
 
 - `@br(gap=1em, minGap=0.4em)`：换到下一谱面行，并设置与上一行的行距。
     - 顶层空行（连续至少两个换行）等价于一次 `@br()`；普通源码换行及块内空行不换谱面行。
