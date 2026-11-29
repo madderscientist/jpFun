@@ -2,9 +2,31 @@ import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
 
 import { preprocessSource } from "../src/parser/preprocess.js";
-import { compileScore } from "../src/pipeline.js";
+import { compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import { assert, recordCommands } from "./helpers.js";
+import { assert, expectCompileError, recordCommands } from "./helpers.js";
+
+test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放计划", () => {
+    const source = "@page(height=100px) 1 2";
+    expectCompileError(source, "E_PAGE_OVERFLOW");
+    const result = lowerScore(source);
+    deepStrictEqual(result.diagnostics, []);
+    assert(!("layout" in result), "lowerScore must not return a layout");
+    const plan = compilePlayback(result.lowering);
+    deepStrictEqual(plan.diagnostics, []);
+    deepStrictEqual(plan.events.filter(event => event.kind === "note-on").map(event => event.midi), [60, 62]);
+    deepStrictEqual(plan.durationSeconds, 1);
+});
+
+test("lowerScore 保留预处理偏移和解析诊断，并尊重替换的函数表", () => {
+    const source = "% comment\n@note(1)";
+    const result = lowerScore(source, { functions: [] });
+    deepStrictEqual(result.lineStarts, [0, 10]);
+    deepStrictEqual(result.maskedSource, "         \n@note(1)");
+    deepStrictEqual(result.ast.sourceSpan, { start: 0, end: source.length });
+    deepStrictEqual(result.diagnostics.map(item => item.code), ["W_UNKNOWN_FUNCTION"]);
+    assert(result.diagnostics === result.lowering.diagnostics, "parser and lowering must share diagnostics");
+});
 
 test("compileScore forwards root variables without mutating the input", () => {
     const variables = { fontsize: 30, font: "Ordinary", numberfont: "Digits", strict: false, custom: "kept" };

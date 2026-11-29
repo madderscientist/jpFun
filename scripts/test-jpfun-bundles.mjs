@@ -35,6 +35,7 @@ test("default bundle exports core without converters", async () => {
   const target = context();
   await load(target, "jpfun.min.js");
   assert.equal(typeof target.jpfun.compileScore, "function");
+  assert.equal(typeof target.jpfun.lowerScore, "function");
   assert.equal(typeof target.jpfun.symbols?.register, "function");
   assert.equal(typeof target.jpfun.symbols?.reset, "function");
   assert.equal(target.jpfun.midiJsonToJpFun, undefined);

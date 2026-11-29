@@ -44,7 +44,21 @@ const svgPages = renderLayoutPagesToSvg(compiled.layout);
 
 // Generate timed events and score mappings; this does not play audio
 const playback = compilePlayback(compiled.lowering);
+
+// Collect diagnostics from both score compilation and playback planning
+const diagnostics = [...compiled.diagnostics, ...playback.diagnostics];
 ```
+
+For playback or MIDI export without typesetting:
+
+```ts
+import { compilePlayback, lowerScore } from "jpfun";
+
+const { lowering, diagnostics } = lowerScore(source);
+const playback = compilePlayback(lowering);
+```
+
+`lowerScore` accepts `functions` and `variables` and returns the same intermediate results as `compileScore`, without `layout`. If you already compiled a layout, reuse `compiled.lowering` as above.
 
 Check returned `diagnostics` for recoverable problems and catch compilation errors when processing user input. The host handles audio/MIDI devices, real-time scheduling, and MIDI byte encoding.
 

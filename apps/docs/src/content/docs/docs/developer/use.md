@@ -48,7 +48,7 @@ const pages = renderLayoutPagesToSvg(result.layout);
 | --- | --- |
 | 显示或导出谱面 | `compileScore` + `renderLayoutPagesToSvg` |
 | 绘制到浏览器画布 | `compileScore` + `renderLayoutPagesToCanvas` |
-| 生成播放计划 | `compileScore` + `compilePlayback` |
+| 只生成播放计划，不排版 | `lowerScore` + `compilePlayback` |
 | MIDI JSON 转为 jpFun | `@jpfun/convert/midi` |
 | MusicXML 根节点转为 jpFun | `@jpfun/convert/musicxml` |
 | 注册或管理乐谱符号 | `symbols` |
@@ -175,17 +175,20 @@ renderLayoutPagesToCanvas(
 
 ## 生成播放计划
 
-布局和播放并列消费 `lowering`。`compileScore` 不会主动展开反复或生成播放事件；只有需要播放、导出 MIDI 或分析实际演奏顺序时，才调用 `compilePlayback`：
+布局和播放并列消费 `lowering`。只需要播放、导出 MIDI 或分析演奏顺序时，用 `lowerScore` 跳过布局。它接受 `functions` 和 `variables`，返回上表中除 `layout` 外的字段；解析和时间固化的诊断仍会保留。
 
 ```ts
-import { compilePlayback, compileScore } from "jpfun";
+import { compilePlayback, lowerScore } from "jpfun";
 
-const compiled = compileScore(source);
-const plan = compilePlayback(compiled.lowering);
+const score = lowerScore(source);
+const plan = compilePlayback(score.lowering);
 
+console.log(score.diagnostics, plan.diagnostics);
 console.log(plan.events);
 console.log(plan.durationSeconds);
 ```
+
+如果已经用 `compileScore` 显示谱面，直接复用 `compiled.lowering` 即可，不要再调用 `lowerScore`。两个入口都不会自动生成播放计划或发声。
 
 `PlaybackPlan` 包含按演奏时间排序的速度、拍号、音色、NoteOn 和 NoteOff 事件。编译器已经完成反复展开、完整延音、速度效果合并和装饰音展开；应用按这些最终事件调度声音，并通过 `scoreMap` 将播放位置映射回原谱。
 

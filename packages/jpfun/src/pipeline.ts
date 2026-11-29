@@ -14,39 +14,32 @@ import { preprocessSource } from "./parser/preprocess.js";
 import { collectSyntax } from "./parser/syntax.js";
 import type { TextMeasurer } from "./render/types.js";
 
-export interface CompileScoreOptions extends DocumentLayoutOptions {
+export interface LowerScoreOptions {
     functions?: ASTFunctionClass[];    // 替换默认函数注册表
-    textMeasurer?: TextMeasurer;       // 替换默认文本测量来源
     variables?: Record<string, any>;
 }
 
-export interface CompileScoreResult {
+export interface CompileScoreOptions extends LowerScoreOptions, DocumentLayoutOptions {
+    textMeasurer?: TextMeasurer;       // 替换默认文本测量来源
+}
+
+export interface LowerScoreResult {
     lineStarts: number[];       // diagnostics 使用的逻辑行起点
     maskedSource: string;       // 保持源码偏移不变的预处理结果
-    diagnostics: Diagnostic[];  // parser、lowering 与 layout 共享的诊断信息
+    diagnostics: Diagnostic[];  // 解析与时间固化的诊断；排版时继续写入同一数组
     ast: ASTBraceNode;          // 完整 AST 根节点
     lowering: LoweringResult;   // 时间流与关系对象
+}
+
+export interface CompileScoreResult extends LowerScoreResult {
     layout: DocumentLayoutResult; // 最终几何结果
 }
 
-/**
- * 默认的源码到布局流水线
- *
- * 每个中间结果都保留在返回对象中
- * 编辑器可以读取 diagnostics 和 AST（逐次按键的高亮走 analyzeScoreSyntax）
- * 播放器可以读取 lowering
- * 任意 Painter 后端可以直接消费 layout
- */
-export function compileScore(
+/** 解析源码并固化音乐时间，不执行布局；播放或时间分析可直接使用 lowering */
+export function lowerScore(
     source: string,
-    options: CompileScoreOptions = {},
-): CompileScoreResult {
-    const {
-        functions = defaultFunctions,
-        textMeasurer,
-        variables,
-        ...layoutOptions
-    } = options;
+    { functions = defaultFunctions, variables }: LowerScoreOptions = {},
+): LowerScoreResult {
     const { maskedSource, lineStarts } = preprocessSource(source);
     const parser = new ParserContext({ source: maskedSource, variables });
     parser.registerFunctions(functions);
@@ -55,18 +48,25 @@ export function compileScore(
         parser.parse(),
     );
 
-    const loweringContext = new LoweringContext();
-    const lowering = loweringContext.lowerDocument(ast, parser.diagnostics);
-    const layoutContext = createLayoutPrepareContext(functions, { textMeasurer });
-    const layout = layoutDocument(lowering, layoutContext, layoutOptions);
-
     return {
         lineStarts,
         maskedSource,
         diagnostics: parser.diagnostics,
         ast,
-        lowering,
-        layout,
+        lowering: new LoweringContext().lowerDocument(ast, parser.diagnostics),
+    };
+}
+
+/** 完成从源码到布局的流水线，同时保留可供编辑器和播放器复用的中间结果 */
+export function compileScore(
+    source: string,
+    { functions = defaultFunctions, variables, textMeasurer, ...layoutOptions }: CompileScoreOptions = {},
+): CompileScoreResult {
+    const result = lowerScore(source, { functions, variables });
+    const context = createLayoutPrepareContext(functions, { textMeasurer });
+    return {
+        ...result,
+        layout: layoutDocument(result.lowering, context, layoutOptions),
     };
 }
 

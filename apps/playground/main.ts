@@ -4,6 +4,7 @@ import {
     ErrorDiagnostic,
     compilePlayback,
     compileScore,
+    lowerScore,
     transformNotes,
     type CompileScoreResult,
     type NoteTransform,
@@ -443,7 +444,7 @@ function runNoteTransform(operation: NoteTransform) {
     if (!latestCompiled) return;
     try {
         const edits = transformNotes(original, latestCompiled.lowering, operation, ranges.length ? ranges : undefined,
-            candidate => compileScore(candidate, compileOptions).lowering);
+            candidate => lowerScore(candidate).lowering);
         if (!edits.length) {
             updateDocumentStatus();
             statusMessage.textContent = "音高无需修改";
