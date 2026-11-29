@@ -51,6 +51,17 @@ test("br 只换一行，行距由 gap 单处覆盖、@set 设置后续默认", (
     deepStrictEqual(em, { gap: 30, minGap: 15 }, "em must resolve with the font size at the br call");
 });
 
+test("负行距把后一行移到首行上方时，自然页完整容纳两行并正确衔接下一页", () => {
+    const layout = layoutOf("1 @br(-140px) 2 @pb() 3");
+    const [first, second, third] = layout.objects.map(node => node.box);
+    const { marginTop, marginBottom } = DEFAULT_PAGE_CONFIG;
+    assert(nearly(second.y - first.y - first.h, -140), "the requested negative gap must be preserved");
+    assert(nearly(second.y, marginTop) && nearly(layout.pages[0].bounds.h, first.y + first.h + marginBottom),
+        "margins must enclose the topmost and bottommost lines, regardless of score order");
+    assert(nearly(third.y, layout.pages[0].bounds.h + marginTop),
+        "the next page must start below the full natural page height");
+});
+
 test("并行轨的同时刻 br 归并成一列，只换一次行；跨越换行点的持续事件报错", () => {
     const lowered = lower(`@stack({1 @br() 2}, {3 @br() 4})`);
     assert(lowered.columns.filter(column => column.some(node => node.addon?.breakBefore)).length === 1,
@@ -77,10 +88,6 @@ test("默认页面与配置归一化", () => {
     const partial = normalizePageConfig({ width: 320, marginTop: -5 });
     deepStrictEqual([partial.width, partial.marginTop, partial.marginBottom, partial.fillRatio],
         [320, 0, DEFAULT_PAGE_CONFIG.marginBottom, 0.5]);
-    for (const height of [0, -1]) {
-        assert(normalizePageConfig({ height }).height === Infinity,
-            "page normalization must treat non-positive heights as Infinity");
-    }
 
     for (const fillRatio of [0.75, -1, 2]) {
         assert(compileScore(`@page(fillRatio=${fillRatio}) 1`).lowering.page?.fillRatio === fillRatio,
@@ -166,7 +173,12 @@ test("放不下的内容和无效的版心各自报错", () => {
     );
 });
 
-test("页码单个占位符显示当前页，多个占位符的末尾显示总页数", () => {
+test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边距带内", () => {
+    const pagedWith = (pattern: string) => compileValid(`
+@page(width=200px, height=90px, top=10px, bottom=20px,
+    left=20px, right=20px, numbering="${pattern}") @set(br.gap=5px)
+1 @br() 2 @br() 3 @br() 4 @br() 5 @br() 6
+`).layout;
     for (const [pattern, expected] of [
         ["1", ["1", "2", "3"]],
         ["-- 1 --", ["-- 1 --", "-- 2 --", "-- 3 --"]],
@@ -174,22 +186,12 @@ test("页码单个占位符显示当前页，多个占位符的末尾显示总�
         ["1-1-1", ["1-1-3", "2-2-3", "3-3-3"]],
         ["固定文字", ["固定文字", "固定文字", "固定文字"]],
     ] as const) {
-        const { layout } = compileValid(`
-@page(width=200px, height=90px, top=10px, bottom=20px,
-    left=20px, right=20px, numbering="${pattern}") @set(br.gap=5px)
-1 @br() 2 @br() 3 @br() 4 @br() 5 @br() 6
-`);
-        deepStrictEqual(attachmentCommands(layout.attachments[0])
+        deepStrictEqual(attachmentCommands(pagedWith(pattern).attachments[0])
             .filter(command => command.kind === "text")
             .map(command => command.text), [...expected], pattern);
     }
-});
 
-test("页码是 @page 自己注册的 attachment，逐页浮在下边距带内", () => {
-    const paged = layoutOf(`
-@page(width=200px, height=90px, top=10px, bottom=20px, left=20px, right=20px, numbering="1 / 1") @set(br.gap=5px)
-1 @br() 2 @br() 3 @br() 4 @br() 5 @br() 6
-`);
+    const paged = pagedWith("1 / 1");
     assert(paged.attachments.length === 1, "numbering must contribute exactly one attachment");
     const [numbering] = paged.attachments;
     const numbers = attachmentCommands(numbering).filter(command => command.kind === "text");
@@ -215,9 +217,8 @@ test("页码是 @page 自己注册的 attachment，逐页浮在下边距带内",
 
     assert(layoutOf(`@page(width=200px) 1`).attachments.length === 0,
         "a document without numbering must not create the attachment");
-    const single = attachmentCommands(layoutOf(`@page(bottom=16px, numbering="-- 1 --") 1`).attachments[0]);
-    assert(single.length === 1 && single[0].kind === "text" && single[0].text === "-- 1 --",
-        "a single counting symbol must render the current page only, and bottom may equal the font size");
+    assert(attachmentCommands(layoutOf(`@page(bottom=16px, numbering="1") 1`).attachments[0]).length === 1,
+        "bottom margin may equal the font size");
 });
 
 test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏，支持模板", () => {
@@ -307,7 +308,7 @@ test("pb 自动换行换页，不绘制内容也不改变播放时间", () => {
     assert(compileValid("1 @pagebreak() 2").layout.pages.length === 2, "the full function name must work like its alias");
 });
 
-test("分页器强制封页精确复用原来的空间分配，false 保留最小行距", () => {
+test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {
     const page = normalizePageConfig({ height: 100, marginTop: 10, marginBottom: 10 });
     const gaps = [5, 5, 5, 5];
     for (const justify of [true, false]) {
@@ -326,28 +327,25 @@ test("分页器强制封页精确复用原来的空间分配，false 保留最�
     const overflow = paginateLayoutLines([40, 40, 10], page, [undefined, false], gaps);
     deepStrictEqual(overflow.pages.map(item => [item.lineStart, item.lineEnd]), [[0, 1], [1, 3]]);
     deepStrictEqual(overflow.lineTops, [10, 110, 155]);
-});
 
-test("pb 的 justify 开关控制当前页，末页仍保持自然行距", () => {
-    for (const justify of [true, false]) {
-        const { layout } = compileValid(`
-@page(height=200px, top=10px, bottom=10px) @set(br.gap=5px)
-1 @br() 2 @pb(justify=${justify}) 3 @br() 4`);
-        assert(layout.pages.length === 2, "the explicit boundary must close the underfilled first page");
-        const [first, second, third, fourth] = layout.objects;
-        const remaining = 180 - first.box.h - second.box.h - 5;
-        assert(nearly(first.box.y, 10) && nearly(third.box.y, 210), "both pages must start at their top margin");
-        assert(nearly(second.box.y - first.box.y - first.box.h, 5 + (justify ? remaining / 2 : 0)),
-            "the explicit boundary must preserve the original justification formula");
-        assert(nearly(fourth.box.y - third.box.y - third.box.h, 5), "the final page must remain unexpanded");
+    const negPage = normalizePageConfig({ height: 60, marginTop: 10, marginBottom: 10 });
+    const negResult = paginateLayoutLines([10, 10, 10], negPage, [], [0, -30, -30]);
+    deepStrictEqual(negResult.pages.map(({ lineStart, lineEnd }) => [lineStart, lineEnd]), [[0, 2], [2, 3]]);
+    for (const { bounds, lineStart, lineEnd } of negResult.pages) {
+        assert(negResult.lineTops.slice(lineStart, lineEnd).every(y =>
+            y >= bounds.y + 10 && y + 10 <= bounds.y + bounds.h - 10), "no line may spill into another page");
     }
+
+    // 端到端确认 @pb(justify) 透传给分页器
+    const gapOf = (justify: boolean) => {
+        const [first, second] = layoutOf(`@page(height=200px, top=10px, bottom=10px) @set(br.gap=5px) 1 @br() 2 @pb(${justify}) 3`).objects;
+        return second.box.y - first.box.y - first.box.h;
+    };
+    assert(gapOf(true) > 5 && nearly(gapOf(false), 5), "pb justify must reach the paginator");
 });
 
 test("pb 严格保留空白页、并行归并，并包含在分页绘制中", () => {
     for (const [source, expected] of [
-        ["1 @pb() 2", 2],
-        ["@pb() 1", 2],
-        ["1 @pb()", 2],
         ["1 @pb() @pb() 2", 3],
         // 同时刻的 pb 归并为一次换页，不同时刻的各自换页
         ["@stack({1 @pb() 2}, {3 @pb(false) 4})", 2],

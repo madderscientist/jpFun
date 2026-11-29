@@ -81,27 +81,35 @@ export function paginateLayoutLines(
 ): { pages: DocumentLayoutPage[]; lineTops: number[] } {
     const availableHeight = page.height - page.marginTop - page.marginBottom;
     const pages: DocumentLayoutPage[] = [];
-    const lineTops = new Array<number>(heights.length).fill(0);
+    const lineTops: number[] = [];
     let pageTop = 0;
     let start = 0;
-    // used 含行间实际间距，用于判断下一行能否装入并在封页后计算可拉伸余白
-    let used = 0;
+    while (start < heights.length) {
+        // 以本页首行为原点；负行距可能使后续行高于首行。
+        let minY = 0, maxY = heights[start];
+        if (maxY > availableHeight + 1e-6) throw new PageLayoutError(start, maxY, availableHeight);
+        lineTops[start] = 0;
+        let end = start + 1;
+        for (; end < heights.length && pageBreaks[end] === undefined; end++) {
+            const y = lineTops[end - 1] + heights[end - 1] + (gaps[end] ?? 0);
+            const top = Math.min(minY, y), bottom = Math.max(maxY, y + heights[end]);
+            if (bottom - top > availableHeight + 1e-6) break;
+            lineTops[end] = y;
+            minY = top;
+            maxY = bottom;
+        }
 
-    /** 写出 [start, end) 这一页；完整页把剩余高度均分到每行下方，末页保留自然行距 */
-    const closePage = (end: number, justify: boolean) => {
-        const count = end - start;
-        const share = justify ? Math.max(0, availableHeight - used) / count : 0;
-        let lineTop = pageTop + page.marginTop;
-
+        const contentHeight = maxY - minY;
+        const share = Number.isFinite(page.height) && end < heights.length && pageBreaks[end] !== false
+            ? Math.max(0, availableHeight - contentHeight) / (end - start) : 0;
+        const origin = pageTop + page.marginTop - minY;
         for (let i = start; i < end; i++) {
-            lineTops[i] = lineTop;
-            lineTop += heights[i] + (i + 1 < end ? (gaps[i + 1] ?? 0) + share : 0);
+            lineTops[i] += origin + (i - start) * share;
         }
 
         const height = Number.isFinite(page.height)
             ? page.height
-            // 无限高配置只生成自然高度页面，不把 Infinity 写入布局结果
-            : lineTop - pageTop + page.marginBottom;
+            : page.marginTop + contentHeight + page.marginBottom;
         pages.push({
             bounds: {
                 x: 0,
@@ -114,22 +122,6 @@ export function paginateLayoutLines(
         });
         pageTop += height;
         start = end;
-        used = 0;
-    };
-
-    for (let i = 0; i < heights.length; i++) {
-        const height = heights[i], gap = gaps[i] ?? 0;
-        if (Number.isFinite(page.height) && height > availableHeight + 1e-6) {
-            throw new PageLayoutError(i, height, availableHeight);
-        }
-
-        // 强制边界与自然溢出统一封页；无限页高不分配余白
-        if (i > start && (pageBreaks[i] !== undefined || Number.isFinite(page.height) &&         used + gap + height > availableHeight + 1e-6)) {
-            closePage(i, Number.isFinite(page.height) && (pageBreaks[i] ?? true));
-        }
-                used += (i > start ? gap : 0) + height;
     }
-
-    if (heights.length > start) closePage(heights.length, false);
     return { pages, lineTops };
 }
