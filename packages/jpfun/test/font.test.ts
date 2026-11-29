@@ -182,6 +182,19 @@ test("voice all measurement and attachment paths match painted styles", () => {
     strictEqual(name.box.anchor, "LongRow".length * 30);
 });
 
+test("歌词词元每轮排版只测一次，换测量器时重新测量", () => {
+    const source = '@voice({1 2}, Lead, "hello world")';
+    const { compiled, measured } = compileMeasured(source, text => text.length * 5);
+    strictEqual(measured.filter(m => m.text === "hello").length, 1);
+    let calls = 0;
+    const next = layoutDocument(compiled.lowering, { ...layoutContext, textMeasurer: { measureText(text, style) {
+        if (text === "hello") calls++;
+        return { w: text.length * 20, h: style.fontSize, baseline: style.fontSize * 0.8 };
+    } } });
+    const wordWidth = (layout: typeof next) => layout.attachments.find(a => a.kind === "lyrics")!.regions[0].w;
+    deepStrictEqual([calls, wordWidth(compiled.layout), wordWidth(next)], [1, 25, 100]);
+});
+
 test("font is frozen before lowering and later context changes", () => {
     for (const [settings, expected] of [
         ["", DEFAULT_TEXT_FONT],

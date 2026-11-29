@@ -46,11 +46,12 @@ export function lyricNameStyle(size: number, fontFamily: string): TextStyle {
 
 function measureLyricToken(runs: readonly RichTextRun[], style: TextStyle, measurer: TextMeasurer) {
     const richLine = prepareRichLine(runs, style, measurer);
-    const plain = richLine.runs.map(r => r.text).join("");
+    const plain = runs.length === 1 ? runs[0].text : runs.map(r => r.text).join("");
     let start = 0;
     let end = plain.length;
     while (start < end && LYRIC_SILENT_PUNCTUATION.has(plain[start])) start++;
     while (end > start && LYRIC_SILENT_PUNCTUATION.has(plain[end - 1])) end--;
+    if (plain.length && start === 0 && end === plain.length) return { richLine, prefixWidth: 0, bodyWidth: richLine.w };
 
     const rangeWidth = (from: number, to: number) => {
         let w = 0, pos = 0;
@@ -210,6 +211,8 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
     layer = "foreground" as const;
 
     get sourceSpan() { return this.nameHost.ast.sourceSpan; }
+    private targets: VisualTemporalNode[] = [];
+    private readonly measuredRows: ReturnType<typeof measureLyricToken>[][] = [];
 
     constructor(
         private readonly nodes: readonly VisualTemporalNode[],
@@ -218,16 +221,19 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
     ) {}
 
     prepareHorizontal(lines: HorizontalLineView[], context: LayoutPrepareContext) {
-        const targets = this.nodes.filter(node => node.ports?.["lyric"]);
+        const targets = this.targets = this.nodes.filter(node => node.ports?.["lyric"]);
+        this.measuredRows.length = 0; // 重新排版可能换字体测量器，不能沿用上一轮结果
         if (targets.length === 0) return;
         const { lyrics, size, font } = this.nameHost.ast;
         const style = lyricNameStyle(size, font);
 
         for (const { tokens } of lyrics) {
+            const measured: ReturnType<typeof measureLyricToken>[] = [];
+            this.measuredRows.push(measured);
             for (let i = 0; i < tokens.length && i < targets.length; i++) {
                 const runs = tokens[i];
                 if (!runs?.length) continue;
-                const { bodyWidth } = measureLyricToken(runs, style, context.textMeasurer);
+                const { bodyWidth } = measured[i] = measureLyricToken(runs, style, context.textMeasurer);
                 if (bodyWidth === 0) continue;
                 const first = targets[i];
                 const line = context.lineOf(first);
@@ -293,7 +299,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         const { lyrics, size, font } = this.nameHost.ast;
         const preparedText: (LayoutRegion & PreparedRichLine)[] = [];
 
-        const targets = this.nodes.filter(node => node.ports?.["lyric"]);
+        const targets = this.targets;
         if (targets.length === 0) return preparedText;
 
         // 同一行、原始轨共用下沿，跨轨框外的占用可归属另一条轨
@@ -348,14 +354,15 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         for (let row = 0; row < lyrics.length; row++) {
             const lyric = lyrics[row];
 
-            for (let i = 0; i < lyric.tokens.length && i < targets.length; i++) {
-                const runs = lyric.tokens[i];
+            const measured = this.measuredRows[row];
+            for (let i = 0; i < measured.length; i++) {
+                if (!measured[i]) continue;
                 const target = targets[i];
                 const line = context.lineOf(target);
                 const baseline = baselines.get(line)?.get(target.track);
-                if (!runs?.length || !baseline) continue;
+                if (!baseline) continue;
 
-                const { richLine, prefixWidth, bodyWidth } = measureLyricToken(runs, style, context.textMeasurer);
+                const { richLine, prefixWidth, bodyWidth } = measured[i];
                 const leftAligned = lyric.tokens[i + 1] === null;
                 const ast = this.nameHost.ast;
                 preparedText.push({
