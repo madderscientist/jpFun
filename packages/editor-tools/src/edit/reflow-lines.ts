@@ -17,16 +17,12 @@ import {
     Fraction,
     LYRIC_OPENING_PUNCTUATION,
     LYRIC_SILENT_PUNCTUATION,
-    LoweringContext,
-    ParserContext,
     VoiceFunction,
     VoiceNameTemporal,
     VoicesFunction,
     callArgName,
-    createLayoutPrepareContext,
-    defaultFunctions,
+    compileScore,
     findClosingQuote,
-    layoutDocument,
     markdownToggles,
     DEFAULT_PAGE_CONFIG,
     preprocessSource,
@@ -787,10 +783,7 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
         });
 
         const draft = applySourceEditsToText(source, flatEdits);
-        const parser = new ParserContext({ source: preprocessSource(draft).maskedSource });
-        parser.registerFunctions(defaultFunctions);
-        const lowering = new LoweringContext().lowerDocument(new ASTBraceNode({ start: 0, end: draft.length }, parser.parse()), parser.diagnostics);
-        const layout = layoutDocument(lowering, createLayoutPrepareContext(defaultFunctions, { textMeasurer: options.textMeasurer }), { horizontalOnly: "natural" });
+        const { layout } = compileScore(draft, { horizontalOnly: "natural", textMeasurer: options.textMeasurer });
 
         blocks.forEach((b, i) => {
             if (!b.cuts.length) return;
