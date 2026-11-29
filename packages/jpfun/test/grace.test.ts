@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { divLinePortName } from "../src/functions/div/index.js";
 import { GraceTemporal } from "../src/functions/grace/index.js";
 import { getLayoutBounds, layoutDocument } from "../src/layout/engine.js";
-import type { LayoutBox } from "../src/layout/types.js";
+import type { LayoutAttachment, LayoutBox } from "../src/layout/types.js";
 import type { VisualTemporalNode } from "../src/functions/temporal.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import {
@@ -12,6 +12,7 @@ import {
     attachmentCommands,
     compileValid,
     expectLoweringError,
+    expectLayoutError,
     layoutContext,
     layoutOf,
     lower,
@@ -251,7 +252,7 @@ test("倚音局部横排保持书写列序，混合时值和零时长标记使�
 });
 
 test("倚音内容只拒绝换行，并且至少产生一个可见对象", () => {
-    expectLoweringError(`{1 @br() 2}>3`, "E_GRACE_INVALID_CONTENT");
+    expectLayoutError(`{1 @br() 2}>3`, "E_GRACE_INVALID_CONTENT");
     expectLoweringError(`{@program(40)}>3`, "E_GRACE_INVALID_CONTENT");
     expectLoweringError(`{1 & 3}>{2 & 4}`, "E_GRACE_INVALID_HOST");
     expectLoweringError(`3>{1 2}`, "E_GRACE_INVALID_HOST");
@@ -329,6 +330,42 @@ test("倚音子域连同附件先排版：括线在声部之间撑出空间，�
         assert(composite instanceof GraceTemporal && box.y >= composite.box.y - 1e-6
             && box.y + box.h <= Math.min(...composite.graces.map(grace => grace.box.y)) + 1e-6,
             `the composite must contain the bracket above its graces: ${source}`);
+    }
+});
+
+test("倚音子域附件第二次外扩也计入块高", () => {
+    const lowered = lower("2>4");
+    const grace = lowered.columns[0][0];
+    assert(grace instanceof GraceTemporal, "expected a grace composite");
+    const [member] = grace.graces;
+    const depths: number[] = [];
+    const probe: LayoutAttachment = {
+        layer: "foreground", endPoints: [member],
+        createGeometry({ lineOf, getVisualAxis }) {
+            const line = lineOf(member), track = member.track;
+            const axis = getVisualAxis(line, track);
+            const h = axis < 20 ? 28 : 40;
+            depths.push(h);
+            assert(depths.length <= 3, "stable occupancy must not trigger another pass");
+            return { regions: [{ line, track, x: 0, y: axis - h, w: 1, h }], paint() {} };
+        },
+    };
+    lowered.attachments.push(probe);
+    const layout = layoutDocument(lowered, layoutContext);
+    deepStrictEqual(depths, [28, 40, 40]);
+    assert(layout.attachments[0].regions[0].y >= grace.box.y - 1e-6, "expanded mark must fit inside the grace block");
+});
+
+test("倚音内的显式连梁在所属子域校验：可跨小节线，不能跳过音符或倒序", () => {
+    compileValid("1 @br() @grace(4,{1/@a | 2/@b @beam(a,b)})");
+    compileValid("@grace(5,{@grace(4,{1/@a 2/@b @beam(a,b)})})");
+    for (const source of [
+        "@grace(4,{1/@a 2/ 3/@b @beam(a,b)})",
+        "1 @br() @grace(4,{1/@a 2/@b @beam(b,a)})",
+        "@grace(5,{@grace(4,{1/@a 2/ 3/@b @beam(a,b)})})",
+    ]) {
+        const { span } = expectLayoutError(source, "E_NON_ADJACENT_BEAM");
+        assert(source.slice(span.start, span.end).startsWith("@beam("), "the error must point to the explicit beam");
     }
 });
 

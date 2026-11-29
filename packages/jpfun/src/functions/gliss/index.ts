@@ -1,7 +1,7 @@
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { pathBounds } from "../../layout/path.js";
 import { lineEntryX, lineRightX } from "../../layout/range.js";
-import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutHost } from "../../layout/types.js";
+import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -219,10 +219,10 @@ class GlissAttachment implements LayoutAttachment {
     }
 
     /** 定位端点所在时间列，并为箭头登记水平留白 */
-    prepareHorizontal(lines: HorizontalLineView[]) {
+    prepareHorizontal(lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
         const [endpoint, target] = this.endPoints;
-        const fromLine = lines[endpoint.layoutLine];
-        const toLine = lines[target.layoutLine];
+        const fromLine = lines[lineOf(endpoint)];
+        const toLine = lines[lineOf(target)];
         const from = fromLine && layoutHost(endpoint, fromLine);
         const to = toLine && layoutHost(target, toLine);
         const start = from ? fromLine.columnOf(from) : -1;
@@ -263,24 +263,25 @@ class GlissAttachment implements LayoutAttachment {
 
     createGeometry(context: AttachmentLayoutContext) {
         const [from, to] = this.endPoints;
+        const first = context.lineOf(from), last = context.lineOf(to);
         const size = Math.max(from.ast.size, to.ast.size);
         const gap = size * 0.12;
         const dy = from.track === to.track ? (this.direction ?? 0) * size * 0.24 : 0;
         const start = { x: from.box.x + from.box.w + gap, y: from.box.y + from.box.visualAxis + dy };
         const end = {
             x: to.box.x - gap,
-            y: from.track === to.track && this.direction === undefined && from.layoutLine === to.layoutLine
+            y: from.track === to.track && this.direction === undefined && first === last
                 ? start.y
                 : to.box.y + to.box.visualAxis - dy,
         };
-        const pairs = [[start, end, from.layoutLine, from.track] as const];
-        if (from.layoutLine !== to.layoutLine) {
-            const end1X = Math.max(start.x + size, lineRightX(context, from.layoutLine));
-            const start2X = Math.min(end.x - size, lineEntryX(context, to.layoutLine, to.track, end.x));
+        const pairs = [[start, end, first, from.track] as const];
+        if (first !== last) {
+            const end1X = Math.max(start.x + size, lineRightX(context, first));
+            const start2X = Math.min(end.x - size, lineEntryX(context, last, to.track, end.x));
             const w1 = end1X - start.x;
             const cut = dy * (1 - 2 * w1 / (w1 + end.x - start2X));
-            pairs[0] = [start, { x: end1X, y: start.y - dy + cut }, from.layoutLine, from.track];
-            pairs.push([{ x: start2X, y: end.y + dy + cut }, end, to.layoutLine, to.track]);
+            pairs[0] = [start, { x: end1X, y: start.y - dy + cut }, first, from.track];
+            pairs.push([{ x: start2X, y: end.y + dy + cut }, end, last, to.track]);
         } else if (end.x <= start.x) {
             throw new ErrorDiagnostic(
                 "E_GLISS_SPACE",

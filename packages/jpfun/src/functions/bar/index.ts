@@ -10,6 +10,7 @@ import type {
     HorizontalLineView,
     LayoutAttachment,
     LayoutBox,
+    LineOf,
 } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 
@@ -19,7 +20,7 @@ import type { Painter, TextStyle } from "../../render/types.js";
  * 小节边界仅在正时值事件之后遇到 ANCHOR_KEY 时推进（兼容 @rest 补入的虚拟边界，且曲首 |: 不多计）；
  * 若上一行末尾未写小节线，当前小节跨行延续，新行行首因 measureRecorded 为 true 不重复标号。
  */
-export function collectBarNumbers(result: LoweringResult) {
+export function collectBarNumbers(result: LoweringResult, lineOf: LineOf) {
     const items: { line: number; number: number }[] = [];
     const measureStart = new Fraction();
     let measureNumber = 1;
@@ -34,7 +35,7 @@ export function collectBarNumbers(result: LoweringResult) {
                 measureRecorded = false;
             }
         } else if (column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
-            const line = column.layoutLine;
+            const line = lineOf(column[0]);
             if (line !== lastLine) {
                 if (lastLine >= 0 && !measureRecorded) items.push({ line, number: measureNumber });
                 lastLine = line;
@@ -42,7 +43,7 @@ export function collectBarNumbers(result: LoweringResult) {
             measureRecorded = true;
         }
     }
-    if (items.length) result.attachments.push(new BarNumberAttachment(items));
+    return items.length ? [new BarNumberAttachment(items)] : [];
 }
 
 class BarFunction extends ASTFunctionNode {

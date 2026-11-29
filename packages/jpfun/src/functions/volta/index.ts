@@ -153,8 +153,9 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
             return { regions: [], paint() {} };
         }
         const locate = (node: VisualTemporalNode) => {
-            const view = context.lines[node.layoutLine];
-            return { line: node.layoutLine, view, column: view.columnOf(node) };
+            const line = context.lineOf(node);
+            const view = context.lines[line];
+            return { line, view, column: view.columnOf(node) };
         };
         // 两个标签谁写在前面不一定，按谱面顺序摆正
         let [from, to] = [locate(this.from), locate(this.to)];
@@ -168,8 +169,8 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
         const leftBar = barIn(from.view.columns[from.column - 1]);
         const rightBar = barIn(to.view.columns[to.column + 1]);
 
-        const firstLine = head.layoutLine;
-        const lastLine = tail.layoutLine;
+        const firstLine = from.line;
+        const lastLine = to.line;
 
         const size = this.ast.size;
         const style: TextStyle = {
@@ -211,10 +212,10 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
 
             // 换行断点跟随系统的视觉边界；空行没有主体时仍退到内容区页边
             const rawLeft = line !== firstLine ? lineEntryX(context, line, topTrack)
-                : leftBar?.layoutLine === line ? leftBar.box.x + leftBar.box.anchor + 5 // 5是防止前后房子竖线重合
+                : leftBar ? leftBar.box.x + leftBar.box.anchor + 5 // 5是防止前后房子竖线重合
                     : head.box.x + (head.ports["body.left"]?.x ?? 0);
             const rawRight = line !== lastLine ? lineRightX(context, line)
-                : rightBar?.layoutLine === line ? rightBar.box.x + rightBar.box.anchor
+                : rightBar ? rightBar.box.x + rightBar.box.anchor
                     : tail.box.x + (tail.ports["body.right"]?.x ?? tail.box.w);
             const left = Math.min(rawLeft, rawRight);
             const right = Math.max(rawLeft, rawRight);

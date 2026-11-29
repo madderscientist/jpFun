@@ -4,8 +4,8 @@ import type { Fraction } from "../fraction.js";
 import type { TemporalNodeBase, VisualTemporalNode } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
 import type { HorizontalLayoutHook, SolverOptions } from "./model.js";
-import type { DocumentLayoutPage } from "./page.js";
-import type { LoweringAttachment, LoweringContent, PageConfig } from "../lowering/types.js";
+import type { DocumentLayoutPage, PageConfig, PageStart } from "./page.js";
+import type { LoweringAttachment, LoweringContent, LoweringResult } from "../lowering/types.js";
 
 export type { Extent, PageConfig };
 
@@ -48,15 +48,20 @@ export interface TimeLineEvent {
     track: Track; // 事件所在的纵向音轨
 }
 
+/** 本轮的行位置，折叠成员归入宿主。被省略的空尾行上的事件返回 lineCount；外部事件不可查询。 */
+export type LineOf = (event: TimeLineEvent) => number;
 /**
  * 排版前的共享资源
  *
  * textMeasurer 只负责确定性文本测量
  * 字号由具体视觉函数在 parse 时固化为 px，不属于布局上下文
  */
-export interface LayoutPrepareContext {
+export interface LayoutResources {
     textMeasurer: TextMeasurer;
     decorationHandlers: ReadonlyMap<string, LayoutDecorationHandler>; // addon key 到装饰 handler 的注册表
+}
+export interface LayoutPrepareContext extends LayoutResources {
+    lineOf: LineOf;
     /**
      * 按正文规则排版复合体内部的子域，排完后它就是一个刚性块
      *
@@ -143,7 +148,6 @@ export interface LayoutHost extends TimeLineEvent {
      */
     ports: Record<string, LayoutPoint>;
     readonly mergeKey: number;  // 为了识别 ANCHOR 而留的
-    readonly layoutLine: number;
     readonly ast: { readonly size: number }; // 具体视觉函数在 parse 时冻结 px 字号
 }
 
@@ -154,8 +158,9 @@ export interface LayoutHost extends TimeLineEvent {
  * 调用方可以调整 springConfig，也可以注册在 LayoutElement 归一化后执行的横向布局
  */
 export interface HorizontalLineView {
-    /** 谱面行号，与 host.layoutLine 同一坐标系 */
+    /** 本视图所在的谱面行 */
     readonly index: number;
+    readonly lineOf: LineOf;
     /** 本行按横向顺序排列的可见时间列 */
     readonly columns: readonly (readonly LayoutHost[])[];
     /** 同一 Track 上按时间列顺序排好的主体，相邻两项即视觉上的前后邻居 */
@@ -260,6 +265,13 @@ export interface LayoutAttachment extends LoweringAttachment {
 }
 export function isLayoutAttachment(attachment: LoweringAttachment): attachment is LayoutAttachment {
     return typeof (attachment as Partial<LayoutAttachment>).createGeometry === "function";
+}
+
+/** 保留附件声明顺序；依赖行号的派生物只放入本轮 layout 的列表。 */
+export class LineAttachments implements LoweringAttachment {
+    readonly sourceSpan = undefined;
+    constructor(readonly create: (result: LoweringResult, lineOf: LineOf, lines: readonly { pageStart?: PageStart }[]) => LayoutAttachment[]) {}
+    readonly register = (result: LoweringResult) => { result.attachments.push(this); };
 }
 
 /** layoutDocument 输出的最终 attachment 快照 */

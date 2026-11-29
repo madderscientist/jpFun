@@ -1,5 +1,72 @@
-import type { Rect, PageConfig } from "./types.js";
-import type { PageStart } from "../lowering/types.js";
+import type { Rect } from "./types.js";
+import type { SourceSpan } from "../parser/types.js";
+import { ErrorDiagnostic } from "../diagnostic.js";
+
+/** 一页实际使用的纸张、版心和编号设置；尺寸均为 px。 */
+export interface PageConfig {
+    width: number;
+    height: number; // Infinity 表示只按显式边界分页
+    marginTop: number;
+    marginBottom: number;
+    marginLeft: number;
+    marginRight: number;
+    fillRatio: number;
+    numbering: string;
+    barNumbering: string;
+    numberingFont: string;
+}
+
+export interface PageDirective {
+    readonly sourceSpan: SourceSpan;
+    readonly patch: Partial<PageConfig>;
+    readonly currentFont: string;
+    readonly once?: boolean;
+    readonly justify?: boolean;
+}
+export interface LineGap {
+    gap: number;
+    minGap: number;
+}
+export function isPageDirective(boundary: PageDirective | LineGap): boundary is PageDirective {
+    return "patch" in boundary;
+}
+
+export interface PageStart {
+    config: PageConfig;
+    continuation: PageConfig;
+    justify: boolean;
+    numberingSpan?: SourceSpan; // 本列为新页或延续页提供的非空页码格式
+}
+export const PAGE_NUMBER_FONT_SIZE = 16;
+
+export function resolvePageStart(base: PageConfig, declarations: readonly PageDirective[]): PageStart {
+    let config = base, justify = true;
+    let numberedAt: SourceSpan | undefined, continuingAt: SourceSpan | undefined;
+    for (const { patch, currentFont, once, justify: stretch, sourceSpan } of declarations) {
+        const apply = (p: PageConfig) => {
+            if (!Object.keys(patch).length && (p.numberingFont || !(p.numbering || p.barNumbering))) return p;
+            const next = { ...p, ...patch };
+            if (!next.numberingFont && (next.numbering || next.barNumbering)) next.numberingFont = currentFont;
+            return next;
+        };
+        const next = apply(config);
+        if (!once) base = base === config ? next : apply(base);
+        config = next;
+        justify &&= stretch !== false;
+        if (patch.numbering !== undefined) {
+            numberedAt = patch.numbering ? sourceSpan : undefined;
+            if (!once) continuingAt = numberedAt;
+        }
+    }
+    const sourceSpan = declarations[declarations.length - 1].sourceSpan;
+    for (const p of [config, base]) {
+        if (p.marginLeft + p.marginRight >= p.width || p.marginTop + p.marginBottom >= p.height)
+            throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的边距没有留下可用的内容区域", sourceSpan);
+        if (p.numbering && p.marginBottom < PAGE_NUMBER_FONT_SIZE)
+            throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的 bottom 至少需要 {minBottom}px 才能放下页码", sourceSpan, { minBottom: PAGE_NUMBER_FONT_SIZE });
+    }
+    return { config, continuation: base, justify, numberingSpan: numberedAt ?? continuingAt };
+}
 
 /** 全局坐标中的页面边界与所含谱面行范围 */
 export interface DocumentLayoutPage {
@@ -78,21 +145,22 @@ export function normalizePageConfig(source: Partial<PageConfig> = {}): PageConfi
 
 /**
  * 把已经测好自然高度的谱面行分页，并给出每行的全局顶部坐标。
- * pageStarts 只记录显式页首；自动分页后恢复该段的延续设置。
+ * 只有显式页首的行携带设置；自动分页后恢复该段的延续设置。
  * 行高和行距按候选页设置读取：同一行的编号或横向版心改变时，其附件占用可能不同。
+ * 重排时 once 页只可缩短；上一轮已移到延续页的行不再回填，避免横排对齐与分页相互振荡。
  */
 export function paginateLayoutLines(
-    lineCount: number,
-    pageStarts: readonly (PageStart | undefined)[],
+    lines: readonly { pageStart?: PageStart }[],
     measure: (line: number, page: PageConfig) => { height: number; gap: number },
+    previousEnd?: (start: number) => number | undefined,
 ): { pages: DocumentLayoutPage[]; lineTops: number[] } {
     const pages: DocumentLayoutPage[] = [];
     const lineTops: number[] = [];
     let pageTop = 0;
     let start = 0;
     let continuation = DEFAULT_PAGE_CONFIG;
-    while (start < lineCount) {
-        const boundary = pageStarts[start];
+    while (start < lines.length) {
+        const boundary = lines[start].pageStart;
         const page = boundary?.config ?? continuation;
         if (boundary) continuation = boundary.continuation;
         const availableHeight = page.height - page.marginTop - page.marginBottom;
@@ -102,7 +170,8 @@ export function paginateLayoutLines(
         if (maxY > availableHeight + 1e-6) throw new PageLayoutError(start, maxY, availableHeight);
         lineTops[start] = 0;
         let end = start + 1;
-        for (; end < lineCount && !pageStarts[end]; end++) {
+        const limit = page !== continuation ? previousEnd?.(start) ?? lines.length : lines.length;
+        for (; end < limit && !lines[end].pageStart; end++) {
             const { height, gap } = measure(end, page);
             const y = lineTops[end - 1] + lastHeight + gap;
             const top = Math.min(minY, y), bottom = Math.max(maxY, y + height);
@@ -114,7 +183,7 @@ export function paginateLayoutLines(
         }
 
         const contentHeight = maxY - minY;
-        const share = Number.isFinite(page.height) && end < lineCount && pageStarts[end]?.justify !== false
+        const share = Number.isFinite(page.height) && end < lines.length && lines[end]?.pageStart?.justify !== false
             ? Math.max(0, availableHeight - contentHeight) / (end - start) : 0;
         const origin = pageTop + page.marginTop - minY;
         for (let i = start; i < end; i++) {

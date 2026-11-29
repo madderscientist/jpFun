@@ -1,6 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { pathBounds } from "../../layout/path.js";
-import type { LayoutAttachment } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -117,7 +117,7 @@ class SlideAttachment implements LayoutAttachment {
         return host.box.visualAxis - (host.ports["shoulder"]?.y ?? 0) + host.ast.size * 0.1;
     }
 
-    createGeometry() {
+    createGeometry({ lineOf }: AttachmentLayoutContext) {
         const { host, owner } = this;
         const size = host.ast.size;
         const pre = owner.side === "pre";
@@ -143,7 +143,7 @@ class SlideAttachment implements LayoutAttachment {
         const region = {
             x: bounds.x - strokeWidth / 2, y: bounds.y - strokeWidth / 2,
             w: bounds.w + strokeWidth, h: bounds.h + strokeWidth,
-            line: host.layoutLine, track: host.track,
+            line: lineOf(host), track: host.track,
         };
         return {
             regions: [region],

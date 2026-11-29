@@ -3,14 +3,9 @@ import { ParserContext } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TemporalNodeBase } from "../temporal.js";
-import {
-    createBeamLayoutAttachment,
-    validateExplicitBeamAttachments,
-} from "./layout.js";
+import { createBeamLayoutAttachment } from "./layout.js";
 
 class BeamFunction extends ASTFunctionNode {
-    private static loweringFinalize = validateExplicitBeamAttachments;
-
     static override def = {
         name: ["beam"],
         description: "减时线连接",
@@ -61,7 +56,6 @@ class BeamFunction extends ASTFunctionNode {
             return [];
         }
         ctx.addAttachment(createBeamLayoutAttachment(endPoints, true, this.sourceSpan));
-        ctx.deferFinalize(BeamFunction.loweringFinalize);
         return [];
     }
 }

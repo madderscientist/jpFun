@@ -13,7 +13,7 @@ const result = compileScore(`1 #2'./ | - @text("进入")`, { rowGap: 12 }).layou
 
 /** 指定行内各小节线锚点的横坐标 */
 const barAnchors = (layout: ReturnType<typeof layoutOf>, line: number) => layout.objects
-    .filter(node => node.layoutLine === line && node.mergeKey === ANCHOR_KEY)
+    .filter(node => layout.lineOf(node) === line && node.mergeKey === ANCHOR_KEY)
     .map(node => node.box.x + node.box.anchor);
 const sameXs = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => nearly(x, b[i]));
 
@@ -28,7 +28,8 @@ test("horizontalOnly 保留横向约束与子域尺寸，跳过文档放置、�
             attachment.createGeometry = context => (subdomainMeasured++, createGeometry(context));
         }
         let prepared = 0, placed = 0, docMeasured = 0;
-        first.onPlaced = () => { placed++; };
+        const onPlaced = first.onPlaced?.bind(first);
+        first.onPlaced = () => { placed++; onPlaced?.(); };
         const probe: LayoutAttachment = {
             layer: "foreground",
             prepareHorizontal() { prepared++; first.springConfig.alpha_R! *= 0.5; },
@@ -43,7 +44,7 @@ test("horizontalOnly 保留横向约束与子域尺寸，跳过文档放置、�
     const complete = run(false);
     const horizontal = run(true);
     const geometry = (layout: typeof complete.layout) => layout.objects
-        .map(node => [node.layoutLine, node.box.x, node.box.w, node.box.h, node.box.anchor]);
+        .map(node => [layout.lineOf(node), node.box.x, node.box.w, node.box.h, node.box.anchor]);
     deepStrictEqual(geometry(horizontal.layout), geometry(complete.layout));
     assert(horizontal.layout.lineCount === complete.layout.lineCount, "横向测量必须保留全部行");
     assert(horizontal.counts.subdomainMeasured > 0, "子域内部附件仍须参与复合体尺寸计算");
@@ -139,7 +140,10 @@ test("增时线与附点之间保留细小间隙", () => {
 
 test("所有行超过半页时横向撑满，短行保持自然宽度", () => {
     const page = "@page(width=200px,left=10px,right=10px) ";
-    const firstLine = (body: string) => layoutOf(page + body).objects.filter(object => object.layoutLine === 0);
+    const firstLine = (body: string, setting = page) => {
+        const layout = layoutOf(setting + body);
+        return layout.objects.filter(object => layout.lineOf(object) === 0);
+    };
     const right = (line: ReturnType<typeof firstLine>) => line.at(-1)!.box.x + line.at(-1)!.box.w;
     // 非末行、需要压缩的行与末行，只要超过半页都从左边界撑到右边界
     for (const body of ["1 2 3 4 @br() 5", "1 2 3 4 5 6 7 1 2 3 @br() 4", "1 2 3 4"]) {
@@ -149,8 +153,7 @@ test("所有行超过半页时横向撑满，短行保持自然宽度", () => {
     for (const body of ["1 2 @br() 3", "1 2"]) {
         assert(right(firstLine(body)) < 100, `a line shorter than half the content area must keep its natural spacing: ${body}`);
     }
-    assert(right(layoutOf(`${page.replace(")", ",fillRatio=1)")}1 2 3 4 @br() 5`)
-        .objects.filter(object => object.layoutLine === 0)) < 190,
+    assert(right(firstLine("1 2 3 4 @br() 5", page.replace(")", ",fillRatio=1)"))) < 190,
         "fillRatio must control when a line expands to the content width");
 });
 

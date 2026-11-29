@@ -103,7 +103,7 @@ test("an explicit page moves both the insertion offset and its visible slot, eve
         assert.equal(slot.region.y, page.bounds.y + 55);
     }
     const { nextCompiled } = runEdit(source, null, appendNote("2"));
-    assert.deepEqual(nextCompiled.layout.objects.map(n => n.layoutLine), [0, 2]);
+    assert.deepEqual(nextCompiled.layout.objects.map(nextCompiled.layout.lineOf), [0, 2]);
 });
 
 test("selecting existing note modifies pitch with advance, octave, accidental, rhythm, and shared div splitting", () => {

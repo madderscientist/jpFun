@@ -143,7 +143,7 @@ class BoxLayoutAttachment implements LayoutAttachment {
         const members = this.content.nodes;
         let first = members[0];
         if (!first) return;
-        if (members.some(member => member.layoutLine !== first.layoutLine)) {
+        if (members.some(member => line.lineOf(member) !== line.index)) {
             throw new ErrorDiagnostic(
                 "E_BOX_CROSS_LINE",
                 "@box 的内容不能跨越谱面行",
@@ -275,12 +275,12 @@ class BoxLayoutAttachment implements LayoutAttachment {
             line = index;
             owners.add(track);
         };
-        for (const node of this.content.nodes) include(node.layoutLine, node.track);
+        for (const node of this.content.nodes) include(context.lineOf(node), node.track);
         for (const attachment of this.content.attachments) {
             if (!isLayoutAttachment(attachment)) continue;
             const occupancy = context.getAttachmentOccupancy(attachment);
             if (!occupancy) continue;
-            for (const point of attachment.endPoints ?? []) include(point.layoutLine, point.track);
+            for (const point of attachment.endPoints ?? []) include(context.lineOf(point), point.track);
             for (const part of occupancy) {
                 if (part.line !== undefined) include(part.line, part.track);
             }

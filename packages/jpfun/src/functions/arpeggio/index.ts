@@ -149,7 +149,6 @@ class ArpeggioTemporal extends TemporalNodeBase {
         this.host.t.copyFrom(this.t);
         this.host.T.copyFrom(this.T);
         this.host.track = this.track;
-        this.host.layoutLine = this.layoutLine;
         const offset = this.host.onTimeState?.(state);
         this.T.copyFrom(this.host.T);
         return offset;

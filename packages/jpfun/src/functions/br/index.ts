@@ -1,11 +1,7 @@
 import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
 import { ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
 import { TemporalNodeBase } from "../temporal.js";
-import type { LoweringContext } from "../../lowering/loweringContext.js";
-import type { LoweringResult } from "../../lowering/types.js";
 import { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { Diagnostic } from "../../diagnostic.js";
-import { Fraction } from "../../fraction.js";
 
 class BrFunction extends ASTFunctionNode {
     static override def = {
@@ -56,37 +52,12 @@ class BrFunction extends ASTFunctionNode {
 
     readonly lineGap;
 
-    override loweringEnter(ctx: LoweringContext) {
-        ctx.deferFinalize(BrFunction.loweringFinalize);
+    override loweringEnter() {
         const br = new TemporalNodeBase();
         br.ast = this;
         br.mergeKey = -1;
         br.addon = { breakBefore: this.lineGap };
         return [br];
-    }
-
-    /**
-     * 换行与换页共享校验；边界会切开全谱，不能截断持续事件
-     */
-    static loweringFinalize(result: LoweringResult) {
-        const latestEnd = new Fraction();
-        const candidateEnd = new Fraction();
-        let latestNode: TemporalNodeBase | null = null;
-
-        for (const column of result.columns) {
-            if (latestNode && latestEnd.compare(column.t) > 0 && column.some(node => node.addon?.breakBefore)) {
-                throw Diagnostic.error.BreakInsideEvent(latestNode.ast.sourceSpan);
-            }
-
-            for (const node of column) {
-                if (node.T.isZero()) continue;
-                candidateEnd.copyFrom(node.t).add(node.T);
-                if (!latestNode || candidateEnd.compare(latestEnd) > 0) {
-                    latestEnd.copyFrom(candidateEnd);
-                    latestNode = node;
-                }
-            }
-        }
     }
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {

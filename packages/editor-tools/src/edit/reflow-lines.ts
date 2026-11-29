@@ -794,7 +794,8 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
 
         blocks.forEach((b, i) => {
             if (!b.cuts.length) return;
-            const line = compiled.layout.objects.find(n => n.ast.sourceSpan.start >= b.span.start && n.ast.sourceSpan.start < b.span.end)?.layoutLine;
+            const first = compiled.layout.objects.find(n => n.ast.sourceSpan.start >= b.span.start && n.ast.sourceSpan.start < b.span.end);
+            const line = first && compiled.layout.lineOf(first);
             const page = compiled.layout.pages.find(p => line !== undefined && line >= p.lineStart && line < p.lineEnd)?.config ?? DEFAULT_PAGE_CONFIG;
             const contentW = page.width - page.marginLeft - page.marginRight;
             const dSpan = draftSpans[i], cutTimes = b.cuts.map(c => c.time);

@@ -3,13 +3,16 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { divLinePortName } from "../src/functions/div/index.js";
 import { TemporalNodeBase } from "../src/functions/temporal.js";
+import { createAutomaticBeamAttachments } from "../src/functions/beam/auto.js";
+import { layoutDocument } from "../src/layout/engine.js";
 import {
     assert,
     attachmentCommands,
     commandsOfKind,
-    expectLoweringError,
-    layoutOf,
+    expectLayoutError,
     lower,
+    layoutContext,
+    layoutOf,
     nearly,
     recordCommands,
 } from "./helpers.js";
@@ -66,7 +69,7 @@ test("自动连梁在拍点、换行、小节线与并行轨处分组", () => ex
 
 test("同一 div 内连成一组的减时线不能跨谱面行", () => {
     for (const source of [`{1 2 @br() 3 4}/`, `@div({1 @br() @br() @br() 2}, 2)`, `0 {{1 2}/ @br() 3}/`]) {
-        const { span } = expectLoweringError(source, "E_DIV_CROSS_LINE");
+        const { span } = expectLayoutError(source, "E_DIV_CROSS_LINE");
         // 报错范围是最外层 div，而不是某个端点
         strictEqual(source.slice(span.start, span.end), source.replace(/^0 /, ""), source);
     }
@@ -101,7 +104,9 @@ test("自动连梁的实际端点遵循拍号、切换位置及同列最终拍�
         ["1/ {2/ ^ @meter(2,8) ^ @meter(6,8)} 3/ 4/", []],
     ];
     for (const [source, expected] of cases) {
-        const groups = lower(source).attachments.map(attachment => {
+        const lowered = lower(source);
+        const layout = layoutDocument(lowered, layoutContext);
+        const groups = createAutomaticBeamAttachments(lowered, layout.lineOf).map(attachment => {
             assert("endPoints" in attachment && Array.isArray(attachment.endPoints),
                 "automatic beam must expose its actual endpoints");
             return attachment.endPoints.map((node: unknown) => {
@@ -110,6 +115,7 @@ test("自动连梁的实际端点遵循拍号、切换位置及同列最终拍�
             });
         });
         deepStrictEqual(groups, expected, source);
+        strictEqual(layout.attachments.filter(a => a.kind === "beam").length, groups.length);
     }
 });
 
@@ -130,7 +136,7 @@ test("显式 @beam 只连接相邻端点，否则报错", () => {
         `@set(div.autobeam=false) @stack({1/@a}, {2/@b}) @beam(a,b)`,
         `@set(div.autobeam=false) 1/@a 2/@b @beam(b,a)`,
     ]) {
-        expectLoweringError(source, "E_NON_ADJACENT_BEAM");
+        expectLayoutError(source, "E_NON_ADJACENT_BEAM");
     }
 
     // 其他轨上的事件不打断显式连梁的相邻关系

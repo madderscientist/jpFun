@@ -6,11 +6,11 @@ import { defaultTextMeasurer } from "../render/text.js";
 import type { TextMeasurer } from "../render/types.js";
 import type {
     LayoutDecorationHandler,
-    LayoutPrepareContext,
+    LayoutResources,
 } from "./types.js";
 
 /**
- * 从函数类声明创建排版上下文
+ * 从函数类声明创建可跨布局复用的排版资源
  *
  * 新增装饰函数只修改自己的类，不修改 layout 引擎
  */
@@ -19,7 +19,7 @@ export function createLayoutPrepareContext(
     options: {
         textMeasurer?: TextMeasurer;
     } = {},
-): LayoutPrepareContext {
+): LayoutResources {
     const handlers = new Map<string, LayoutDecorationHandler>();
     const uniqueClasses = new Set(functionClasses);
 

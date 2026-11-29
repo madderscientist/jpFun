@@ -33,14 +33,14 @@ class TemporalNodeBase {
 
 ```ts
 interface TemporalAddon {
-    breakBefore?: "page" | LineGap; // 显式页首，或本行与上一行的 { gap, minGap }
+    breakBefore?: PageDirective | LineGap; // 未合并的页设置，或换行的 { gap, minGap }
     [key: `@${string}`]: unknown;
 }
 ```
 
-核心读取明确的通用字段；函数私有语义继续使用 `functionAddonKey` 生成的 `@主函数名`，读取时需收窄 `unknown`。换行与换页共用 `breakBefore`，因此合列和持续事件校验只判断一次。`justify` 属于显式页首设置，不是另一种边界标记。
+换行与换页是零时值事件，按普通合列规则保留位置和先后。Lowering 不解释 `breakBefore`；Layout 切行时才检查边界是否截断持续事件。函数私有语义使用 `functionAddonKey` 生成的 `@主函数名`，读取时需收窄 `unknown`。
 
-复合节点在 Lowering 时接管宿主的语义；布局时通过 `transferFunctionAddons` 只向内部宿主转移 `@` 键，核心边界声明留在全局事件上。不能在折叠内部换行的成员，在清空或转交 addon 之前完成校验。
+复合节点在 Lowering 时接管宿主的语义；布局时通过 `transferFunctionAddons` 只向内部宿主转移 `@` 键。折叠成员通过宿主获得布局行号，时间状态回调不传递行号。
 
 ### Column：时间列
 布局根据 `columns` 确定横向对齐关系（简谱上哪些在同一列）。同一列中的事件共享横向位置，但开始时间相同的事件不一定在同一列：跨轨归并时，还要求它们的 `mergeKey` 相等。
@@ -76,15 +76,14 @@ interface TemporalAddon {
 
 | 字段 | 含义 |
 | --- | --- |
-| `columns` | 按时间和对齐规则组织的 `TimeColumn` 序列，每列承载自身的 `t`、`layoutLine` 与入口基础速度 `bpm` |
+| `columns` | 按时间和对齐规则组织的 `TimeColumn` 序列，每列承载自身的 `t` 与入口基础速度 `bpm`，不含谱面行号 |
 | `attachments` | 按能力接口参与布局或播放的附属对象 |
 | `astToTemporal` | AST 到本轮事件的一对多索引 |
 | `duration` | 反复展开前的谱面音乐总时长 |
 | `rootTrack` / `tracks` | 轨道树根 / 按首次使用顺序收集的实际承载事件的轨道 |
-| `pageStarts` | 按谱面行索引的显式页首，保存新页设置、自动分页后的设置及上一页的 `justify` |
 | `diagnostics` | 与解析及后续布局共享的诊断数组 |
 
-AST 在解析后保持只读。事件、分组和测量策略中的运行状态属于本轮 Lowering；重新布局应创建新的 Lowering 结果，不能复用已经被布局写入状态的对象。
+AST 在解析后保持只读。可以对同一份 Lowering 结果重新布局；布局重新准备主体并生成本轮派生附件，不向原附件列表追加结果。
 
 ## 处理流程
 入口是 `LoweringContext.lowerDocument(root)`。它创建根 Track，然后递归调用 `trackedEvents`：
@@ -123,8 +122,8 @@ type TimeFlowModel =
 
 `head` 的首边界收集本轮成员，并为三个槽创建测量策略。测量状态也属于本轮，不能在多次 Lowering 之间共享。
 
-### 3. 固化行号和时间状态
-递归完成后，`solidifyColumns` 先处理 `addon.breakBefore` 请求并写入最终 `layoutLine`：同列只换一行，同轨连续列累加。随后按列调用 `onTimeState(state)`。
+### 3. 固化时间状态
+递归完成后，`solidifyColumns` 按列调用 `onTimeState(state)`。此时没有谱面行号；播放直接消费时间列，不要求乐谱能够排版。
 
 这一步需要等到锚点归并完成，因为归并可能调整事件时间。`solidifyColumns` 在进入每列前将全局基础速度原地写入 `TimeColumn.bpm`，调性、力度、音色等节点与音轨状态则在 `onTimeState` 中从共享状态读取并保存到 Temporal；AST 不参与这次状态更新。
 
@@ -143,11 +142,11 @@ type TimeFlowModel =
 `rest` 要求显式拍号，按起点拍号确定时长，并独立于普通音符合列；其偏移使后续所有声部共同后移。在 `loweringEnter` 中通过 `ctx.deferFinalize(RestFunction.loweringFinalize, -10)` 登记收尾回调，为同列最长休止补入 n−1 个普通不可见小节边界，确保先于默认优先级（`0`）的 `meter` 校验，不依赖函数注册数组顺序。
 
 ### 4. 按需收尾与派生附属对象
-时间列、Track 和行号确定后，执行本轮通过 `ctx.deferFinalize(fn, order)` 登记的收尾回调，严格按显式 `order`（默认 `0`，越小越先执行）升序调度：
+时间列和 Track 确定后，执行本轮通过 `ctx.deferFinalize(fn, order)` 登记的收尾回调，按显式 `order`（默认 `0`，越小越先执行）升序调度：
 
 - `rest`（`order = -10`）先补入多小节休止内部的虚拟小节边界；
-- `div`（`order = -5`）根据完整列与显式 beam 端点生成自动连梁 attachment；
-- `meter`、`br`、`beam`、`dyn`、`ottava`、`tuplet`、`tremolo`、`gliss`（默认 `order = 0`）执行最终校验或状态收尾。
+- `div`（`order = -5`）登记自动连梁声明；实际分组在 Layout 切行后生成；
+- `meter`、`dyn`、`ottava`、`tremolo` 等完成时值或播放状态收尾。与同一谱面行有关的限制由 Layout 检查。
 
 所有收尾回调由各函数在 `loweringEnter` / `loweringExit` 中按需登记（相同函数引用自动去重并取最小 `order`）。未在本轮文档中调用的函数不会登记回调，也不会触发全谱扫描。
 
@@ -265,7 +264,7 @@ class BeamFunction extends ASTFunctionNode {
 }
 ```
 
-收尾回调在时间列、Track 和 `layoutLine` 全部确定后按 `order` 优先级执行，可以据此派生 attachment、判断相邻关系或检查跨行情况。
+收尾回调在时间列和 Track 确定后按 `order` 优先级执行。谱面行号只属于随后生成的布局；依赖行号的附件和跨行校验在排版时处理。
 
 ### 最小接入步骤
 1. 将函数类放入传给 `compileScore` 的函数列表。

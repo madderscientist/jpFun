@@ -74,9 +74,12 @@ export * from "./layout/model.js";
 export * from "./layout/default.js";
 export {
     DEFAULT_PAGE_CONFIG,
+    isPageDirective,
     normalizePageConfig,
     paginateLayoutLines,
     type DocumentLayoutPage,
+    type PageStart,
+    type PageDirective,
 } from "./layout/page.js";
 export * from "./layout/engine.js";
 export * from "./layout/path.js";

@@ -35,9 +35,8 @@ test("up 成员不占全局列，共享和弦的时间位置与轨道", () => {
         upTemporal.members.every(member =>
             member.t.equals(upTemporal.t)
             && member.track === upTemporal.track
-            && member.layoutLine === upTemporal.layoutLine
         ),
-        "up members must share the outer temporal time position, track and layout line",
+        "up members must share the outer temporal time position and track",
     );
 });
 

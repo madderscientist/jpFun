@@ -5,37 +5,22 @@ import {
     type VisualTemporalNode,
 } from "../temporal.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import type { Track } from "../../lowering/track.js";
 import type { SourceSpan } from "../../parser/types.js";
 import type { Painter } from "../../render/types.js";
 import type {
     HorizontalLineView,
     LayoutAttachment,
-    LayoutHost,
-    LayoutPoint,
+    LayoutRegion,
+    LayoutPrepareContext,
+    AttachmentLayoutContext,
 } from "../../layout/types.js";
-import type { LoweringAttachment, LoweringResult } from "../../lowering/types.js";
+import type { LoweringAttachment } from "../../lowering/types.js";
 import {
     claimDivLine,
     divLinePortName,
     divLineRuns,
     divLineWidth,
 } from "../div/index.js";
-
-interface BeamLine {
-    start: LayoutPoint;
-    end: LayoutPoint;
-    line: number;
-    track: Track;
-}
-
-interface BeamSpan {
-    left: LayoutPoint;
-    right: LayoutPoint;
-    line: number;
-    track: Track;
-    node: VisualTemporalNode;
-}
 
 /** 显式和自动分组共享同一个几何对象 */
 export function createBeamLayoutAttachment(
@@ -44,52 +29,6 @@ export function createBeamLayoutAttachment(
     sourceSpan: SourceSpan,
 ): LayoutAttachment {
     return new BeamLayoutAttachment(endPoints, explicit, sourceSpan);
-}
-
-/** 显式 beam 连接同轨同谱面行中的相邻可见主体，忽略零时长小节线 */
-export function validateExplicitBeamAttachments(result: LoweringResult) {
-    const tracks = new Map<number, Map<Track, number>>();
-    const positions = new Map<LayoutHost, { line: number; track: Track; index: number }>();
-
-    for (const column of result.columns) {
-        for (const node of column) {
-            if (!isVisualTemporalNode(node)) continue;
-            if (node.mergeKey === ANCHOR_KEY && node.T.isZero()) continue;
-            let lineTracks = tracks.get(node.layoutLine);
-            if (!lineTracks) {
-                lineTracks = new Map();
-                tracks.set(node.layoutLine, lineTracks);
-            }
-            const index = lineTracks.get(node.track) ?? 0;
-            positions.set(node, { line: node.layoutLine, track: node.track, index });
-            lineTracks.set(node.track, index + 1);
-        }
-    }
-
-    for (const attachment of result.attachments) {
-        if (!(attachment instanceof BeamLayoutAttachment) || !attachment.explicit) continue;
-
-        for (let i = 1; i < attachment.endPoints.length; i++) {
-            const firstEndpoint = attachment.endPoints[i - 1];
-            const secondEndpoint = attachment.endPoints[i];
-            if (!isVisualTemporalNode(firstEndpoint) || !isVisualTemporalNode(secondEndpoint)) continue;
-            const firstPosition = positions.get(firstEndpoint);
-            const secondPosition = positions.get(secondEndpoint);
-            const adjacent = firstEndpoint !== secondEndpoint
-                && firstPosition !== undefined
-                && secondPosition !== undefined
-                && firstPosition.line === secondPosition.line
-                && firstPosition.track === secondPosition.track
-                && secondPosition.index === firstPosition.index + 1;
-            if (adjacent) continue;
-
-            throw new ErrorDiagnostic(
-                "E_NON_ADJACENT_BEAM",
-                "@beam 的端点必须按时间顺序连接同一轨道、同一谱面行中的相邻可见元素（可跨小节线）",
-                attachment.sourceSpan,
-            );
-        }
-    }
 }
 
 /** 自动分组在收尾阶段读取已经注册的显式 beam 端点 */
@@ -126,14 +65,25 @@ class BeamLayoutAttachment implements LayoutAttachment {
     }
 
     /** 同一 beam 组内的相邻元素使用更短的自然弹簧间距 */
-    prepareHorizontal(context: HorizontalLineView[]) {
+    prepareHorizontal(lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
         let left: VisualTemporalNode | undefined;
+        let line: HorizontalLineView | undefined;
         for (const node of this.endPoints) {
             if (!isVisualTemporalNode(node)) continue;
-            if (left && left.layoutLine === node.layoutLine && left.track === node.track) {
-                const line = context[left.layoutLine];
-                const index = line ? line.trackIndexOf(left) : -1;
-                if (index >= 0 && index + 1 === line.trackIndexOf(node)) {
+            if (left) {
+                line ??= lines[lineOf(left)];
+                const index = line.trackIndexOf(left);
+                const run = line.trackRuns.get(left.track);
+                let next = index + 1;
+                if (this.explicit) {
+                    while (run?.[next]?.mergeKey === ANCHOR_KEY && run[next].T.isZero()) next++;
+                    if (index < 0 || (left.mergeKey === ANCHOR_KEY && left.T.isZero()) || run?.[next] !== node) throw new ErrorDiagnostic(
+                        "E_NON_ADJACENT_BEAM",
+                        "@beam 的端点必须按时间顺序连接同一轨道、同一谱面行中的相邻可见元素（可跨小节线）",
+                        this.sourceSpan,
+                    );
+                }
+                if (index >= 0 && run?.[index + 1] === node) {
                     left.springConfig.alpha_R! *= 0.8;
                     node.springConfig.alpha_L! *= 0.8;
                 }
@@ -142,18 +92,10 @@ class BeamLayoutAttachment implements LayoutAttachment {
         }
     }
 
-    createGeometry() {
-        const lines = this.collectLines();
-        const strokeWidth = this.strokeWidth;
-        // 减时线永远水平，butt 端帽只在纵向占半个描边
-        const regions = lines.map(line => ({
-            x: Math.min(line.start.x, line.end.x),
-            y: line.start.y - strokeWidth / 2,
-            w: Math.abs(line.end.x - line.start.x),
-            h: strokeWidth,
-            line: line.line,
-            track: line.track,
-        }));
+    createGeometry({ lineOf }: AttachmentLayoutContext) {
+        const available = this.endPoints.filter(isVisualTemporalNode);
+        const regions: LayoutRegion[] = [];
+        if (available.length >= 2) this.collectRegions(available, lineOf(available[0]), regions);
         return {
             regions,
             paint(painter: Painter) {
@@ -164,72 +106,33 @@ class BeamLayoutAttachment implements LayoutAttachment {
         };
     }
 
-    private absolutePort(node: VisualTemporalNode, name: string): LayoutPoint {
-        const port = node.ports[name];
-        return {
-            x: node.box.x + port.x,
-            y: node.box.y + port.y,
-        };
-    }
-
-    private collectLines() {
-        const lines: BeamLine[] = [];
-        const available = this.endPoints.filter(isVisualTemporalNode);
-        if (available.length < 2) return lines;
-
-        for (const { level, from, to } of divLineRuns(available)) {
-            const spans: BeamSpan[] = [];
-            for (let i = from; i <= to; i++) {
+    private collectRegions(available: VisualTemporalNode[], line: number, regions: LayoutRegion[]) {
+        // 后置平移可能改变视觉顺序；同 x 时保留第一个起点、最后一个终点。
+        const connect = (from: number, to: number, level?: number) => {
+            const port = level === undefined ? undefined : divLinePortName(level, "left");
+            const leftX = (node: VisualTemporalNode) => node.box.x + (port ? node.ports[port].x : node.box.anchor);
+            let first = available[from], last = first;
+            let startX = leftX(first), lastX = startX;
+            for (let i = from + 1; i <= to; i++) {
                 const node = available[i];
-                spans.push({
-                    left: this.absolutePort(node, divLinePortName(level, "left")),
-                    right: this.absolutePort(node, divLinePortName(level, "right")),
-                    line: node.layoutLine,
-                    track: node.track,
-                    node,
-                });
+                const x = leftX(node);
+                if (x < startX) { startX = x; first = node; }
+                if (x >= lastX) { lastX = x; last = node; }
             }
-            this.addLine(spans, level, lines);
-        }
-
-        // 显式关系允许连接没有 div 端口的任意可见对象
-        if (lines.length === 0 && this.explicit) {
-            const gap = this.fontSize * 0.12;
-            const spans: BeamSpan[] = available.map(node => {
-                const point = {
-                    x: node.box.x + node.box.anchor,
-                    y: node.box.y + node.box.h + gap,
-                };
-                return {
-                    left: point,
-                    right: point,
-                    line: node.layoutLine,
-                    track: node.track,
-                    node,
-                };
+            const endX = last.box.x + (level === undefined ? last.box.anchor : last.ports[divLinePortName(level, "right")].x);
+            if (startX === endX) return;
+            if (level !== undefined) {
+                for (let i = from; i <= to; i++) claimDivLine(available[i], level);
+            }
+            const y = first.box.y + (port ? first.ports[port].y : first.box.h + this.fontSize * 0.12);
+            regions.push({
+                x: Math.min(startX, endX), y: y - this.strokeWidth / 2,
+                w: Math.abs(endX - startX), h: this.strokeWidth,
+                line, track: first.track,
             });
-            this.addLine(spans, null, lines);
-        }
-        return lines;
-    }
-
-    /** 端点在 lowering 收尾时已保证同一谱面行，只需连接首尾端口 */
-    private addLine(spans: BeamSpan[], connectedLevel: number | null, lines: BeamLine[]) {
-        spans.sort((left, right) => left.left.x - right.left.x);
-        const first = spans[0];
-        const last = spans[spans.length - 1];
-        const y = first.left.y;
-        if (first.left.x === last.right.x) return;
-
-        if (connectedLevel !== null) {
-            for (const span of spans) claimDivLine(span.node, connectedLevel);
-        }
-
-        lines.push({
-            start: { x: first.left.x, y },
-            end: { x: last.right.x, y },
-            line: first.line,
-            track: first.track,
-        });
+        };
+        for (const { level, from, to } of divLineRuns(available)) connect(from, to, level);
+        // 显式关系也允许两个端点都没有减时线端口。
+        if (!regions.length && this.explicit) connect(0, available.length - 1);
     }
 }

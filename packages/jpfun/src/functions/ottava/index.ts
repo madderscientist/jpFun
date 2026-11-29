@@ -140,8 +140,8 @@ class OttavaAttachment implements LayoutAttachment {
 
     createGeometry(context: AttachmentLayoutContext) {
         const [from, to] = this.endPoints;
-        const firstLine = from.layoutLine;
-        const lastLine = to.layoutLine;
+        const firstLine = context.lineOf(from);
+        const lastLine = context.lineOf(to);
         if (context.lines[firstLine].columnOf(from) < 0 || context.lines[lastLine].columnOf(to) < 0) {
             return { regions: [], paint() {} };
         }

@@ -206,7 +206,7 @@ test("跨谱面行时逐行补满，只有真正的首尾下折", () => {
 
     const lines = attachmentCommands(house).filter(command => command.kind === "line");
     const horizontal = lines.filter(command => nearly(command.y1, command.y2));
-    const objectsOn = (line: number) => layout.objects.filter(object => object.layoutLine === line);
+    const objectsOn = (line: number) => layout.objects.filter(object => layout.lineOf(object) === line);
     const firstTimedOn = (line: number) => objectsOn(line).find(object => !object.T.isZero())!;
     const visualRightOn = (line: number) => Math.max(...objectsOn(line).map(object => object.box.x + object.box.w));
     assert(nearly(horizontal[0].x2, visualRightOn(0)) && nearly(horizontal[1].x2, visualRightOn(1)),
@@ -251,11 +251,11 @@ N: 45
     const lastRegion = house.regions.at(-1)!;
     assert(house.regions.length === 2, `跨轨端点位于下一行时应画两段，实际 ${house.regions.length}`);
     const lineTop = Math.min(...layout.objects
-        .filter(object => object.layoutLine === lastRegion.line)
+        .filter(object => layout.lineOf(object) === lastRegion.line)
         .map(object => object.box.y));
     const lastLineTop = horizontalsOf(house).at(-1)!;
     assert(lastLineTop.y1 < lineTop, "跨行房子应画在 voices 全部主体的上方");
-    const firstTimedHost = layout.objects.find(object => object.layoutLine === lastRegion.line
+    const firstTimedHost = layout.objects.find(object => layout.lineOf(object) === lastRegion.line
         && object.track === lastRegion.track && !object.T.isZero())!;
     assert(nearly(lastLineTop.x1, firstTimedHost.box.x),
         "跨行房子的续行入口应跳过声部名，从本轨首个正时值主体起笔");

@@ -304,8 +304,8 @@ class DynAttachment implements LayoutAttachment {
     get track() { return this.fromHost.track; }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const fromLine = this.fromHost.layoutLine;
-        const toLine = this.toHost.layoutLine;
+        const fromLine = context.lineOf(this.fromHost);
+        const toLine = context.lineOf(this.toHost);
         const endpoints = [this.fromHost, this.toHost] as const;
         const ranges: HairpinRange[] = [];
         let size = this.ast.size;

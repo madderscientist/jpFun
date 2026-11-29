@@ -1,18 +1,21 @@
 import { test } from "node:test";
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, throws } from "node:assert/strict";
 
 import { layoutDocument } from "../src/layout/engine.js";
+import type { LayoutAttachment } from "../src/layout/types.js";
 import { DEFAULT_PAGE_CONFIG, normalizePageConfig, paginateLayoutLines } from "../src/layout/page.js";
 import { isVisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { paintLayoutPages } from "../src/render/paint.js";
 import { RecordingPainter } from "../src/render/recording.js";
+import { renderLayoutPagesToSvg } from "../src/render/svg.js";
 import {
     assert,
     attachmentCommands,
     compileValid,
     expectCompileError,
+    expectDiagnostic,
     expectLayoutError,
     expectLoweringError,
     layoutContext,
@@ -22,18 +25,65 @@ import {
     playedNotes,
 } from "./helpers.js";
 
-test("br 在 lowering 阶段就固化行号，并把文档切成两个系统", () => {
-    const lowered = lower(`1 2 @br() 3 4`);
-    const nodes = lowered.columns.flat();
-    deepStrictEqual(nodes.filter(isVisualTemporalNode).map(node => node.layoutLine), [0, 0, 1, 1]);
-    assert(nodes.find(node => !isVisualTemporalNode(node))?.layoutLine === 1,
-        "br must receive the new line number of its own merged column");
+test("换行、换页都是零时值标记，layout 才分配行号", () => {
+    for (const [boundary, pages] of [["@br()", 1], ["@page()", 2]] as const) {
+        const source = `1 2 ${boundary} 3 4`;
+        const lowered = lower(source);
+        const nodes = lowered.columns.flat();
+        const control = nodes.find(n => n.addon?.breakBefore)!;
+        assert(!isVisualTemporalNode(control) && control.T.isZero(), source);
+        if (boundary === "@page()") deepStrictEqual(control.ast.toString(source), boundary);
 
-    const { lineCount, objects } = layoutDocument(lowered, layoutContext);
-    assert(lineCount === 2, "br must split the document into two layout systems");
-    deepStrictEqual(objects.map(node => node.layoutLine), [0, 0, 1, 1]);
-    assert(nearly(objects[0].box.x, objects[2].box.x), "each system must restart horizontal layout at the same origin");
-    assert(objects[2].box.y > objects[0].box.y + objects[0].box.h, "the second system must be below the first system");
+        const layout = layoutDocument(lowered, layoutContext);
+        deepStrictEqual([layout.lineOf(control), layout.lineCount, layout.pages.length], [1, 2, pages]);
+        deepStrictEqual(layout.objects.map(layout.lineOf), [0, 0, 1, 1]);
+        assert(nodes.every(n => !("layoutLine" in n)), "layout must not store row numbers on time events");
+        const [first, , next] = layout.objects;
+        assert(nearly(first.box.x, next.box.x) && next.box.y > first.box.y + first.box.h, source);
+    }
+});
+
+test("两份布局复用同一批时间节点，各自保留控制事件和折叠端点的行归属", () => {
+    const lowered = lower("1 @br() @up(3,5)");
+    const [first, boundary, chord] = lowered.columns;
+    const member = [...lowered.astToTemporal.values()].flat().find(n => n.foldedInto === chord[0])!;
+    const split = layoutDocument(lowered, layoutContext);
+    const joined = layoutDocument({ ...lowered, columns: [first, chord] }, layoutContext, { horizontalOnly: "natural" });
+    deepStrictEqual([joined.lineOf(chord[0]), joined.lineOf(member)], [0, 0]);
+    deepStrictEqual([split.lineOf(chord[0]), split.lineOf(member), split.lineOf(boundary[0])], [1, 1, 1]);
+    throws(() => joined.lineOf(boundary[0]), RangeError);
+});
+
+test("空尾行上的标记保留插入位置，不额外渲染；页首保留实际行", () => {
+    for (const [source, count, position] of [
+        ["1 @br()", 1, 1], ["1 @br() @br()", 2, 2], ["1 @page()", 2, 1],
+    ] as const) {
+        const { layout, lowering } = compileValid(source);
+        deepStrictEqual([layout.lineCount, layout.lineOf(lowering.columns.at(-1)![0])], [count, position], source);
+    }
+});
+
+test("跨页震音仍可播放，排版失败也不改变播放结果", () => {
+    const source = "@tremolo({1 @page() 2})";
+    const lowered = lower(source);
+    const plan = compilePlayback(lowered);
+    const reference = compilePlayback(lower(source.replace("@page()", " ".repeat("@page()".length))));
+    deepStrictEqual(plan.diagnostics, []);
+    deepStrictEqual(plan.durationSeconds, reference.durationSeconds);
+    deepStrictEqual(playedNotes(plan), playedNotes(reference));
+    expectDiagnostic(() => layoutDocument(lowered, layoutContext), "E_TREMOLO_CROSS_LINE");
+    deepStrictEqual(playedNotes(compilePlayback(lowered)), playedNotes(plan));
+});
+
+test("同一时间流重复排版不累加派生附件，折叠成员、小节号和空页保持一致", () => {
+    const lowered = lower('@page(numbering="1/1", barNumbering="(1)") 1/ 2/ | @page() @page() @up(3/,5) 4/ |');
+    const declarations = [...lowered.attachments];
+    const first = layoutDocument(lowered, layoutContext);
+    const svg = renderLayoutPagesToSvg(first);
+    assert(svg.length === 3 && first.attachments.filter(a => a.kind === "beam").length === 2, "both score lines must generate beams");
+    const second = layoutDocument(lowered, layoutContext);
+    deepStrictEqual(renderLayoutPagesToSvg(second), svg);
+    deepStrictEqual(lowered.attachments, declarations);
 });
 
 test("br 只换一行，行距由 gap 单处覆盖、@set 设置后续默认", () => {
@@ -42,7 +92,10 @@ test("br 只换一行，行距由 gap 单处覆盖、@set 设置后续默认", (
     deepStrictEqual(objects.slice(1).map((node, i) => Math.round(node.box.y - objects[i].box.y - objects[i].box.h)), [5, 20, 12, -3],
         "gap must override one break, @set must change later defaults, and negative gaps overlap lines");
 
-    const lineTwoY = (source: string) => layoutOf(source).objects.find(node => node.layoutLine === 1)!.box.y;
+    const lineTwoY = (source: string) => {
+        const layout = layoutOf(source);
+        return layout.objects.find(node => layout.lineOf(node) === 1)!.box.y;
+    };
     assert(nearly(lineTwoY(`@stack({1 @br(gap=8px) 2}, {3 @br(gap=15px) 4})`), lineTwoY(`@stack({1 @br(gap=15px) 2}, {3 @br(gap=15px) 4})`)),
         "simultaneous breaks must use the larger gap");
 
@@ -68,16 +121,15 @@ test("并行轨的同时刻 br 归并成一列，只换一次行；跨越换行�
         "simultaneous parallel br controls must merge into one column");
     const parallel = layoutDocument(lowered, layoutContext);
     assert(parallel.lineCount === 2, "simultaneous br controls on different tracks must break the score only once");
-    deepStrictEqual(parallel.objects.map(node => node.layoutLine), [0, 0, 1, 1]);
+    deepStrictEqual(parallel.objects.map(parallel.lineOf), [0, 0, 1, 1]);
 
     assert(layoutOf(`1 @br() @br() 2`).lineCount === 3, "two br controls on one track must accumulate into two line offsets");
 
     // 只有一轨写了 br 时，同一合并列里的另一轨事件也要换到新行
-    const afterBreak = lower(`@stack({1 @br() 2}, {3 4})`).columns.flat()
-        .filter(node => isVisualTemporalNode(node) && node.t.equals(1));
-    deepStrictEqual(afterBreak.map(node => node.layoutLine), [1, 1]);
+    const singleBreak = layoutOf(`@stack({1 @br() 2}, {3 4})`);
+    deepStrictEqual(singleBreak.objects.filter(node => node.t.equals(1)).map(singleBreak.lineOf), [1, 1]);
 
-    expectLoweringError(`@stack({1.},{2 @br() 3})`, "E_BREAK_INSIDE_EVENT");
+    expectLayoutError(`@stack({1.},{2 @br() 3})`, "E_BREAK_INSIDE_EVENT");
 });
 
 test("默认页面与配置归一化", () => {
@@ -176,6 +228,56 @@ test("一次覆盖只影响新页，自动或显式分页后恢复版心、页�
     }
 });
 
+test("歌词使一次性覆盖提早到期，没有新增占用时不再重复放置和测量", () => {
+    const lowered = lower(`@page(height=180px,top=4px,bottom=4px) 1 |
+@page(once=true,width=320px,height=72px)
+N: 2 |
+L: long
+L: line
+
+3 | @br() 4 | @br() 5 | @br() 6 |`);
+    const passes: number[][] = [];
+    const probe: LayoutAttachment = {
+        layer: "foreground",
+        createGeometry({ pages }) {
+            passes.push(pages.map(p => p.lineStart));
+            return { regions: [], paint() {} };
+        },
+    };
+    lowered.attachments.push(probe);
+    layoutDocument(lowered, layoutContext);
+    deepStrictEqual(passes, [[0, 1, 3], [0, 1, 2]]);
+});
+
+test("普通页和 once 页均保留已测占用，并为第二次增高的附件继续重排", () => {
+    for (const [once, after, expected] of [[true, 19, [4, 3]], [true, 56, [4, 3, 2]], [false, 56, [4, 3, 2]]] as const) {
+        const lowered = lower(`@page(height=180px,top=4px,bottom=4px) @page(once=${once},width=320px,height=72px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() 4`);
+        const ends: number[] = [];
+        const track = lowered.rootTrack;
+        const probe: LayoutAttachment = {
+            layer: "foreground",
+            createGeometry({ pages, getVisualAxis }) {
+                const end = pages[1].lineEnd;
+                ends.push(end);
+                assert(ends.length <= expected.length, "the once-page boundary must settle");
+                const region = { line: 1, track, x: 0, w: 1, y: getVisualAxis(1, track) - 9, h: end === 4 ? 40 : after };
+                return { regions: [region], paint() {} };
+            },
+        };
+        lowered.attachments.push(probe);
+        const layout = layoutDocument(lowered, layoutContext);
+        deepStrictEqual(ends, expected);
+        const { bounds, config } = layout.pages[1];
+        const [mark] = layout.attachments[0].regions;
+        assert(mark.y + mark.h <= bounds.y + bounds.h - config.marginBottom, "the final mark must fit its page");
+    }
+});
+
+test("仅有封页参数的 once 页与自动续页共用版心", () => {
+    const { pages } = compileValid("@page(height=72px,top=4px,bottom=4px) 1 @page(once=true,justify=false) 2 @br() 3 @br() 4").layout;
+    assert(pages.length > 2 && pages.every(p => p.config === pages[0].config), "a control-only boundary must not split a horizontal alignment section at automatic overflow");
+});
+
 test("歌词使一次性覆盖提早到期时，恢复的小节号也须在新页版心内", () => {
     const layout = compileValid(`@page(height=72px, top=4px, bottom=4px, barNumbering="(1)") 1 |
 @page(once=true, barNumbering="")
@@ -215,6 +317,12 @@ test("放不下的内容和无效的版心各自报错", () => {
         `@page(width=200px, height=20px, top=10px, bottom=10px) 1`,
         "E_INVALID_PAGE_CONFIG",
     );
+});
+
+test("未请求编号时不登记附件；同列的编号设置抵消后不生成空附件", () => {
+    deepStrictEqual(lower("@page(width=320px) 1 | @br() 2 |").attachments, []);
+    const { layout } = compileValid('@stack({1 | @page(numbering="1", barNumbering="(1)") 2 |}, {3 | @page(numbering="", barNumbering="") 4 |})');
+    deepStrictEqual(layout.attachments, []);
 });
 
 test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边距带内", () => {
@@ -259,8 +367,6 @@ test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边�
         "the paged painter must route each page number to its own page",
     );
 
-    assert(layoutOf(`@page(width=200px) 1`).attachments.length === 0,
-        "a document without numbering must not create the attachment");
     assert(attachmentCommands(layoutOf(`@page(bottom=16px, numbering="1") 1`).attachments[0]).length === 1,
         "bottom margin may equal the font size");
 });
@@ -292,7 +398,7 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     const singleLayout = layoutOf('@page(barNumbering="(1)")\nN: 1 2 4 5 | 1 2 3 4 |\n\nN: 1 2 4 5 | 1 2 3 4\n\nN: 1 2 4 5 | 1 2 3 4');
     const singleTexts = singleLayout.attachments.flatMap(att => attachmentCommands(att)).filter(cmd => cmd.kind === "text");
     deepStrictEqual(singleTexts.map(cmd => cmd.text), ["(3)"]);
-    const secondLineNote = singleLayout.objects.find(obj => obj.layoutLine === 1 && !obj.T.isZero())!;
+    const secondLineNote = singleLayout.objects.find(obj => singleLayout.lineOf(obj) === 1 && !obj.T.isZero())!;
     assert(singleTexts[0].x < secondLineNote.box.x && singleTexts[0].y < secondLineNote.box.y,
         "single-voice bar numbers must sit to the upper-left of the line");
 
@@ -317,42 +423,20 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     const mvAttachment = mvLayout.attachments.find(att => att.layer === "foreground" && att.regions.length === 1)!;
     const mvTexts = attachmentCommands(mvAttachment).filter(cmd => cmd.kind === "text");
     deepStrictEqual(mvTexts.map(cmd => cmd.text), ["(3)"]);
-    const topName = mvLayout.objects.find(obj => obj.layoutLine === 1 && obj.mergeKey === -2)!;
-    const topNote = mvLayout.objects.find(obj => obj.layoutLine === 1 && obj.T.compare(0) > 0)!;
+    const topName = mvLayout.objects.find(obj => mvLayout.lineOf(obj) === 1 && obj.mergeKey === -2)!;
+    const topNote = mvLayout.objects.find(obj => mvLayout.lineOf(obj) === 1 && obj.T.compare(0) > 0)!;
     assert(mvAttachment.regions.every(region => region.track === topNote.track),
         "multi-voice bar numbers must only claim the topmost track");
     assert(mvTexts[0].x < topNote.box.x && mvTexts[0].x > topName.box.x + topName.box.anchor,
         "multi-voice bar numbers must sit directly above the system connector (连谱号)");
 });
 
-test("page 自动换行换页，不绘制内容也不改变播放时间", () => {
-    const source = `1 2 @page() 3 4`;
-    const result = compileValid(source);
-    const control = result.lowering.columns.flat().find(node => node.addon?.breakBefore === "page");
-    assert(control && !isVisualTemporalNode(control) && control.T.isZero(), "pb must be an invisible zero-duration control");
-    assert(control.addon?.breakBefore && control.layoutLine === 1, "pb must use the existing line break");
-    assert(!("breakBefore" in control), "boundary declarations must live only in addon");
-    assert(control.ast.toString(source) === "@page()", "serialization must not materialize inherited settings");
-    deepStrictEqual(result.layout.objects.map(node => node.layoutLine), [0, 0, 1, 1]);
-    assert(result.layout.pages.length === 2, "pb must split even a natural-height document");
-
-    const playback = compilePlayback(result.lowering);
-    const original = compilePlayback(lower(source.replace("@page()", "@br()  ")));
-    deepStrictEqual(playback.diagnostics, []);
-    deepStrictEqual(playedNotes(playback), playedNotes(original));
-    assert(playback.durationSeconds === original.durationSeconds, "pagination must preserve playback duration");
-
-    const configured = compileValid(`@set(page.justify=false) 1 @page() 2 @page(justify=true) 3`);
-    deepStrictEqual(configured.lowering.pageStarts.filter(s => s !== undefined).map(s => s.justify), [false, true]);
-    for (const old of ["pb", "pagebreak"]) assert(compileScore(`@${old}()`).diagnostics.some(d => d.code === "W_UNKNOWN_FUNCTION"), old);
-});
-
 test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {
     const page = normalizePageConfig({ height: 100, marginTop: 10, marginBottom: 10 });
     const gaps = [5, 5, 5, 5];
     const start = (config: typeof page, justify = true) => ({ config, continuation: config, justify });
-    const paginate = (heights: number[], starts: Parameters<typeof paginateLayoutLines>[1], gaps: number[]) =>
-        paginateLayoutLines(heights.length, starts, i => ({ height: heights[i], gap: gaps[i] }));
+    const paginate = (heights: number[], starts: (ReturnType<typeof start> | undefined)[], gaps: number[]) =>
+        paginateLayoutLines(heights.map((_, i) => ({ pageStart: starts[i] })), i => ({ height: heights[i], gap: gaps[i] }));
     for (const justify of [true, false]) {
         const result = paginate([10, 10, 10, 10], [start(page), undefined, start(page, justify)], gaps);
         deepStrictEqual(result.lineTops, [10, justify ? 52.5 : 25, 110, 125]);
@@ -378,12 +462,11 @@ test("分页器按所有行边界分页，强制封页精确复用空间分配",
             y >= bounds.y + 10 && y + 10 <= bounds.y + bounds.h - 10), "no line may spill into another page");
     }
 
-    // justify 只作用于刚结束的一页
-    const gapOf = (justify: boolean) => {
-        const [first, second] = layoutOf(`@page(height=200px, top=10px, bottom=10px) @set(br.gap=5px) 1 @br() 2 @page(justify=${justify}) 3`).objects;
-        return second.box.y - first.box.y - first.box.h;
-    };
-    assert(gapOf(true) > 5 && nearly(gapOf(false), 5), "pb justify must reach the paginator");
+    const { objects: [a, b, c, d] } = compileValid(
+        "@page(height=250px) @set(page.justify=false, br.gap=5px) 1 @br() 2 @page() 3 @br() 4 @page(justify=true) 5",
+    ).layout;
+    assert(nearly(b.box.y - a.box.y - a.box.h, 5) && d.box.y - c.box.y - c.box.h > 5,
+        "justify uses the preset or explicit override on the page being closed");
 });
 
 test("page 严格保留空白页、并行归并，并包含在分页绘制中", () => {
@@ -412,12 +495,13 @@ L: 甲乙`);
 });
 
 test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () => {
-    expectLoweringError("@stack({1.}, {2 @page() 3})", "E_BREAK_INSIDE_EVENT");
+    expectLayoutError("@stack({1.}, {2 @page() 3})", "E_BREAK_INSIDE_EVENT");
     expectLoweringError("@up({1 @page() 2}, 3)", "E_UP_INVALID_CHILD");
-    expectLoweringError("@grace(3, {1 @page() 2})", "E_GRACE_INVALID_CONTENT");
-    expectLoweringError("@head(center={@page()})", "E_HEAD_INTERNAL_BREAK");
+    expectLayoutError("@grace(3, {1 @page() 2})", "E_GRACE_INVALID_CONTENT");
+    expectLayoutError("@head(center={@page()})", "E_HEAD_INTERNAL_BREAK");
     expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
     assert(compileValid("{1 @page(justify=false) 2}").layout.pages.length === 2, "ordinary blocks support page");
+    deepStrictEqual(compileScore("@pb() @pagebreak()").diagnostics.map(d => d.code), ["W_UNKNOWN_FUNCTION", "W_UNKNOWN_FUNCTION"]);
     for (const [source, code] of [["1 @page(justify=invalid) 2", "W_INVALID_BOOL"], ["1 @page(once=invalid) 2", "W_INVALID_BOOL"]]) {
         assert(compileScore(source).diagnostics.some(item => item.code === code), source);
     }

@@ -37,13 +37,17 @@ sidebar: { order: 5 }
 
 `layoutDocument` 依次执行：
 
-1. **准备主体**：按 `layoutLine` 切行，调用 `prepareLayout` 生成固有尺寸、端口和装饰（复合体在此排版子域），再排列上下装饰并调用 `finalizeLayout`。
+1. **切行并准备主体**：读取时间列里的 `@br`、`@page`，同列只切一次，将整列事件的行号登记在本次布局的索引中；显式页首设置属于新行。`layout.lineOf(node)` 查询从 0 开始的行号，折叠成员归入宿主，非本次布局的事件抛出 `RangeError`。行号不会写回 Temporal，重复排版也不会覆盖先前的行号索引。再按声明顺序生成派生附件并准备主体。边界不绘制，也不从时间流删除。
 2. **横向准备**：每行补齐弹簧配置并调用主体的 `prepareHorizontal`，再调用正文 attachment 的 `prepareHorizontal`。
 3. **求行高与分页**：沿 Track 树求轴和自然行高，确定每行属于哪一张纸。
 4. **横向放置**：按该页的版心与 `fillRatio` 求解；`alignHorizontalBars` 在同一段内重新分配剩余宽度，对齐相邻行的小节线。
 5. **纵向放置**：根据页面与轨道偏移写入 `box.y` 并调用 `onPlaced`。
-6. **测量附件**：按登记顺序测量正文 attachment；附件占用超出主体占用时重新放置。若分页令某行的 `once` 设置到期，再按恢复的配置测量，以免遗漏新显示的小节号等占用。
+6. **测量附件**：正文和子域都按登记顺序测量附件。即使页宽不变，新几何超出已预留范围也会继续重排；否则直接采用本次几何。分页试放只读行高，确定行离开 `once` 页后才清除旧版心的留白。
 7. **后置平移与收尾**：施加后置平移，按最终坐标生成绘制几何，合并最终边界。
+
+调用方传给 `layoutDocument` 的 `LayoutResources` 可复用；传到函数钩子的 `LayoutPrepareContext` 才带有本轮的 `lineOf`。每份结果的行号索引彼此独立，但 `objects` 仍引用同一批可变的布局盒，不能当作历史几何快照。
+
+尾部的普通换行不单独渲染空行：`1 @br()` 的 `lineCount` 为 1，换行标记的 `lineOf` 也为 1，表示下一行的插入位置，不能拿它索引已渲染的行。显式 `@page()` 开出的空白尾页则保留实际行。
 
 `horizontalOnly: true` 只按显式页首横排，不做纵向分页；`horizontalOnly: "natural"` 直接测不受版心约束的自然宽度。均只保留主体尺寸、横向坐标和行数，`attachments` 与 `pages` 为空，结果不能用于渲染。
 
@@ -101,14 +105,15 @@ place(root, -ext.top)
 `page.ts` 只接收每行高度、强制分页标记和上式算出的行间距，返回页面边界和每行顶部，不读取 Track 或具体对象：
 - 分页按本页所有行的最高上沿到最低下沿计算内容高度。负行距可以让后写的行排到前一行上方；自然高度页面仍在最外侧保留上下边距。固定高度页面放不下下一行时换页，并把本页剩余高度均分到各行下方；末页保留自然行距。
 - `@page()` 产生不可见页首事件，复用换行的合列规则；`justify=false` 时上一页不拉伸，同一边界多次声明时 `false` 优先。每页保存实际使用的 `config`；`once` 的覆盖在自动分页时也会到期。
+- 同一轮布局中，`once` 页的页尾只会因新增占用而提前。已经移到延续页的行不会因重新对齐后某个附件变矮而被拉回，避免两种分页互相切换。普通自动分页不受这个限制。
 - `height <= 0` 表示无限页高：仍遵守强制分页，但不拉伸。
-- `@page(numbering=...)` 的页码是一个只计入画布边界、不占行高的 attachment。
+- 页码和行首小节号按需登记；同列页首设置合并后若未启用相应编号，不生成该附件。页码只计入画布边界、不占行高；从预览点击页码，会跳回首次启用编号的页首中实际提供格式的 `@page` 声明。
 - 非法页面配置抛出 `E_INVALID_PAGE_CONFIG`；单行高于内容区时抛出 `E_PAGE_OVERFLOW`。
 
 ## 横向准备
 
 主体尺寸准备好后，引擎用 `completeSpringConfig` 补齐 `HorizontalSpringConfig` 的弹簧参数，再调用 `prepareHorizontal`。attachment 的 `prepareHorizontal` 收到各行的只读视图 `HorizontalLineView`：
-- `index` 与 `host.layoutLine` 一致；
+- 当前行直接用 `index`；跨行端点用本轮上下文的 `lineOf(host)`；
 - `trackRuns` 按列序列出每条 Track 上的主体；
 - `columnOf(host)` 返回主体的列下标，不在本行时为 -1；
 - `registerHorizontalLayoutHook(from, to, hook)` 为一段列注册局部布局操作。
@@ -136,7 +141,7 @@ grace 的私有根轨从宿主轨分出，但不挂进分组，所以正文看�
 - 内容附件（无 `endPoints`，如 box、声部括号、歌词）跟随声明位置。
 - 关系附件（有 `endPoints`）属于同时包含全部端点的最内层子域，与写在哪里无关：`{2@a 3@b}>1 @tie(a,b)` 与把 tie 写进倚音里相同。端点连到子域外的关系交给外层测量。
 
-子域附件只在块内测量，之后随块平移，不再参与正文测量，也不调用 `prepareHorizontal`。
+子域认领的附件只在本域的行视图上调用 `prepareHorizontal`，再求解块的自然宽度。因此倚音内部的显式连梁也按本轨的列序校验相邻性。块内测得的附件几何随块平移，正文不会再次准备或测量这些附件。
 
 ### 对外只是一个主体
 
@@ -220,7 +225,7 @@ host.decorations.push({
 
 ### 测量顺序
 
-`measureAttachmentPass` 按 Lowering 登记顺序生成几何并立即登记占用，正文和子域共用这段代码。附件只看得见比自己先登记的附件，因此后声明的排在外层。每个域有自己的占用表，相邻倚音即使横向相交也不会互相抬高括线。需要重排时，测量直接给出越出主体的行和轨，只重算这些行的纵向轴。
+`measureAttachmentPass` 按 Lowering 登记顺序生成几何并立即登记占用，正文和子域共用这段代码。附件只看得见比自己先登记的附件，因此后声明的排在外层。每个域独立累加各行各轨的预留范围；每轮只记录新增占用的行号，供下一次放置重算纵向轴。复合体必须在每次 `onPlaced` 时同步成员坐标，避免把未随宿主移动的成员误判为新的外扩。
 
 ### 内容包含
 
@@ -238,7 +243,7 @@ host.decorations.push({
 
 ### 写一个跨行 attachment
 
-1. 按 `layoutLine` 排序端点。
+1. 按 `context.lineOf(endpoint)` 排序端点。
 2. 首行从起点画到 `lineRightX(context, line)`，即本行所有主体的最右边界；末行从 `lineEntryX(context, line, track)` 画到终点，即本轨首个占时值主体的左边界，会跳过声部名、括号等行首前缀。两者都在 `layout/range.ts` 中，空行时回退到版心左右沿。
 3. 中间行由语义决定：volta、ottava、tie 逐行续画，空行延伸到版心边缘；dyn 只画本轨有内容的行。
 4. 每段返回准确的 `line + track` 占用。

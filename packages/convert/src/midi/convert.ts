@@ -29,7 +29,6 @@ export interface MidiLayoutCapability {
             objects: {
                 T: { isZero(): boolean };
                 t: { toNumber(): number };
-                layoutLine: number;
                 mergeKey: number;
                 box: { x: number; w: number };
             }[];

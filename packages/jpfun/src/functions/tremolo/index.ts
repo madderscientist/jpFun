@@ -1,7 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
 import { pathBounds } from "../../layout/path.js";
-import type { HorizontalLineView, LayoutAttachment } from "../../layout/types.js";
+import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type {
@@ -210,14 +210,6 @@ class TremoloAttachment implements LayoutAttachment {
     finalize() {
         const { nodes, owner, endPoints } = this;
         const single = endPoints.length === 1;
-        const line = nodes[0].layoutLine;
-        if (nodes.some(node => node.layoutLine !== line)) {
-            throw new ErrorDiagnostic(
-                "E_TREMOLO_CROSS_LINE",
-                "@tremolo 不支持跨谱面行",
-                owner.sourceSpan,
-            );
-        }
         if (collectNoteAxes(nodes[0]).length === 0 || (!single && collectNoteAxes(nodes[1]).length === 0)) {
             throw new ErrorDiagnostic(
                 "E_TREMOLO_CONTENT",
@@ -294,6 +286,8 @@ class TremoloAttachment implements LayoutAttachment {
     }
 
     registerHorizontal(line: HorizontalLineView) {
+        if (this.nodes.some(node => line.lineOf(node) !== line.index))
+            throw new ErrorDiagnostic("E_TREMOLO_CROSS_LINE", "@tremolo 不支持跨谱面行", this.sourceSpan);
         if (this.endPoints.length === 1) {
             const host = this.endPoints[0];
             if (line.columnOf(host) < 0) return;
@@ -326,7 +320,7 @@ class TremoloAttachment implements LayoutAttachment {
         });
     }
 
-    createGeometry() {
+    createGeometry({ lineOf }: AttachmentLayoutContext) {
         const { n } = this.owner;
         const host = this.endPoints[0];
         let size = host.ast.size;
@@ -372,7 +366,7 @@ class TremoloAttachment implements LayoutAttachment {
             y: bounds.y - strokeWidth / 2,
             w: bounds.w + strokeWidth,
             h: bounds.h + strokeWidth,
-            line: host.layoutLine,
+            line: lineOf(host),
             track: host.track,
         };
         return {

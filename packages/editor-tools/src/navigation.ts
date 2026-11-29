@@ -112,7 +112,7 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
     const lineBottoms = new Array<number>(compiled.layout.lineCount).fill(-Infinity);
     for (const object of compiled.layout.objects) {
         if (object.box.w <= 0 && object.box.h <= 0) continue;
-        const line = object.layoutLine;
+        const line = compiled.layout.lineOf(object);
         const bounds = getLayoutBounds(object);
         lineTops[line] = Math.min(lineTops[line], bounds.y);
         lineBottoms[line] = Math.max(lineBottoms[line], bounds.y + bounds.h);
@@ -133,7 +133,7 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
                 if (!isPlaybackCursorNode(node)) continue;
                 left = Math.min(left, node.box.x);
                 right = Math.max(right, node.box.x + node.box.w);
-                layoutLine = node.layoutLine;
+                layoutLine = compiled.layout.lineOf(node);
             }
         }
         if (left < Infinity) {

@@ -230,9 +230,11 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 const { bodyWidth } = measureLyricToken(runs, style, context.textMeasurer);
                 if (bodyWidth === 0) continue;
                 const first = targets[i];
+                const line = context.lineOf(first);
+                const view = lines[line];
                 if (tokens[i + 1] !== null) {
                     // 只扩大求解占用；视觉盒和端口不动，音符内部几何因此保持原位。
-                    lines[first.layoutLine]?.registerHorizontalLayoutHook(first, first, ({ columns, start }) => {
+                    view?.registerHorizontalLayoutHook(first, first, ({ columns, start }) => {
                         const element = columns[start].find(item => item.time === first);
                         if (!element) return;
                         const lyricOffset = first.ports["lyric"].x - first.box.anchor;
@@ -244,14 +246,14 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 let end = i;
                 while (tokens[i + 1] === null) {
                     i++;
-                    if (targets[i]?.layoutLine === first.layoutLine && targets[i].track === first.track) end = i;
+                    if (targets[i]?.track === first.track && context.lineOf(targets[i]) === line) end = i;
                 }
                 const leftExtent = first.box.anchor - lyricLeftPortX(first);
                 const rightSpan = Math.max(0, bodyWidth - leftExtent);
                 // 跨槽词从首音符 body.left 向右延伸 rightSpan：
                 // 1. 词未超过自然宽度（total - lastEl.margin_R）时，按各段自然宽度比例从 margin 置换刚性下界，自然间距不变；
                 // 2. 词超过自然宽度时，scale > 1 按原间距比例等比撑开各列，并借 keepMargin 保留末音右侧的弹性间隙。
-                lines[first.layoutLine]?.registerHorizontalLayoutHook(first, targets[end], ({ columns, start, end }) => {
+                view?.registerHorizontalLayoutHook(first, targets[end], ({ columns, start, end }) => {
                     const row = columns[start].findIndex(item => item.time === first);
                     if (row < 0) return;
                     const lastEl = columns[end][row];
@@ -297,8 +299,9 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         // 同一行、原始轨共用下沿，跨轨框外的占用可归属另一条轨
         const baselines = new Map<number, Map<Track, { bottom: number; owner: Track }>>();
         for (const target of targets) {
-            let byTrack = baselines.get(target.layoutLine);
-            if (!byTrack) baselines.set(target.layoutLine, byTrack = new Map());
+            const line = context.lineOf(target);
+            let byTrack = baselines.get(line);
+            if (!byTrack) baselines.set(line, byTrack = new Map());
             const baseline = byTrack.get(target.track) ?? { bottom: -Infinity, owner: target.track };
             const bounds = getLayoutBounds(target);
             let bottom = bounds.y + bounds.h;
@@ -308,12 +311,12 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 if (box.x + box.w < bounds.x || box.x > bounds.x + bounds.w || box.y + box.h <= bottom) continue;
                 const regions = context.getAttachmentOccupancy(frame);
                 if (!regions) throw new Error("Layout attachment dependency has not been measured");
-                const tracks = regions.filter(region => region.line === target.layoutLine);
+                const tracks = regions.filter(region => region.line === line);
                 if (regions.some(region => region.line !== undefined) && tracks.length === 0) continue;
                 bottom = box.y + box.h;
                 for (const region of tracks) {
                     if (region.line !== undefined && context.getVisualAxis(region.line, region.track)
-                        > context.getVisualAxis(target.layoutLine, owner)) owner = region.track;
+                        > context.getVisualAxis(line, owner)) owner = region.track;
                 }
             }
             if (bottom >= baseline.bottom) baseline.owner = owner;
@@ -338,7 +341,8 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         }
 
         // 歌词行名称与声部名共用左侧那一列，因此只出现在声部名所在的那一行
-        const { box: labelBox, layoutLine: labelLine, track: labelTrack } = this.nameHost;
+        const { box: labelBox, track: labelTrack } = this.nameHost;
+        const labelLine = context.lineOf(this.nameHost);
         const labelBaseline = baselines.get(labelLine)?.get(labelTrack);
 
         for (let row = 0; row < lyrics.length; row++) {
@@ -347,7 +351,8 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
             for (let i = 0; i < lyric.tokens.length && i < targets.length; i++) {
                 const runs = lyric.tokens[i];
                 const target = targets[i];
-                const baseline = baselines.get(target.layoutLine)?.get(target.track);
+                const line = context.lineOf(target);
+                const baseline = baselines.get(line)?.get(target.track);
                 if (!runs?.length || !baseline) continue;
 
                 const { richLine, prefixWidth, bodyWidth } = measureLyricToken(runs, style, context.textMeasurer);
@@ -359,7 +364,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                         ? lyricLeftPortX(target) - prefixWidth
                         : target.ports["lyric"].x - bodyWidth / 2 - prefixWidth),
                     y: baselineOf(baseline.bottom, row) - richLine.baseline,
-                    line: target.layoutLine,
+                    line,
                     track: baseline.owner,
                     get sourceSpan() { return ast.lyricTokenSpan(row, i); },
                 });

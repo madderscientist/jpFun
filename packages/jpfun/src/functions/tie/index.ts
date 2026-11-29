@@ -262,18 +262,22 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             let startNode = this.endPoints[i - 1];
             let endNode = this.endPoints[i];
             // 标签书写顺序不保证时间顺序，先按谱面行升序规范化
-            if (startNode.layoutLine > endNode.layoutLine) [startNode, endNode] = [endNode, startNode];
+            let first = context.lineOf(startNode), last = context.lineOf(endNode);
+            if (first > last) {
+                [startNode, endNode] = [endNode, startNode];
+                [first, last] = [last, first];
+            }
 
             const start = this.tiePort(startNode);
             const end = this.tiePort(endNode);
 
-            if (startNode.layoutLine === endNode.layoutLine) {
-                const startTop = this.hostTop(context, startNode.layoutLine, startNode.track);
-                const endTop = this.hostTop(context, endNode.layoutLine, endNode.track);
+            if (first === last) {
+                const startTop = this.hostTop(context, first, startNode.track);
+                const endTop = this.hostTop(context, last, endNode.track);
                 segments.push(this.arcSegment(
                     start,
                     end,
-                    startNode.layoutLine,
+                    first,
                     startTop <= endTop ? startNode.track : endNode.track,
                 ));
                 continue;
@@ -283,14 +287,14 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             // 首行先起弧，再沿水平段延伸到当前谱面行最右侧
             segments.push(this.openingSegment(
                 start,
-                lineRightX(context, startNode.layoutLine),
+                lineRightX(context, first),
                 height,
-                startNode.layoutLine,
+                first,
                 startNode.track,
             ));
 
             // 中间行可能没有任何可见对象，仍然需要逐行补一段水平线
-            for (let line = startNode.layoutLine + 1; line < endNode.layoutLine; line++) {
+            for (let line = first + 1; line < last; line++) {
                 segments.push(this.horizontalSegment(
                     lineEntryX(context, line, startNode.track),
                     lineRightX(context, line),
@@ -302,10 +306,10 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
 
             // 跳过声部名、大括号等位于端点列之前的系统前缀，再落弧到终点
             segments.push(this.closingSegment(
-                lineEntryX(context, endNode.layoutLine, endNode.track),
+                lineEntryX(context, last, endNode.track),
                 end,
                 height,
-                endNode.layoutLine,
+                last,
                 endNode.track,
             ));
         }

@@ -260,8 +260,8 @@ test("gliss splits across lines into two segments with matching slope and final 
         const slope0 = (end0.y - start0.y) / (end0.x - start0.x);
         const slope1 = (end1.y - start1.y) / (end1.x - start1.x);
         assert(slope0 < 0 && nearly(slope0, slope1), "both segments share the same slope");
-        const line0 = layout.objects.find(node => node.layoutLine === 0)!;
-        const line1 = layout.objects.find(node => node.layoutLine === 1)!;
+        const line0 = layout.objects.find(node => layout.lineOf(node) === 0)!;
+        const line1 = layout.objects.find(node => layout.lineOf(node) === 1)!;
         assert(nearly(end0.y - (line0.box.y + line0.box.visualAxis), start1.y - (line1.box.y + line1.box.visualAxis)),
             "vertical offset is continuous across the line break");
     }

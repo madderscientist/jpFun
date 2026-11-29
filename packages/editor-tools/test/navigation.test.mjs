@@ -39,6 +39,22 @@ test("休止普通主体覆盖整条图形的命中和起播，隐藏边界不�
     assert.deepEqual(playbackRegionAt(navigation, 9), region);
 });
 
+test("点击页码仍可跳回首次启用页码的 @page", () => {
+    const declaration = '@page(numbering="1/1")';
+    for (const [other, count] of [['@page(left=12px)', 2], ['@page(once=true,numbering="")', 1]]) {
+        const source = `@page(width=300px) @stack({1 ${declaration} 2},{3 ${other} 4}) @page() 5`;
+        const compiled = compileScore(source);
+        const navigation = createPreviewNavigationMap(compiled);
+        const { regions } = compiled.layout.attachments.find(a => a.kind === "page-number");
+        assert.equal(regions.length, count);
+        for (const { x, y, w, h } of regions) {
+            const hit = previewHitAt(navigation, x + w / 2, y + h / 2, 0);
+            assert.equal(hit?.target.kind, "attachment");
+            assert.equal(source.slice(hit.target.span.start, hit.target.span.end), declaration);
+        }
+    }
+});
+
 test("点击谱面歌词或源码歌词精确定位到对应词元，而非整个 voice", () => {
     for (const [source, expectedTexts] of [
         [`N(主唱): 1 2 3 4\nL(领): {forever@@} friend`, ["{forever@@}", "friend"]],

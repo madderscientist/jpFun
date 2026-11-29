@@ -1,7 +1,6 @@
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { DEFAULT_PAGE_CONFIG } from "../../layout/page.js";
-import type { LoweringResult } from "../../lowering/types.js";
-import { BrNode } from "../br/index.js";
+import { DEFAULT_PAGE_CONFIG, PAGE_NUMBER_FONT_SIZE, type PageDirective } from "../../layout/page.js";
+import { LineAttachments } from "../../layout/types.js";
 import { TemporalNodeBase } from "../temporal.js";
 import type {
     AttachmentGeometry,
@@ -26,8 +25,6 @@ import {
 
 const px = (value: number): LengthValue => ({ value, unit: "px" });
 
-/** 页码字号，同时也是放得下页码所需的最小下边距 */
-const PAGE_NUMBER_FONT_SIZE = 16;
 const PAGE_NUMBER_STYLE: TextStyle = { fontSize: PAGE_NUMBER_FONT_SIZE, textAlign: "center", fill: "#606060" };
 
 /** 单个 1 取当前页；多个 1 中最后一个取总页数，其余取当前页 */
@@ -62,7 +59,16 @@ class PageNumberAttachment implements LayoutAttachment {
     }
 }
 
-class PageFunction extends ASTFunctionNode {
+const pageNumbers = new LineAttachments((_result, _lineOf, lines) => {
+    for (const { pageStart } of lines) {
+        if (pageStart?.numberingSpan) return [new PageNumberAttachment(pageStart.numberingSpan)];
+    }
+    return [];
+});
+const barNumbers = new LineAttachments((result, lineOf, lines) =>
+    lines.some(({ pageStart: p }) => p && (p.config.barNumbering || p.continuation.barNumbering)) ? collectBarNumbers(result, lineOf) : []);
+
+class PageFunction extends ASTFunctionNode implements PageDirective {
     static override def = {
         name: ["page"],
         description: "开启一页，可同时改变页面设置",
@@ -92,10 +98,10 @@ class PageFunction extends ASTFunctionNode {
         ] as const satisfies FunctionArgDef[],
     };
 
-    private readonly patch: Partial<PageConfig> = {};
-    private readonly currentFont: string;
-    private readonly justify?: boolean;
-    private readonly once?: boolean;
+    readonly patch: Partial<PageConfig> = {};
+    readonly currentFont: string;
+    readonly justify?: boolean;
+    readonly once?: boolean;
 
     constructor(
         sourceSpan: SourceSpan,
@@ -131,50 +137,13 @@ class PageFunction extends ASTFunctionNode {
     }
 
     override loweringEnter(ctx: LoweringContext) {
-        ctx.deferFinalize(BrNode.loweringFinalize);
-        ctx.deferFinalize(PageFunction.resolvePages);
-        if (this.patch.barNumbering) ctx.deferFinalize(collectBarNumbers);
+        if (this.patch.numbering) ctx.deferFinalize(pageNumbers.register);
+        if (this.patch.barNumbering) ctx.deferFinalize(barNumbers.register);
         const node = new TemporalNodeBase();
         node.ast = this;
         node.mergeKey = -1;
-        node.addon = { breakBefore: "page" };
+        node.addon = { breakBefore: this };
         return [node];
-    }
-
-    private static resolvePages(result: LoweringResult) {
-        let base = DEFAULT_PAGE_CONFIG;
-        let numbering: SourceSpan | undefined;
-        for (const column of result.columns) {
-            let config = base;
-            let span: SourceSpan | undefined;
-            let justify = true;
-            for (const node of column) {
-                if (!(node.ast instanceof PageFunction)) continue;
-                const page = node.ast;
-                const next = page.applyTo(config);
-                if (!page.once) base = base === config ? next : page.applyTo(base);
-                config = next;
-                span = page.sourceSpan;
-                justify &&= page.justify !== false;
-            }
-            if (!span) continue;
-            for (const p of [config, base]) {
-                if (p.marginLeft + p.marginRight >= p.width || p.marginTop + p.marginBottom >= p.height)
-                    throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的边距没有留下可用的内容区域", span);
-                if (p.numbering && p.marginBottom < PAGE_NUMBER_FONT_SIZE)
-                    throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的 bottom 至少需要 {minBottom}px 才能放下页码", span, { minBottom: PAGE_NUMBER_FONT_SIZE });
-            }
-            result.pageStarts[column.layoutLine] = { config, continuation: base, justify };
-            if (config.numbering || base.numbering) numbering ??= span;
-        }
-
-        if (numbering) result.attachments.push(new PageNumberAttachment(numbering));
-    }
-
-    private applyTo(base: PageConfig): PageConfig {
-        const page = { ...base, ...this.patch };
-        if (!page.numberingFont && (page.numbering || page.barNumbering)) page.numberingFont = this.currentFont;
-        return page;
     }
 
     override toString() {

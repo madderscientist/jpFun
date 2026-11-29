@@ -198,10 +198,10 @@ class GraceFunction extends ASTFunctionNode {
             );
         }
         const events = columns.flat();
-        if (!events.some(isVisualTemporalNode) || events.some(event => event.addon?.breakBefore)) {
+        if (!events.some(isVisualTemporalNode)) {
             throw new ErrorDiagnostic(
                 "E_GRACE_INVALID_CONTENT",
-                "@grace 的倚音至少产生一个可见对象，且不能换行",
+                "@grace 的倚音至少需要一个可见对象",
                 grace.sourceSpan,
             );
         }
@@ -332,7 +332,6 @@ export class GraceTemporal extends TemporalNodeBase {
         const hostAt = members.indexOf(this.host);
         for (const [index, member] of members.entries()) {
             member.t.copyFrom(this.t);
-            member.layoutLine = this.layoutLine;
             // 宿主与同列其他音同时，前倚音依次在它之前，后倚音依次在它之后
             const result = state.accidentals.at(index - hostAt, () => member.onTimeState?.(state));
             if (member === this.host) {
@@ -381,6 +380,8 @@ export class GraceTemporal extends TemporalNodeBase {
      * 因此左右邻居会被固有宽度推开，不会在空间紧张时被压穿。
      */
     override prepareLayout(context: LayoutPrepareContext) {
+        if (this.events.some(event => event.addon?.breakBefore))
+            throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", this.ast.grace.sourceSpan);
         // lowering 期间修饰挂在复合体上（augmenter 要看到整体节奏），渲染时交给宿主：
         // 减时线要落在宿主数字与下八度点之间，而不是压在整个倚音盒下面
         transferFunctionAddons(this, this.host);

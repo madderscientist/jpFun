@@ -4,7 +4,7 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { isLayoutAttachment, type PlacedAttachment, type Rect } from "../src/layout/types.js";
 import { isVisualTemporalNode } from "../src/functions/temporal.js";
-import { assert, attachmentCommands, commandsOfKind, expectLoweringError, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
+import { assert, attachmentCommands, commandsOfKind, expectLayoutError, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
 test("dx/dy 在排版之后平移，邻居完全不动", () => {
     const base = layoutOf(`1 2`);
@@ -195,7 +195,7 @@ test("负 dw/dh 缩小占位但最终尺寸保持非负", () => {
 test("没有作用对象时报警告，且不绕过 attachment 自身的语义校验", () => {
     const result = lower(`@adjust(@set(div.autobeam=false), dy=-4px)`);
     assert(result.diagnostics.some(item => item.code === "W_ADJUST_NO_TARGET"), "落空的微调必须给出警告");
-    expectLoweringError(`@adjust(@tuplet({1 2 @br() 3}, 2))`, "E_TUPLET_CROSS_LINE");
+    expectLayoutError(`@adjust(@tuplet({1 2 @br() 3}, 2))`, "E_TUPLET_CROSS_LINE");
 });
 
 function textCommands(source: string) {

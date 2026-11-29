@@ -8,7 +8,6 @@ import {
     DEFAULT_TONALITY,
     DEFAULT_VELOCITY,
     TemporalNodeBase,
-    isVisualTemporalNode,
     type TimeState,
 } from "../functions/temporal.js";
 import type {
@@ -21,7 +20,7 @@ import { Track } from "./track.js";
 import { AccidentalMemory } from "./accidentalMemory.js";
 
 /**
- * 把 AST 展开并固化为时间列、attachment 和页面配置
+ * 把 AST 展开并固化为时间列和 attachment
  *
  * 标准用法：
  * 1. 创建 LoweringContext
@@ -88,28 +87,13 @@ export class LoweringContext {
             duration,
             rootTrack,
             tracks: [...this.usedTracks],
-            pageStarts: [],
         });
     }
 
     /**
-     * 固化谱面行号、时间状态和最终时长
+     * 固化时间状态和最终时长
      */
     private solidifyColumns(columns: TimeColumn[], duration: Fraction) {
-        // 同时刻跨轨的 br 已经合成一列，只换一行；同轨连写仍是多个列，因而累加
-        let line = 0;
-        let opened = false;
-        for (const column of columns) {
-            if (column.some(node => node.addon?.breakBefore)) {
-                // 首次 @page 占用隐式首页；显式空页与显式空行同样算作已开启。
-                if (opened || !column.some(node => node.addon?.breakBefore === "page")) line++;
-                opened = true;
-            } else if (!opened) opened = column.some(isVisualTemporalNode);
-            // 换行列本身归属于换行之后的那一行
-            column.layoutLine = line;
-        }
-
-        // 行号全部就位后再固化时间状态，up 等节点才能把行号转发给内部成员
         const state: TimeState = {
             bpm: DEFAULT_BPM,
             velocity: DEFAULT_VELOCITY,
@@ -467,13 +451,6 @@ export class TimeColumn extends Array<TemporalNodeBase> {
         for (const node of this) node.t.add(offset);
     }
 
-    get layoutLine() {
-        return this[0].layoutLine;
-    }
-    /** 将当前列所有事件的行号固化为 lowering 后的实际行号 */
-    set layoutLine(value: number) {
-        for (const node of this) node.layoutLine = value;
-    }
 }
 
 interface heapItem {

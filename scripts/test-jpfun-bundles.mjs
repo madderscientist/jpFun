@@ -51,6 +51,6 @@ test("page opens and configures sheets through ESM and IIFE entry points", async
     assert.equal(result.diagnostics.length, 0);
     assert.equal(result.layout.pages.length, 2);
     assert.equal(result.layout.pages[1].bounds.w, 420);
-    assert.equal(result.lowering.pageStarts[1].justify, false);
+    assert.equal("pageStarts" in result.lowering, false);
   }
 });

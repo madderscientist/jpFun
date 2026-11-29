@@ -172,7 +172,7 @@ test("短行跨行连音线的首尾段最短时只有起落弧", () => {
 
 4@tie()`);
     const firstLineRight = Math.max(...layout.objects
-        .filter(object => object.layoutLine === 0)
+        .filter(object => layout.lineOf(object) === 0)
         .map(object => object.box.x + object.box.w));
     const curveWidth = layout.objects[0].ast.size * 0.45 * 1.2;
     const [opening, closing] = [0, 1].map(line => layout.attachments[0].regions.find(region => region.line === line));
@@ -268,7 +268,7 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
     const plain = layoutOf(`1 2 3 4 @br() 1 2 3 4`);
     const line0Bottom = plain.objects[0].box.y + plain.objects[0].box.h;
     const line1Axis = (layout: typeof plain) => {
-        const node = layout.objects.find(item => item.layoutLine === 1 && !item.T.isZero())!;
+        const node = layout.objects.find(item => layout.lineOf(item) === 1 && !item.T.isZero())!;
         return node.box.y + node.box.visualAxis;
     };
     for (const source of [
@@ -284,7 +284,8 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
         [`N: 1 2 3\n\nN: 1 2 3^4`, 7.2],
         [`@set(br.gap=1em, br.minGap=0.8em)\nN: 1 2 3\n\nN: 1 2 3^4`, 18 * 0.8],
     ] as const) {
-        const top = Math.min(...layoutOf(source).objects.filter(n => n.layoutLine === 1 && !n.T.isZero()).map(n => n.box.y));
+        const layout = layoutOf(source);
+        const top = Math.min(...layout.objects.filter(n => layout.lineOf(n) === 1 && !n.T.isZero()).map(n => n.box.y));
         assert(nearly(top - line0Bottom, minGap), `${source} must keep ${minGap}px minGap`);
     }
     assert(nearly(layoutOf(`1 2 3 4 @br() 1@a 2@b 3 4 @tie(a,b,height=30px)`).attachments[0].regions[0].y - line0Bottom, 7.2),

@@ -1,6 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
+import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
 import {
@@ -135,7 +135,6 @@ class TupletFunction extends ASTFunctionNode {
         if (visible.length >= 2) {
             const attachment = new TupletLayoutAttachment(visible, actual, this.sourceSpan, this.font, content);
             ctx.addAttachment(attachment);
-            ctx.deferFinalize(() => attachment.validate());
         }
         return [];
     }
@@ -195,10 +194,10 @@ class TupletLayoutAttachment implements LayoutAttachment {
         };
     }
 
-    validate() {
-        const first = this.endPoints[0];
+    prepareHorizontal(_lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
+        const line = lineOf(this.endPoints[0]);
         // 当前实现只有单段括线，没有跨谱面行的首段/末段几何。
-        if (this.endPoints.some(endpoint => endpoint.layoutLine !== first.layoutLine)) {
+        if (this.endPoints.some(endpoint => lineOf(endpoint) !== line)) {
             throw new ErrorDiagnostic(
                 "E_TUPLET_CROSS_LINE",
                 "@tuplet 的内容不能跨越谱面行",
@@ -225,8 +224,9 @@ class TupletLayoutAttachment implements LayoutAttachment {
         const hookHeight = this.size * 0.18;
         const hostGap = this.size * 0.14;
         // 范围避让与内容包含分别由系统查询，局部成员和正文使用同一入口。
-        const axis = context.getVisualAxis(first.layoutLine, first.track);
-        const extent = context.getRangeExtents(first.layoutLine, [first, last], first.track);
+        const line = context.lineOf(first);
+        const axis = context.getVisualAxis(line, first.track);
+        const extent = context.getRangeExtents(line, [first, last], first.track);
         const bounds = context.getContentBounds(this.content);
         const hostTop = Math.min(axis + (extent?.top ?? 0), bounds?.y ?? Infinity);
         const strokeWidth = Math.max(1, this.size * 0.055);
@@ -250,7 +250,7 @@ class TupletLayoutAttachment implements LayoutAttachment {
             y: top,
             w: right - left + strokeWidth,
             h: bottom - top,
-            line: first.layoutLine,
+            line,
             track: first.track,
         }];
         const text = String(this.actual);

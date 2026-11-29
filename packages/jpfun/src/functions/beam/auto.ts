@@ -7,7 +7,7 @@ import {
 import type { LoweringResult } from "../../lowering/types.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import type { LayoutAttachment } from "../../layout/types.js";
+import type { LayoutAttachment, LineOf } from "../../layout/types.js";
 import {
     getDivOwner,
     type DivNode,
@@ -54,13 +54,14 @@ function createAutoBeam(nodes: VisualTemporalNode[]): LayoutAttachment {
 function createScopeBeams(
     scopes: Iterable<readonly VisualTemporalNode[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
+    lineOf: LineOf,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];
     const segments = new Map<TemporalNodeBase["track"], VisualTemporalNode[]>();
     const flush = (segment: VisualTemporalNode[] | undefined) => {
         if (!segment || segment.length < 2) return;
-        const line = segment[0].layoutLine;
-        if (segment.some(node => node.layoutLine !== line)) {
+        const line = lineOf(segment[0]);
+        if (segment.some(node => lineOf(node) !== line)) {
             throw new ErrorDiagnostic(
                 "E_DIV_CROSS_LINE",
                 "@div 内连成一组的减时线不能跨越谱面行",
@@ -100,6 +101,7 @@ function createAdjacentBeams(
     result: LoweringResult,
     scopes: ReadonlyMap<InstanceType<typeof DivNode>, readonly VisualTemporalNode[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
+    lineOf: LineOf,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];
     const groups = new Map<TemporalNodeBase["track"], AutoBeamGroup>();
@@ -121,7 +123,7 @@ function createAdjacentBeams(
     };
 
     for (const column of result.columns) {
-        const line = column.layoutLine;
+        const line = lineOf(column[0]);
         const isAnchor = column.mergeKey === ANCHOR_KEY;
         let meter: ReturnType<typeof meterChangeAt>;
         for (const node of column) {
@@ -183,13 +185,13 @@ function createAdjacentBeams(
     return attachments;
 }
 
-/** beam 域在 lowering 固化后统一生成作用域连接和相邻自动连接 */
-export function createAutomaticBeamAttachments(result: LoweringResult): void {
+/** 切行后统一生成作用域连接和相邻自动连接，不修改时间流。 */
+export function createAutomaticBeamAttachments(result: LoweringResult, lineOf: LineOf): LayoutAttachment[] {
     const scopes = collectDivScopes(result);
-    if (scopes.size === 0) return;
+    if (scopes.size === 0) return [];
     const explicitEndpoints = collectExplicitBeamEndpoints(result.attachments);
-    result.attachments.push(
-        ...createScopeBeams(scopes.values(), explicitEndpoints),
-        ...createAdjacentBeams(result, scopes, explicitEndpoints),
-    );
+    return [
+        ...createScopeBeams(scopes.values(), explicitEndpoints, lineOf),
+        ...createAdjacentBeams(result, scopes, explicitEndpoints, lineOf),
+    ];
 }

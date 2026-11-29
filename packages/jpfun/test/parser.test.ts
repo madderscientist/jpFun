@@ -247,7 +247,7 @@ test("content recovery discards failed inner labels while preserving valid outer
     for (const source of ["@div({1@x}) 2@y @tie(x,y)", "1 @div({@x}) 2@y @tie(x,y)"]) {
         const result = compileScore(source);
         deepStrictEqual(result.diagnostics, []);
-        assert(result.lowering.attachments.length === 1, "successful labels must remain valid tie endpoints");
+        deepStrictEqual(result.layout.attachments.map(a => a.kind), ["tie"], "successful labels must remain valid tie endpoints");
     }
 });
 

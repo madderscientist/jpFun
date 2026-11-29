@@ -128,7 +128,6 @@ class RestFunction extends ASTFunctionNode {
                 boundary.ast = new ASTNodeBase(longest.ast.sourceSpan, longest.ast);
                 boundary.t.copyFrom(time);
                 boundary.track = longest.track;
-                boundary.layoutLine = column.layoutLine;
                 boundary.order = order++;
                 boundary.mergeKey = ANCHOR_KEY;
                 result.astToTemporal.set(boundary.ast, [boundary]);

@@ -13,6 +13,7 @@ import {
     ASTTextNode,
     Fraction,
     getLayoutBounds,
+    isPageDirective,
     DEFAULT_PAGE_CONFIG,
     readCall,
     type CompileScoreResult,
@@ -222,12 +223,12 @@ function findBreaksBetween(compiled: CompileScoreResult, fromOffset: number, toO
         for (const node of column) {
             const br = node.addon?.breakBefore, span = node.ast.sourceSpan;
             if (!br || span.start < fromOffset || span.end > toOffset) continue;
-            if (br === "page") opensPage = true;
+            if (isPageDirective(br)) opensPage = true;
             else columnGap = Math.max(columnGap, br.gap);
             if (!lastSpan || span.end > lastSpan.end) lastSpan = span;
         }
         if (opensPage) {
-            pageLine = column.layoutLine;
+            pageLine = compiled.layout.lineOf(column[0]);
             count = gap = 0;
         } else if (columnGap !== -Infinity) {
             count++;

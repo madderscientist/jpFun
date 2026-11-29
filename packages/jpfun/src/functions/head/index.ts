@@ -171,7 +171,9 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
     }
 
     private prepareHead(line: HorizontalLineView) {
-        if (this.members.some(node => isVisualTemporalNode(node) && node.layoutLine !== line.index)) {
+        const boundary = this.members.find(node => node.addon?.breakBefore);
+        if (boundary) throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内部不能换行或换页；第一层内容已经表示视觉行", boundary.ast.sourceSpan);
+        if (this.members.some(node => isVisualTemporalNode(node) && line.lineOf(node) !== line.index)) {
             throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内容不能跨谱面行", this.ast.owner.sourceSpan);
         }
         const [left, center, right] = this.slots;
@@ -525,15 +527,6 @@ H.tempo: 94
         // right.end 是整个 Head 的末边界，按三槽的 sequence 排在所有内容之后
         // 此时 rest 等延迟时值已固化，只检查当前 Head 的成员，无须再扫描全谱索引
         head.slots[2].end.onTimeState = () => head.validateDuration();
-        for (const node of head.members) {
-            if (node.addon?.breakBefore) {
-                throw new ErrorDiagnostic(
-                    "E_HEAD_INTERNAL_BREAK",
-                    "@head 的内部不能换行或换页；第一层内容已经表示视觉行",
-                    node.ast.sourceSpan
-                );
-            }
-        }
         return [];
     }
 

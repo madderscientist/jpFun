@@ -1,13 +1,13 @@
 import { Diagnostic } from "../diagnostic.js";
+import { Fraction } from "../fraction.js";
 import type { Track, TrackGroup, TrackPlacement } from "../lowering/track.js";
 import {
     ANCHOR_KEY,
     isVisualTemporalNode,
-    type TemporalAddon,
-    type TemporalNodeBase,
+    TemporalNodeBase,
     type VisualTemporalNode,
 } from "../functions/temporal.js";
-import type { LoweringResult, PageConfig } from "../lowering/types.js";
+import type { LoweringResult } from "../lowering/types.js";
 import {
     completeSpringConfig,
     layoutElement,
@@ -17,11 +17,17 @@ import {
 } from "./model.js";
 import {
     DEFAULT_PAGE_CONFIG,
+    isPageDirective,
     paginateLayoutLines,
     PageLayoutError,
+    resolvePageStart,
+    type PageConfig,
+    type PageDirective,
+    type LineGap,
+    type PageStart,
     type DocumentLayoutPage,
 } from "./page.js";
-import { isLayoutAttachment } from "./types.js";
+import { isLayoutAttachment, LineAttachments } from "./types.js";
 import { liftInto, rangeColumns, resolveRange, type QueryLine } from "./range.js";
 import { TranslatingPainter } from "../render/translate.js";
 import type {
@@ -33,6 +39,9 @@ import type {
     LayoutHost,
     LayoutPoint,
     LayoutPrepareContext,
+    LayoutResources,
+    LineOf,
+    TimeLineEvent,
     LayoutRange,
     PlacedAttachment,
     Rect,
@@ -44,6 +53,7 @@ export interface DocumentLayoutOptions extends SolverOptions {
 }
 
 export interface DocumentLayoutResult {
+    readonly lineOf: LineOf;
     diagnostics: Diagnostic[];       // parser 与 lowering 传入的诊断信息
     objects: VisualTemporalNode[];   // 已准备尺寸并获得最终坐标的可见事件
     attachments: PlacedAttachment[]; // box、tie、beam、歌词等非时间对象的最终几何
@@ -55,10 +65,16 @@ export interface DocumentLayoutResult {
 /** 仅发生越界的行和轨；行号稀疏索引。 */
 type Overhangs = Map<Track, Extent>[];
 
+interface Placement {
+    context: BaseAttachmentContext;
+    recheck?: boolean; // 后置平移前，分页或横排变化仍需在未平移位置测量
+}
+
 /** breakBefore 为本行与上一行的间距，同列多个换行已逐项取较大值 */
 interface LayoutLine {
     hostExtents: Map<Track, Extent>;
-    breakBefore?: Exclude<TemporalAddon["breakBefore"], "page">;
+    breakBefore?: LineGap;
+    pageStart?: PageStart;
     /** lowering 的结果只保留看得见的列 */
     columns: VisualTemporalNode[][];
 }
@@ -194,10 +210,15 @@ export function prepareLayoutHost(node: VisualTemporalNode, context: LayoutPrepa
  */
 export function layoutDocument(
     result: LoweringResult,
-    context: LayoutPrepareContext,
+    resources: LayoutResources,
     options: DocumentLayoutOptions = {},
 ): DocumentLayoutResult {
-    const layoutAttachments = result.attachments.filter(isLayoutAttachment);
+    const { lines, lineOf } = splitLayoutLines(result);
+    const layoutAttachments: LayoutAttachment[] = [];
+    for (const attachment of result.attachments) {
+        if (attachment instanceof LineAttachments) layoutAttachments.push(...attachment.create(result, lineOf, lines));
+        else if (isLayoutAttachment(attachment)) layoutAttachments.push(attachment);
+    }
     const lift = liftInto(result.rootTrack);
 
     // 子域在主体准备时就排版完毕；它认领的附件保留块内几何，随块平移
@@ -211,16 +232,18 @@ export function layoutDocument(
         const item = subdomainItems.get(attachment);
         return item && moveSubdomainItem(item, layoutOnly);
     };
-    context = {
-        ...context,
+    const context: LayoutPrepareContext = {
+        ...resources,
+        lineOf,
         solverOptions: options,
         layoutSubdomain(owner, columns, root, attachments) {
-            // 横排时内层子域先排版并认领关系，这里只取剩下的
-            const line = layoutLocalLine(columns, context);
-            const members = new Set<TemporalNodeBase>(columns.flat());
+            // 准备主体时内层子域先认领关系；当前域只处理剩下的。
+            const line = prepareLocalLine(columns, context);
+            const members = columns.flat();
+            const memberSet = new Set<TemporalNodeBase>(members);
             const within = (node: TemporalNodeBase) => {
                 for (let host: TemporalNodeBase | undefined = node; host && host !== owner; host = host.foldedInto) {
-                    if (members.has(host)) return true;
+                    if (memberSet.has(host)) return true;
                 }
                 return false;
             };
@@ -233,31 +256,36 @@ export function layoutDocument(
             const nodes = displaced.filter(within);
             const layoutOnly = nodes.length > 0 || own.some(isDisplaced) || displacedBlocks.some(within);
             if (layoutOnly) displacedBlocks.push(owner);
-            const block = layoutSubdomainBlock(columns, line, root, own, context, subdomainGeometry, { nodes, layoutOnly });
+            const block = layoutSubdomainBlock(members, line, root, own, context, subdomainGeometry, { nodes, layoutOnly });
             own.forEach((attachment, index) => subdomainItems.set(attachment, block.items[index]));
-            return { width: line.width, height: block.height, positions: block.positions };
+            return { width: block.width, height: block.height, positions: block.positions };
         },
     };
 
-    // 1. 按 layoutLine 切行，并生成固有尺寸与装饰尺寸
-    const lines = splitLayoutLines(result);
+    // 1. 准备可见主体的固有尺寸与装饰尺寸
     const objects: VisualTemporalNode[] = [];
-    for (const line of lines) {
+    let documentGap = 0;
+    const rowGaps = lines.map(line => {
+        let gap = 0;
         for (const column of line.columns) {
             for (const node of column) {
                 objects.push(node);
                 prepareLayoutHost(node, context);
+                if (!options.horizontalOnly) {
+                    includeHostExtent(line.hostExtents, node);
+                    gap = Math.max(gap, node.ast.size * ROW_GAP_RATIO);
+                }
             }
         }
-    }
+        documentGap = Math.max(documentGap, gap);
+        return gap;
+    });
     const documentAttachments = layoutAttachments.filter(attachment => !subdomainItems.has(attachment));
 
     // 2. 横向弹簧布局，得到 box.x
-    const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, options));
+    const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, lineOf, options));
     const views = horizontal.map(line => line.view);
     for (const attachment of documentAttachments) attachment.prepareHorizontal?.(views, context);
-    // 自动分页可使 once 到期；只有版心改变的段才需要再次横排。
-    let previousSections: Pick<DocumentLayoutPage, "lineStart" | "lineEnd" | "config">[] = [];
     function placeHorizontal(start: number, end: number, page: PageConfig) {
         const width = page.width - page.marginLeft - page.marginRight;
         const regions = horizontal.slice(start, end).map(line => line.layout(width, page.fillRatio));
@@ -272,8 +300,8 @@ export function layoutDocument(
             for (const line of horizontal) line.layout(Infinity);
         } else {
             for (let start = 0, end; start < lines.length; start = end) {
-                for (end = start + 1; end < lines.length && !result.pageStarts[end]; end++);
-                placeHorizontal(start, end, result.pageStarts[start]?.config ?? DEFAULT_PAGE_CONFIG);
+                for (end = start + 1; end < lines.length && !lines[end].pageStart; end++);
+                placeHorizontal(start, end, lines[start].pageStart?.config ?? DEFAULT_PAGE_CONFIG);
             }
         }
         return {
@@ -282,24 +310,16 @@ export function layoutDocument(
             attachments: [],
             bounds: { x: 0, y: 0, w: 0, h: 0 },
             lineCount: lines.length,
+            lineOf,
             pages: [],
         };
     }
-
-    // host 申报纵向占用
-    // 主体占用只依赖固有尺寸，整个纵向布局中保持不变
-    for (const node of objects) {
-        const line = lines[node.layoutLine];
-        includeHostExtent(line.hostExtents, node);
-    }
-    // 根据配置得到行距
-    const rowGaps = measureRowGaps(lines.length, objects, options.rowGap);
 
     const domain: AttachmentDomain = { hostExtents: i => lines[i]?.hostExtents, views, lift };
     let pages: DocumentLayoutPage[] = [];
     const measureLine = (i: number, extra?: Map<Track, Extent>) => {
         const line = lines[i];
-        const solved = solveVerticalAxes(line.hostExtents, result.rootTrack, rowGaps[i], extra);
+        const solved = solveVerticalAxes(line.hostExtents, result.rootTrack, options.rowGap ?? (rowGaps[i] || documentGap), extra);
         let top = Infinity;
         for (const column of line.columns) {
             for (const node of column) {
@@ -310,16 +330,15 @@ export function layoutDocument(
         return { ...solved, gap: Math.max(gap - (top < Infinity ? Math.max(0, top) : 0), Math.min(gap, minGap)) };
     };
     const bare = lines.map((_, i) => measureLine(i));
-    // 未见过的版心先试主体行高；行离开 once 页后仍保留旧版心测量，不能再把它误塞回去。
-    const measured: Map<PageConfig, typeof bare[number]>[] = [];
-    const rowAt = (i: number, config: PageConfig) => measured[i]?.get(config) ?? bare[i];
-    const placeVertically = (overhangs?: Overhangs) => {
-        overhangs?.forEach((extra, i) => {
-            (measured[i] ??= new Map()).set(previousSections[i].config, measureLine(i, extra));
-        });
+    const expanded = new Map<number, typeof bare[number]>();
+    const sections = new Array<Pick<DocumentLayoutPage, "lineStart" | "lineEnd" | "config">>(lines.length);
+    const rowAt = (i: number, config: PageConfig) => sections[i]?.config === config ? expanded.get(i) ?? bare[i] : bare[i];
+    const placeVertically = (reserved: Overhangs, dirty: ReadonlySet<number>): Placement => {
+        for (const i of dirty) expanded.set(i, measureLine(i, reserved[i]));
+        const before = pages;
         let lineTops: number[];
         try {
-            ({ pages, lineTops } = paginateLayoutLines(lines.length, result.pageStarts, rowAt));
+            ({ pages, lineTops } = paginateLayoutLines(lines, rowAt, i => sections[i]?.lineEnd));
         } catch (error) {
             if (!(error instanceof PageLayoutError)) throw error;
             // 用溢出的元素的 span 构成 Error
@@ -341,26 +360,36 @@ export function layoutDocument(
             }
             throw error;
         }
-        const sections = new Array<typeof previousSections[number]>(lines.length);
-        for (let p = 0; p < pages.length;) {
+        // 显式页首与页面设置在本轮固定；页尾不动，横排分段也不会变。
+        const repaginated = before.length !== pages.length || pages.some((page, i) => page.lineEnd !== before[i].lineEnd);
+        for (let p = 0; repaginated && p < pages.length;) {
             const { lineStart, config } = pages[p];
             let end = pages[p++].lineEnd;
-            while (p < pages.length && !result.pageStarts[end] && pages[p].config === config) end = pages[p++].lineEnd;
-            const old = previousSections[lineStart];
-            if (old?.lineStart !== lineStart || old.lineEnd !== end || old.config !== config) placeHorizontal(lineStart, end, config);
+            while (p < pages.length && !lines[end].pageStart && pages[p].config === config) end = pages[p++].lineEnd;
+            const old = sections[lineStart];
+            if (old?.lineStart === lineStart && old.lineEnd === end && old.config === config) continue;
+            placeHorizontal(lineStart, end, config);
+            for (let i = lineStart; i < end; i++) {
+                if (reserved[i] && sections[i]?.config !== config) {
+                    delete reserved[i];
+                    expanded.delete(i);
+                }
+            }
             sections.fill({ lineStart, lineEnd: end, config }, lineStart, end);
         }
-        previousSections = sections;
-        const visualAxisOf = (line: number, track: Track) => lineTops[line] + (rowAt(line, sections[line].config).axes.get(track) ?? 0);
-        for (const node of objects) {
-            node.box.y = visualAxisOf(node.layoutLine, node.track) - node.box.visualAxis;
-            node.onPlaced?.();
-        }
+        const visualAxisOf = (line: number, track: Track) => lineTops[line] + ((expanded.get(line) ?? bare[line]).axes.get(track) ?? 0);
+        lines.forEach(({ columns }, i) => {
+            for (const column of columns) for (const node of column) {
+                node.box.y = visualAxisOf(i, node.track) - node.box.visualAxis;
+                node.onPlaced?.();
+            }
+        });
 
-        return attachmentContext(context, domain, { pageOfLine: i => sections[i].config, pages }, visualAxisOf);
+        const frame = { pageOfLine: (i: number) => sections[i].config, pages };
+        return { context: attachmentContext(context, domain, frame, visualAxisOf), recheck: repaginated };
     };
 
-    // 3. 放置并测量正文 attachment，扩张有效轨道占用时重排一次，最后施加后置平移
+    // 3. 放置并测量正文 attachment，有新增占用才重排，最后施加后置平移
     // 正文的作用域是全文：子域认领的附件有平移时，正文依赖它也只能读布局快照
     const displacement = { nodes: displaced, layoutOnly: displaced.length > 0 || layoutAttachments.some(isDisplaced) };
     const { items } = placeAndMeasure(domain, placeVertically, documentAttachments, subdomainGeometry, displacement);
@@ -395,6 +424,7 @@ export function layoutDocument(
         attachments,
         bounds,
         lineCount: lines.length,
+        lineOf,
         pages,
     };
 }
@@ -443,9 +473,7 @@ function arrangeDecorations(node: VisualTemporalNode) {
 }
 
 /**
- * 按 lowering 已固化的 layoutLine 把可见事件拆成谱面行
- *
- * 控制事件不会进入 columns；行号跳跃时保留中间空行，使数组下标始终等于 node.layoutLine
+ * 同列边界只切一次。控制事件也获得行号，但不进入可见列；自动分页不改变谱面行。
  */
 function splitLayoutLines(result: LoweringResult) {
     const createLine = (): LayoutLine => ({
@@ -454,27 +482,52 @@ function splitLayoutLines(result: LoweringResult) {
     });
 
     const lines: LayoutLine[] = [];
+    const indices = new WeakMap<TimeLineEvent, number>();
     let currentLine = createLine();
+    let base = DEFAULT_PAGE_CONFIG;
+    const pages: PageDirective[] = [];
+    const latestEnd = new Fraction(), end = new Fraction();
+    let sustained: TemporalNodeBase | undefined;
 
     for (const column of result.columns) {
-        const visibleColumn: VisualTemporalNode[] = []; // 从列中提取可见元素
-
-        // 空行
-        while (lines.length < column.layoutLine) {
-            lines.push(currentLine);
-            currentLine = createLine();
-        }
-
+        pages.length = 0;
+        let gap: LayoutLine["breakBefore"];
         for (const node of column) {
-            const brk = node.addon?.breakBefore, prev = currentLine.breakBefore;
-            if (brk && brk !== "page") currentLine.breakBefore = prev ? { gap: Math.max(prev.gap, brk.gap), minGap: Math.max(prev.minGap, brk.minGap) } : brk;
+            const br = node.addon?.breakBefore;
+            if (!br) continue;
+            if (isPageDirective(br)) pages.push(br);
+            else gap = gap ? { gap: Math.max(gap.gap, br.gap), minGap: Math.max(gap.minGap, br.minGap) } : br;
+        }
+        if (pages.length || gap) {
+            if (sustained && latestEnd.compare(column.t) > 0) throw Diagnostic.error.BreakInsideEvent(sustained.ast.sourceSpan);
+            if (!pages.length || lines.length || currentLine.columns.length || currentLine.pageStart) {
+                lines.push(currentLine);
+                currentLine = createLine();
+            }
+            if (pages.length) {
+                currentLine.pageStart = resolvePageStart(base, pages);
+                base = currentLine.pageStart.continuation;
+            } else currentLine.breakBefore = gap;
+        }
+        const visibleColumn: VisualTemporalNode[] = [];
+        for (const node of column) {
+            indices.set(node, lines.length);
             if (isVisualTemporalNode(node)) visibleColumn.push(node);
+            if (!node.T.isZero() && end.copyFrom(node.t).add(node.T).compare(latestEnd) > 0) {
+                latestEnd.copyFrom(end);
+                sustained = node;
+            }
         }
         if (visibleColumn.length) currentLine.columns.push(visibleColumn);
     }
     // 至少保留一行；强制换页新开的尾页也不能因没有可见内容而丢弃
-    if (currentLine.columns.length > 0 || result.pageStarts[lines.length] || lines.length === 0) lines.push(currentLine);
-    return lines;
+    if (currentLine.columns.length || currentLine.pageStart || !lines.length) lines.push(currentLine);
+    const lineOf: LineOf = node => {
+        const line = indices.get(node instanceof TemporalNodeBase && node.foldedInto ? node.rootHost : node);
+        if (line === undefined) throw new RangeError("Event does not belong to this layout");
+        return line;
+    };
+    return { lines, lineOf };
 }
 
 /** 把新的上下界原地并入已有纵向占用范围 */
@@ -498,9 +551,10 @@ function includeTrackExtent(
  * 为已完成尺寸准备的成员建立横向视图并注册约束；调用 layout 时才创建输入和执行 hook
  * compact 只清零本轮自然间隙，保留时值和弹簧配置；局部列顺序由调用方提供
  */
-export function prepareHorizontalLine(
+function prepareHorizontalLine(
     columns: readonly (readonly VisualTemporalNode[])[],
     index: number,
+    lineOf: LineOf,
     options: SolverOptions = {},
     compact = false,
 ) {
@@ -521,6 +575,7 @@ export function prepareHorizontalLine(
 
     const view: HorizontalLineView = {
         index,
+        lineOf,
         columns,
         trackRuns,
         columnOf: host => columnIndex.get(host) ?? -1,
@@ -710,18 +765,20 @@ function alignHorizontalBars(
 
 /** 局部序列按给定顺序完成尺寸、约束与零间隙自然横排，归零占位左沿并返回完整宽度 */
 export function layoutLocalSequence(nodes: readonly VisualTemporalNode[], context: LayoutPrepareContext): number {
-    return nodes.length === 0 ? 0 : layoutLocalLine(nodes.map(node => [node]), context).width;
+    return nodes.length === 0 ? 0 : placeLocalLine(prepareLocalLine(nodes.map(node => [node]), context));
 }
 
-/** 同 layoutLocalSequence，但同列成员按各自 Track 分行；columns 不能为空 */
-function layoutLocalLine(
+function prepareLocalLine(
     columns: readonly (readonly VisualTemporalNode[])[],
     context: LayoutPrepareContext,
-): { width: number; view: HorizontalLineView } {
+) {
     for (const column of columns) {
         for (const node of column) prepareLayoutHost(node, context);
     }
-    const line = prepareHorizontalLine(columns, columns[0][0].layoutLine, context.solverOptions, true);
+    return prepareHorizontalLine(columns, context.lineOf(columns[0][0]), context.lineOf, context.solverOptions, true);
+}
+
+function placeLocalLine(line: ReturnType<typeof prepareLocalLine>): number {
     let left = Infinity;
     let right = -Infinity;
     for (const column of line.layout(Infinity)) {
@@ -731,36 +788,39 @@ function layoutLocalLine(
             right = Math.max(right, anchor + element.WR);
         }
     }
-    for (const column of columns) {
+    for (const column of line.view.columns) {
         for (const node of column) node.box.x -= left;
     }
-    return { width: right - left, view: line.view };
+    return right - left;
 }
 
 /**
- * 把已横排的子域按正文规则纵向排版，坐标以块的左上角为原点
+ * 按正文规则排版子域，坐标以块的左上角为原点
  *
  * 与正文行共用 placeAndMeasure：沿 root 的 Track 树求轴放置，按登记顺序测量附件，
- * 附件扩张占用时重排一次，最后施加块内的后置平移。positions 是放置时写入的块内布局位置，不含后置平移
+ * 附件扩张占用时按需重排，最后施加块内的后置平移。positions 是放置时写入的块内布局位置，不含后置平移
  */
 function layoutSubdomainBlock(
-    columns: readonly (readonly VisualTemporalNode[])[],
-    { width, view }: { width: number; view: HorizontalLineView },
+    members: readonly VisualTemporalNode[],
+    line: ReturnType<typeof prepareLocalLine>,
     root: Track,
     attachments: readonly LayoutAttachment[],
     context: LayoutPrepareContext,
     lookup: AttachmentLookup,
     displacement: Displacement,
-): { height: number; positions: LayoutPoint[]; items: SubdomainItem[] } {
-    const members = columns.flat();
+): { width: number; height: number; positions: LayoutPoint[]; items: SubdomainItem[] } {
+    const { view } = line;
+    const views: HorizontalLineView[] = [];
+    views[view.index] = view;
+    for (const attachment of attachments) attachment.prepareHorizontal?.(views, context);
+    const width = placeLocalLine(line);
+
     const hostExtents = new Map<Track, Extent>();
     let gap = 0;
     for (const member of members) {
         includeHostExtent(hostExtents, member);
         gap = Math.max(gap, member.ast.size * ROW_GAP_RATIO);
     }
-    const views: QueryLine[] = [];
-    views[view.index] = view;
     const domain: AttachmentDomain = { hostExtents: i => i === view.index ? hostExtents : undefined, views, lift: liftInto(root) };
 
     const positions = members.map(member => ({ x: member.box.x, y: 0 }));
@@ -768,19 +828,20 @@ function layoutSubdomainBlock(
     const localPage = { ...DEFAULT_PAGE_CONFIG, width, marginLeft: 0, marginRight: 0 };
     const blockContext = attachmentContext(context, domain, { pageOfLine: () => localPage, pages: [] },
         (_line, track) => solved.axes.get(track) ?? 0);
-    const { items, layoutItems } = placeAndMeasure(domain, overhangs => {
-        solved = solveVerticalAxes(hostExtents, root, gap, overhangs?.[view.index]);
+    const { items, layoutItems } = placeAndMeasure(domain, reserved => {
+        solved = solveVerticalAxes(hostExtents, root, gap, reserved[view.index]);
         members.forEach((member, index) => {
             member.box.y = positions[index].y = solved.axes.get(member.track)! - member.box.visualAxis;
             member.onPlaced?.();
         });
-        return blockContext;
+        return { context: blockContext };
     }, attachments, lookup, displacement, true);
 
     // 以首个成员为参照：布局快照就是它的块内位置，绘制快照取平移后的位置
     const reference = members[0];
     const painted = { x: reference.box.x, y: reference.box.y };
     return {
+        width,
         height: solved.height,
         positions,
         items: items.map(({ geometry }, index) => {
@@ -809,35 +870,34 @@ function attachmentContext(
 }
 
 /**
- * 正文与子域共用的纵向流程：放置 → 测占用 → [重排一次] → 后置平移 → 测绘制几何
+ * 正文与子域共用的纵向流程：放置 → 测占用 → 按需重排 → 后置平移 → 测绘制几何
  *
  * place 写入主体坐标并返回本轮附件上下文。有后置平移时首轮只测布局位置的占用，平移后再生成绘制几何；
  * 既无平移也未重排时首轮几何就是最终结果。keepLayout 时另留一份最终布局位置下的占用几何，供外层读取。
  */
 function placeAndMeasure(
     domain: AttachmentDomain,
-    place: (overhangs?: Overhangs) => BaseAttachmentContext,
+    place: (reserved: Overhangs, dirty: ReadonlySet<number>) => Placement,
     attachments: readonly LayoutAttachment[],
     lookup: AttachmentLookup,
     { nodes, layoutOnly }: Displacement,
     keepLayout = false,
 ): { items: AttachmentItem[]; layoutItems?: AttachmentItem[] } {
-    const measure = (context: BaseAttachmentContext, layoutOnly: boolean, overhangs?: Overhangs) =>
-        measureAttachmentPass(attachments, context, domain.lift, lookup, layoutOnly, overhangs);
-    let context = place();
-    let overhangs: Overhangs = [];
-    let items = measure(context, layoutOnly, overhangs);
-    while (overhangs.length) {
-        const before = context;
-        context = place(overhangs);
-        overhangs = [];
-        const changed = context.pages.some(({ lineStart, lineEnd, config }) =>
-            before.pageOfLine(lineStart) !== config || before.pageOfLine(lineEnd - 1) !== config);
-        if (changed || !layoutOnly || keepLayout) items = measure(context, layoutOnly, changed ? overhangs : undefined);
+    const reserved: Overhangs = [];
+    const dirty = new Set<number>();
+    let placement = place(reserved, dirty);
+    const measure = (layoutOnly: boolean, changed?: Set<number>) =>
+        measureAttachmentPass(attachments, placement.context, domain.lift, lookup, layoutOnly, reserved, changed);
+    let items = measure(layoutOnly, dirty);
+    while (dirty.size) {
+        placement = place(reserved, dirty);
+        if (!placement.recheck && layoutOnly && !keepLayout) break;
+        dirty.clear();
+        items = measure(layoutOnly, dirty);
     }
     const layoutItems = keepLayout && layoutOnly ? items : undefined;
     displace(nodes);
-    return { items: layoutOnly ? measure(context, false) : items, layoutItems };
+    return { items: layoutOnly ? measure(false) : items, layoutItems };
 }
 
 /**
@@ -902,26 +962,6 @@ function displace(nodes: readonly VisualTemporalNode[]) {
     }
 }
 
-/** 行距取该行最大字号的 ROW_GAP_RATIO 倍；没有可见对象的行回退到全文档最大字号 */
-function measureRowGaps(
-    lineCount: number,
-    objects: readonly VisualTemporalNode[],
-    override?: number,
-): number[] {
-    if (override !== void 0) return new Array<number>(lineCount).fill(override);
-
-    const gaps = new Array<number>(lineCount).fill(0);
-    let documentGap = 0;
-
-    for (const node of objects) {
-        const gap = node.ast.size * ROW_GAP_RATIO;
-        if (gap > gaps[node.layoutLine]) gaps[node.layoutLine] = gap;
-        if (gap > documentGap) documentGap = gap;
-    }
-    for (let i = 0; i < lineCount; i++) gaps[i] ||= documentGap;
-    return gaps;
-}
-
 /**
  * 按声明顺序测量几何，后注册的附件可以查询此前的区域和占用；只读主体坐标，不改写行占用
  *
@@ -933,7 +973,8 @@ function measureAttachmentPass(
     lift: (track: Track) => Track,
     lookup: AttachmentLookup,
     layoutOnly: boolean,
-    overhangs?: Overhangs,
+    reserved: Overhangs,
+    dirty?: Set<number>,
 ) {
     const measured = new Map<LayoutAttachment, AttachmentItem>();
     const occupancy: ExtentRange[][] = [];
@@ -1041,10 +1082,15 @@ function measureAttachmentPass(
             const track = lift(region.track);
             const top = region.y - baseContext.getVisualAxis(region.line, track);
             const bottom = top + region.h;
-            if (overhangs) {
+            if (dirty) {
                 const host = baseContext.getHostExtent(region.line, track);
-                if (!host || top < host.top || bottom > host.bottom)
-                    includeTrackExtent(overhangs[region.line] ??= new Map(), track, top, bottom);
+                const previous = reserved[region.line]?.get(track);
+                if (top < Math.min(host?.top ?? Infinity, previous?.top ?? Infinity) - 1e-6 ||
+                    bottom > Math.max(host?.bottom ?? -Infinity, previous?.bottom ?? -Infinity) + 1e-6) {
+                    const extents = reserved[region.line] ??= new Map();
+                    includeTrackExtent(extents, track, top, bottom);
+                    dirty.add(region.line);
+                }
             }
             (occupancy[region.line] ??= []).push({
                 track,

@@ -15,6 +15,7 @@ import type {
     TimeLineEvent,
 } from "../layout/types.js";
 import type { Track } from "../lowering/track.js";
+import type { LineGap, PageDirective } from "../layout/page.js";
 import type { AccidentalMemory } from "../lowering/accidentalMemory.js";
 import type { PlaybackEmitter, PlaybackState } from "../playback/types.js";
 import type { Painter } from "../render/types.js";
@@ -48,7 +49,7 @@ export const DEFAULT_PROGRAM = 0;
 /** 每个事件的可选语义声明；核心字段与函数私有的 @ 键分开 */
 export interface TemporalAddon {
     /** 显式页首，或本行与上一行的间距（px）；同列边界合并，同轨连续边界分别执行。 */
-    breakBefore?: "page" | { gap: number; minGap: number };
+    breakBefore?: PageDirective | LineGap;
     [key: `@${string}`]: unknown;
 }
 
@@ -111,9 +112,6 @@ export class TemporalNodeBase implements TimeLineEvent {
     get kind(): string {
         return this.ast instanceof ASTFunctionNode ? this.ast.callName : "";
     }
-
-    /** 由 LoweringContext 在列归并后固化的谱面行号 */
-    layoutLine = 0;
 
     /** 不可见状态事件保持 undefined */
     box?: LayoutBox;
@@ -224,7 +222,7 @@ export function transferFunctionAddons(source: TemporalNodeBase, target: Tempora
         (target.addon ??= {})[key] = addon[key];
         delete addon[key];
     }
-    if (!Object.keys(addon).length) source.addon = undefined;
+    if (!Reflect.ownKeys(addon).length) source.addon = undefined;
 }
 
 /** 可以进入视觉布局的 Temporal，同时满足 decoration 所需的 LayoutHost 协议 */

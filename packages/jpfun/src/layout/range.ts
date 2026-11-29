@@ -56,10 +56,14 @@ export function resolveRange(
 ): ResolvedRange {
     if (!range) return { start: 0, end: view.columns.length - 1 };
     let [from, to] = range;
-    if (from.layoutLine > to.layoutLine) [from, to] = [to, from];
-    if (view.index < from.layoutLine || view.index > to.layoutLine) return EMPTY;
-    const start = from.layoutLine < view.index ? 0 : columnOf(view, from);
-    const end = to.layoutLine > view.index ? view.columns.length - 1 : columnOf(view, to);
+    let first = view.lineOf(from), last = view.lineOf(to);
+    if (first > last) {
+        [from, to] = [to, from];
+        [first, last] = [last, first];
+    }
+    if (view.index < first || view.index > last) return EMPTY;
+    const start = first < view.index ? 0 : columnOf(view, from);
+    const end = last > view.index ? view.columns.length - 1 : columnOf(view, to);
     if (start < 0 || end < 0) return EMPTY;
     return { start: Math.min(start, end), end: Math.max(start, end) };
 }
