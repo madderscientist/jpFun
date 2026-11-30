@@ -75,7 +75,6 @@ export * from "./layout/default.js";
 export {
     DEFAULT_PAGE_CONFIG,
     isPageStart,
-    normalizePageConfig,
     paginateLayoutLines,
     type DocumentLayoutPage,
     type LineGap,

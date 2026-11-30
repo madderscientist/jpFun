@@ -4,7 +4,7 @@ import { TemporalNodeBase } from "../temporal.js";
 import type { PageConfig } from "../../layout/types.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import { registerBarNumbers, registerPageNumbers } from "./numbering.js";
+import { PAGE_NUMBER_FONT_SIZE, registerBarNumbers, registerPageNumbers } from "./numbering.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass,
@@ -65,12 +65,16 @@ class PageFunction extends ASTFunctionNode implements PageStart {
             string, string, string, number, boolean, boolean,
         ];
         const [w, h, top, bottom, left, right, numbering, barNumbering, font, fillRatio, justify, once] = values;
-        const [width, height, marginTop, marginBottom, marginLeft, marginRight] =
+        const [width, rawHeight, marginTop, marginBottom, marginLeft, marginRight] =
             [w, h, top, bottom, left, right].map(length => ctx.length2px(length));
-        if (!Number.isFinite(height) || ![width, marginTop, marginBottom, marginLeft, marginRight].every(n => Number.isFinite(n) && n >= 0))
+        if (!Number.isFinite(rawHeight) || ![width, marginTop, marginBottom, marginLeft, marginRight].every(n => Number.isFinite(n) && n >= 0))
             throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的尺寸必须有限，边距不能为负", sourceSpan);
-        const numberingFont = font || (numbering || barNumbering ? ctx.variables.font : "");
-        this.config = Object.freeze({ width, height: height <= 0 ? Infinity : height, marginTop, marginBottom, marginLeft, marginRight, numbering, barNumbering, numberingFont, fillRatio });
+        const height = rawHeight <= 0 ? Infinity : rawHeight;
+        if (marginLeft + marginRight >= width || marginTop + marginBottom >= height)
+            throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的边距没有留下可用的内容区域", sourceSpan);
+        if (numbering && marginBottom < PAGE_NUMBER_FONT_SIZE)
+            throw new ErrorDiagnostic("E_INVALID_PAGE_CONFIG", "@page 的 bottom 至少需要 {minBottom}px 才能放下页码", sourceSpan, { minBottom: PAGE_NUMBER_FONT_SIZE });
+        this.config = Object.freeze({ width, height, marginTop, marginBottom, marginLeft, marginRight, numbering, barNumbering, numberingFont: font || ctx.variables.font, fillRatio });
         this.justify = justify;
 
         for (const [i, { name }] of PageFunction.def.args.entries()) {

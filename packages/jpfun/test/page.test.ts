@@ -3,7 +3,7 @@ import { deepStrictEqual, throws } from "node:assert/strict";
 
 import { layoutDocument } from "../src/layout/engine.js";
 import type { LayoutAttachment } from "../src/layout/types.js";
-import { DEFAULT_PAGE_CONFIG, normalizePageConfig, paginateLayoutLines } from "../src/layout/page.js";
+import { DEFAULT_PAGE_CONFIG, paginateLayoutLines } from "../src/layout/page.js";
 import { isVisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
@@ -137,10 +137,6 @@ test("默认页面与配置归一化", () => {
     assert(rest.length === 0 && defaultPage.bounds.w === 794 && defaultPage.bounds.h < Infinity,
         "default layout must create one A4-wide page with a natural finite height");
 
-    const partial = normalizePageConfig({ width: 320, marginTop: -5 });
-    deepStrictEqual([partial.width, partial.marginTop, partial.marginBottom, partial.fillRatio],
-        [320, 0, DEFAULT_PAGE_CONFIG.marginBottom, 0.5]);
-
     for (const fillRatio of [0.75, -1, 2]) {
         assert(compileScore(`@page(fillRatio=${fillRatio}) 1`).layout.pages[0].config.fillRatio === fillRatio,
             "page declarations must solidify any finite fillRatio, including values outside [0, 1]");
@@ -164,25 +160,24 @@ test("非法页面参数指向它的声明，非正高度固化为无限", () =>
         expectCompileError(source, "E_INVALID_PAGE_CONFIG");
     }
 
-    const naturalPages = compileValid(`@set(br.gap=5px) 1 @br() 2`).layout.pages;
+    const sheets = (source: string) => compileValid(source).layout.pages.map(({ bounds, lineStart, lineEnd }) => ({ bounds, lineStart, lineEnd }));
+    const naturalPages = sheets(`@set(br.gap=5px) 1 @br() 2`);
     for (const height of ["0px", "-1px", "-1em"]) {
-        const result = compileValid(`@page(height=${height}) @set(br.gap=5px) 1 @br() 2`);
-        assert(result.layout.pages[0].config.height === Infinity, "a non-positive page height must solidify as Infinity");
-        deepStrictEqual(result.layout.pages, naturalPages, "a non-positive page height must use natural-height layout");
+        const source = `@page(height=${height}) @set(br.gap=5px) 1 @br() 2`;
+        assert(compileValid(source).layout.pages[0].config.height === Infinity, "a non-positive page height must solidify as Infinity");
+        deepStrictEqual(sheets(source), naturalPages, "a non-positive page height must use natural-height layout");
     }
 });
 
-test("布局结果不能改写默认纸张、显式页首或调用者提供的分页参数", () => {
+test("布局结果不能改写页面设置，自动续页沿用显式页首的设置", () => {
     for (const source of ["1", "@page(width=320px) 1"]) {
         assert(!Reflect.set(compileValid(source).layout.pages[0].config, "width", 123), "page config must reject writes");
     }
 
-    const config = normalizePageConfig({ width: 400, height: 110 });
+    const config = { ...DEFAULT_PAGE_CONFIG, width: 400, height: 110 };
     const { pages } = paginateLayoutLines([{ pageStart: { config, justify: true } }, {}], () => ({ height: 15, gap: 5 }));
     deepStrictEqual(pages.length, 2);
-    config.width = 300;
-    deepStrictEqual(pages[0].config.width, 400);
-    assert(pages[0].config === pages[1].config && Object.isFrozen(pages[0].config), "automatic sheets share one immutable snapshot");
+    assert(pages[0].config === config && pages[1].config === config, "automatic sheets share the explicit page config");
 });
 
 test("序列化 page 后，极小 px 和 em 长度仍可无损读回", () => {
@@ -437,7 +432,7 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
 });
 
 test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {
-    const page = normalizePageConfig({ height: 100, marginTop: 10, marginBottom: 10 });
+    const page = { ...DEFAULT_PAGE_CONFIG, height: 100, marginTop: 10, marginBottom: 10 };
     const gaps = [5, 5, 5, 5];
     const start = (config: typeof page, justify = true) => ({ config, justify });
     const paginate = (heights: number[], starts: (ReturnType<typeof start> | undefined)[], gaps: number[]) =>
@@ -459,7 +454,7 @@ test("分页器按所有行边界分页，强制封页精确复用空间分配",
     deepStrictEqual(overflow.pages.map(item => [item.lineStart, item.lineEnd]), [[0, 1], [1, 3]]);
     deepStrictEqual(overflow.lineTops, [10, 110, 155]);
 
-    const negPage = normalizePageConfig({ height: 60, marginTop: 10, marginBottom: 10 });
+    const negPage = { ...DEFAULT_PAGE_CONFIG, height: 60, marginTop: 10, marginBottom: 10 };
     const negResult = paginate([10, 10, 10], [start(negPage)], [0, -30, -30]);
     deepStrictEqual(negResult.pages.map(({ lineStart, lineEnd }) => [lineStart, lineEnd]), [[0, 2], [2, 3]]);
     for (const { bounds, lineStart, lineEnd } of negResult.pages) {

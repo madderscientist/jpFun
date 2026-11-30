@@ -1,5 +1,5 @@
 import type { LoweringResult } from "../../lowering/types.js";
-import { PAGE_NUMBER_FONT_SIZE, columnBreak } from "../../layout/page.js";
+import { columnBreak, isPageStart } from "../../layout/page.js";
 import { ANCHOR_KEY, isVisualTemporalNode } from "../temporal.js";
 import type {
     AttachmentGeometry,
@@ -11,6 +11,8 @@ import type { Painter, TextStyle } from "../../render/types.js";
 import type { SourceSpan } from "../../parser/types.js";
 import { Fraction } from "../../fraction.js";
 
+/** 页码字号，同时也是放得下页码所需的最小下边距 */
+export const PAGE_NUMBER_FONT_SIZE = 16;
 const PAGE_NUMBER_STYLE: TextStyle = { fontSize: PAGE_NUMBER_FONT_SIZE, textAlign: "center", fill: "#606060" };
 
 /** 单个 1 取当前页；多个 1 中最后一个取总页数，其余取当前页 */
@@ -48,9 +50,9 @@ class PageNumberAttachment implements LayoutAttachment {
 /** 取首个生效且启用页码的页首作为源码位置 */
 export function registerPageNumbers(result: LoweringResult) {
     for (const column of result.columns) {
-        const page = columnBreak(column)?.page;
-        if (page?.config.numbering) {
-            result.attachments.push(new PageNumberAttachment(page.sourceSpan));
+        const boundary = columnBreak(column);
+        if (boundary && isPageStart(boundary) && boundary.config.numbering) {
+            result.attachments.push(new PageNumberAttachment(boundary.sourceSpan));
             return;
         }
     }
@@ -152,8 +154,8 @@ export function registerBarNumbers(result: LoweringResult) {
                 measureStart.copyFrom(column.t);
                 measureRecorded = false;
             }
-        } else if (column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
-            if (!measureRecorded) for (const node of column) measureFirst.set(node, measureNumber);
+        } else if (!measureRecorded && column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
+            for (const node of column) measureFirst.set(node, measureNumber);
             measureRecorded = true;
         }
     }

@@ -27,9 +27,8 @@ export function createBeamLayoutAttachment(
     endPoints: TemporalNodeBase[],
     explicit: boolean,
     sourceSpan: SourceSpan,
-    crossLineSpan?: SourceSpan,
 ): LayoutAttachment {
-    return new BeamLayoutAttachment(endPoints, explicit, sourceSpan, crossLineSpan);
+    return new BeamLayoutAttachment(endPoints, explicit, sourceSpan);
 }
 
 /** 自动连梁避开已被显式连梁占用的端点 */
@@ -54,13 +53,7 @@ class BeamLayoutAttachment implements LayoutAttachment {
     private readonly fontSize: number;
     private readonly strokeWidth: number;
 
-    constructor(
-        endPoints: TemporalNodeBase[],
-        explicit: boolean,
-        sourceSpan: SourceSpan,
-        /** 端点跨行时的报错范围；只有 div 作用域内强制连成一组的梁需要检查 */
-        private readonly crossLineSpan?: SourceSpan,
-    ) {
+    constructor(endPoints: TemporalNodeBase[], explicit: boolean, sourceSpan: SourceSpan) {
         this.endPoints = endPoints;
         this.explicit = explicit;
         this.sourceSpan = sourceSpan;
@@ -71,33 +64,31 @@ class BeamLayoutAttachment implements LayoutAttachment {
         this.strokeWidth = divLineWidth(this.fontSize);
     }
 
-    /** 同一 beam 组内的相邻元素使用更短的自然弹簧间距 */
+    /**
+     * 显式连梁只连同轨、同行的相邻主体（可跨小节线）；div 生成的连梁不能跨行。
+     * 同一 beam 组内直接相邻的元素使用更短的自然弹簧间距
+     */
     prepareHorizontal(lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
-        if (this.crossLineSpan) {
-            const line = lineOf(this.endPoints[0]);
-            if (this.endPoints.some(node => lineOf(node) !== line)) throw new ErrorDiagnostic(
-                "E_DIV_CROSS_LINE",
-                "@div 内连成一组的减时线不能跨越谱面行",
-                this.crossLineSpan,
-            );
-        }
         let left: VisualTemporalNode | undefined;
-        let line: HorizontalLineView | undefined;
         for (const node of this.endPoints) {
             if (!isVisualTemporalNode(node)) continue;
             if (left) {
-                line ??= lines[lineOf(left)];
-                const index = line.trackIndexOf(left);
-                const run = line.trackRuns.get(left.track);
-                let next = index + 1;
+                const line = lineOf(left);
+                const index = lines[line].trackIndexOf(left);
+                const run = lines[line].trackRuns.get(left.track);
                 if (this.explicit) {
+                    let next = index + 1;
                     while (run?.[next]?.mergeKey === ANCHOR_KEY && run[next].T.isZero()) next++;
                     if (index < 0 || (left.mergeKey === ANCHOR_KEY && left.T.isZero()) || run?.[next] !== node) throw new ErrorDiagnostic(
                         "E_NON_ADJACENT_BEAM",
                         "@beam 的端点必须按时间顺序连接同一轨道、同一谱面行中的相邻可见元素（可跨小节线）",
                         this.sourceSpan,
                     );
-                }
+                } else if (lineOf(node) !== line) throw new ErrorDiagnostic(
+                    "E_DIV_CROSS_LINE",
+                    "@div 内连成一组的减时线不能跨越谱面行",
+                    this.sourceSpan,
+                );
                 if (index >= 0 && run?.[index + 1] === node) {
                     left.springConfig.alpha_R! *= 0.8;
                     node.springConfig.alpha_L! *= 0.8;

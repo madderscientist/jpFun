@@ -113,7 +113,8 @@ export class LoweringContext {
             if (!timeOffset.isZero()) column.shiftTime(timeOffset);
             column.bpm = state.bpm;
             let insertion: Fraction | undefined;
-            for (const node of column) {
+            for (let i = 0; i < column.length; i++) {
+                const node = column[i];
                 state.velocity = velocityOf(node.track);
                 state.program = programOf(node.track);
                 const offset = node.onTimeState?.(state);
@@ -392,7 +393,7 @@ export class LoweringContext {
                 for (const { e } of anchorBuffer) if (e.t.compare(maxT) > 0) maxT.copyFrom(e.t);
                 const container = anchorBuffer[0].e;
                 for (const { e, i } of anchorBuffer) {
-                    if (e !== container) container.push(...e);
+                    if (e !== container) container.append(e);
                     dt[i].add(maxT).sub(e.t);
                     fetchNext(i);
                 }
@@ -414,7 +415,7 @@ export class LoweringContext {
                 // 堆序保证同组相邻，遇到别的组即说明本组已取完
                 if (!f || !f.e.t.equals(front.e.t) || f.e.mergeKey !== front.e.mergeKey) break;
                 heap.pop();
-                front.e.push(...f.e);
+                front.e.append(f.e);
                 consumed.push(f.i);
             }
             result.push(front.e);
@@ -424,7 +425,12 @@ export class LoweringContext {
     }
 }
 
-/** 全局时间列：同一时刻且 mergeKey 相等的事件归并成一列，承载列级时间、行号与入口速度 */
+/**
+ * 全局时间列：同一时刻且 mergeKey 相等的事件归并成一列，承载列级时间、拍号与入口速度
+ *
+ * 子类实例的原型不是 Array.prototype，V8 的 for...of、展开、push、some 等数组内建对它都走慢路径；
+ * 逐列遍历的热路径改用下标读写。
+ */
 export class TimeColumn extends Array<TemporalNodeBase> {
     // map/filter/slice 默认会用本类重建，而构造器会把长度当事件用；统一退回普通数组
     static get [Symbol.species]() { return Array; }
@@ -444,13 +450,17 @@ export class TimeColumn extends Array<TemporalNodeBase> {
         return this[0].t;
     }
     set t(value: Fraction) {
-        for (const node of this) node.t.copyFrom(value);
+        for (let i = 0; i < this.length; i++) this[i].t.copyFrom(value);
     }
 
     shiftTime(offset: Fraction) {
-        for (const node of this) node.t.add(offset);
+        for (let i = 0; i < this.length; i++) this[i].t.add(offset);
     }
 
+    /** 合列：把另一列的事件追加到本列 */
+    append(other: TimeColumn) {
+        for (let i = 0; i < other.length; i++) this[this.length] = other[i];
+    }
 }
 
 interface heapItem {

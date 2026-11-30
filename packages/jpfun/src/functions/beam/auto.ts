@@ -5,10 +5,8 @@ import {
     type VisualTemporalNode,
 } from "../temporal.js";
 import type { LoweringResult } from "../../lowering/types.js";
-import type { SourceSpan } from "../../parser/types.js";
 import { Fraction } from "../../fraction.js";
 import type { LayoutAttachment } from "../../layout/types.js";
-import { columnBreak } from "../../layout/page.js";
 import {
     getDivOwner,
     type DivNode,
@@ -29,7 +27,8 @@ interface AutoBeamGroup {
 function collectDivScopes(result: LoweringResult): Map<InstanceType<typeof DivNode>, VisualTemporalNode[]> {
     const scopes = new Map<InstanceType<typeof DivNode>, VisualTemporalNode[]>();
     for (const column of result.columns) {
-        for (const node of column) {
+        for (let i = 0; i < column.length; i++) {
+            const node = column[i];
             if (!isVisualTemporalNode(node)) continue;
             const owner = getDivOwner(node);
             if (!owner) continue;
@@ -40,7 +39,8 @@ function collectDivScopes(result: LoweringResult): Map<InstanceType<typeof DivNo
     } return scopes;
 }
 
-function createAutoBeam(nodes: VisualTemporalNode[], crossLineSpan?: SourceSpan): LayoutAttachment {
+/** 范围覆盖端点所在的最外层 div，作用域连梁跨行时也指向这个 div */
+function createAutoBeam(nodes: VisualTemporalNode[]): LayoutAttachment {
     let start = Infinity;
     let end = -Infinity;
     for (const node of nodes) {
@@ -48,7 +48,7 @@ function createAutoBeam(nodes: VisualTemporalNode[], crossLineSpan?: SourceSpan)
         start = Math.min(start, node.ast.sourceSpan.start, owner.sourceSpan.start);
         end = Math.max(end, node.ast.sourceSpan.end, owner.sourceSpan.end);
     }
-    return createBeamLayoutAttachment(nodes, false, { start, end }, crossLineSpan);
+    return createBeamLayoutAttachment(nodes, false, { start, end });
 }
 
 /** 同一个 div 内部始终按轨道连接，手工 beam 端点会截断自动片段；跨行由布局报错 */
@@ -59,7 +59,7 @@ function createScopeBeams(
     const attachments: LayoutAttachment[] = [];
     const segments = new Map<TemporalNodeBase["track"], VisualTemporalNode[]>();
     const flush = (segment: VisualTemporalNode[] | undefined) => {
-        if (segment && segment.length >= 2) attachments.push(createAutoBeam(segment, getDivOwner(segment[0])!.sourceSpan));
+        if (segment && segment.length >= 2) attachments.push(createAutoBeam(segment));
     };
 
     for (const scopeNodes of scopes) {
@@ -114,10 +114,12 @@ function createAdjacentBeams(
     for (const column of result.columns) {
         const isAnchor = column.mergeKey === ANCHOR_KEY;
         let meter: ReturnType<typeof meterChangeAt>;
-        for (const node of column) {
-            meter = meterChangeAt(node) ?? meter;
+        let breaks = false;
+        for (let i = 0; i < column.length; i++) {
+            meter = meterChangeAt(column[i]) ?? meter;
+            breaks ||= !!column[i].addon?.breakBefore;
         }
-        if (columnBreak(column) || meter || isAnchor) {
+        if (breaks || meter || isAnchor) {
             flushAll();
             phaseStart.copyFrom(column.t);
         }
@@ -132,7 +134,8 @@ function createAdjacentBeams(
         }
         if (isAnchor) continue;
 
-        for (const node of column) {
+        for (let i = 0; i < column.length; i++) {
+            const node = column[i];
             const owner = isVisualTemporalNode(node) ? getDivOwner(node) : undefined;
             const isCandidate = isVisualTemporalNode(node)
                 && owner !== undefined

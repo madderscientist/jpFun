@@ -135,8 +135,8 @@ class MeterFunction extends ASTFunctionNode {
 
         for (const column of result.columns) {
             const time = column.t;
-            for (const node of column) {
-                const change = changesByPosition.get(node);
+            for (let i = 0; i < column.length; i++) {
+                const change = changesByPosition.get(column[i]);
                 if (!change) continue;
                 closeMeasure(time, change.start);
                 active = change.meter;
