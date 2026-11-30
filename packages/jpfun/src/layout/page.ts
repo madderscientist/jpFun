@@ -79,6 +79,7 @@ export const DEFAULT_PAGE_CONFIG: Readonly<PageConfig> = Object.freeze({
 /**
  * 把已经测好自然高度的谱面行分页，并给出每行的全局顶部坐标。
  * 只有显式页首替换设置；自动分页只移动整行。
+ * 返回的页面直接引用传入的 config，调用后修改它会与已算出的页面边界不一致。
  */
 export function paginateLayoutLines(
     lines: readonly { pageStart?: Pick<PageStart, "config" | "justify"> }[],

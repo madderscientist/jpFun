@@ -301,6 +301,26 @@ test("附件缩小时保留已测占用，再次增高时继续分页", () => {
     }
 });
 
+test("有后置平移时，换页后继续复测附件占用", () => {
+    for (const last of ["4", "@adjust(4, dx=1px)"]) {
+        const lowered = lower(`@page(height=72px,top=4px,bottom=4px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() ${last}`);
+        const track = lowered.rootTrack;
+        const probe: LayoutAttachment = {
+            layer: "foreground",
+            createGeometry({ pages, getVisualAxis }) {
+                const region = { line: 0, track, x: 0, w: 1, y: getVisualAxis(0, track) - 9, h: pages[0].lineEnd === 3 ? 40 : 56 };
+                return { regions: [region], paint() {} };
+            },
+        };
+        lowered.attachments.push(probe);
+        const layout = layoutDocument(lowered, layoutContext);
+        deepStrictEqual(layout.pages[0].lineEnd, 1, last);
+        const [mark] = layout.attachments[0].regions;
+        const second = layout.objects.find(node => layout.lineOf(node) === 1)!;
+        assert(mark.y + mark.h <= second.box.y, `${last}: the attachment must not overlap the next line`);
+    }
+});
+
 test("放不下的内容和无效的版心各自报错", () => {
     const pageOverflow = expectLayoutError(
         `@page(width=200px, height=36px, top=10px, bottom=10px, left=10px, right=10px) 1`,

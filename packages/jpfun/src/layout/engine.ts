@@ -380,7 +380,7 @@ export function layoutDocument(
     // 最终画布只使用排版盒，不追踪盒外悬挂图形
     const boxes = pages.map(page => page.bounds);
     for (const node of objects) boxes.push(getLayoutBounds(node));
-    for (const attachment of attachments) boxes.push(...attachment.regions);
+    for (const attachment of attachments) for (const region of attachment.regions) boxes.push(region);
     const bounds: Rect = { x: 0, y: 0, w: 0, h: 0 };
     unionLayoutBoxes(bounds, boxes);
 
@@ -827,7 +827,7 @@ function attachmentContext(
  * 正文与子域共用的纵向流程：放置 → 测占用 → 按需重排 → 后置平移 → 测绘制几何
  *
  * place 按 reserved 写入主体坐标并返回本轮附件上下文。附件越出「主体 ∪ 已预留」时并入 reserved 重排，
- * 直到不再增长；正文有后置平移时只重排一次，平移后统一生成绘制几何。
+ * 直到不再增长；正文有后置平移时，重排后分页不变就不再复测，平移后统一生成绘制几何。
  * 既无平移也无增长时首轮几何就是最终结果。keepLayout 时另留一份最终布局位置下的占用几何，供外层读取。
  */
 function placeAndMeasure(
@@ -844,8 +844,11 @@ function placeAndMeasure(
         measureAttachmentPass(attachments, context, domain.lift, lookup, layoutOnly, reserve);
     let measured = measure(layoutOnly, reserved);
     while (measured.grew) {
+        const before = context.pages;
         context = place(reserved);
-        if (layoutOnly && !keepLayout) break;
+        const repaginated = before.length !== context.pages.length
+            || context.pages.some((page, i) => page.lineEnd !== before[i].lineEnd);
+        if (layoutOnly && !keepLayout && !repaginated) break;
         measured = measure(layoutOnly, reserved);
     }
     const layoutItems = keepLayout && layoutOnly ? measured.items : undefined;
