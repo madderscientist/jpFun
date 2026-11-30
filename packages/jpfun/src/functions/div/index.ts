@@ -1,10 +1,9 @@
 import { ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass, functionAddonKey } from "../ASTtypes.js";
 import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler, LayoutHost, LayoutPoint } from "../../layout/types.js";
-import { LineAttachmentFactory } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
-import { createAutomaticBeamAttachments } from "../beam/auto.js";
+import { registerAutomaticBeams } from "../beam/auto.js";
 import type { TemporalNodeBase } from "../temporal.js";
 
 const DIV_FUNC_NAME = "div";
@@ -193,7 +192,7 @@ class DivFunction extends ASTFunctionNode {
         const count = this.n;
         if (count === 0) return [];
         const self = this;
-        ctx.deferFinalize(DivFunction.beams.register, -5);
+        ctx.deferFinalize(registerAutomaticBeams, -5);
         ctx.beginLoweringGroup(this, {
             onTemporal(node) {
                 const addon = (node.addon ??= {}) as typeof node.addon & { [DIV_OWNER_KEY]?: DivFunction };
@@ -208,8 +207,6 @@ class DivFunction extends ASTFunctionNode {
         if (this.n > 0) ctx.endLoweringGroup(this);
         return [];
     }
-
-    private static beams = new LineAttachmentFactory(createAutomaticBeamAttachments);
 
     content: ASTNodeBase;
     n: number;

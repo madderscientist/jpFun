@@ -17,7 +17,7 @@ import {
 } from "./model.js";
 import {
     DEFAULT_PAGE_CONFIG,
-    isPageStart,
+    columnBreak,
     paginateLayoutLines,
     PageLayoutError,
     validatePageStart,
@@ -26,7 +26,7 @@ import {
     type LineGap,
     type DocumentLayoutPage,
 } from "./page.js";
-import { isLayoutAttachment, LineAttachmentFactory } from "./types.js";
+import { isLayoutAttachment } from "./types.js";
 import { liftInto, rangeColumns, resolveRange, type QueryLine } from "./range.js";
 import { TranslatingPainter } from "../render/translate.js";
 import type {
@@ -214,11 +214,7 @@ export function layoutDocument(
     options: DocumentLayoutOptions = {},
 ): DocumentLayoutResult {
     const { lines, lineOf } = splitLayoutLines(result);
-    const layoutAttachments: LayoutAttachment[] = [];
-    for (const attachment of result.attachments) {
-        if (attachment instanceof LineAttachmentFactory) layoutAttachments.push(...attachment.create(result, lineOf, lines));
-        else if (isLayoutAttachment(attachment)) layoutAttachments.push(attachment);
-    }
+    const layoutAttachments = result.attachments.filter(isLayoutAttachment);
     const lift = liftInto(result.rootTrack);
 
     // 子域在主体准备时就排版完毕；它认领的附件保留块内几何，随块平移
@@ -469,15 +465,9 @@ function splitLayoutLines(result: LoweringResult) {
     let sustained: TemporalNodeBase | undefined;
 
     for (const column of result.columns) {
-        let page: PageStart | undefined;
-        let gap: LayoutLine["breakBefore"];
-        for (const node of column) {
-            const br = node.addon?.breakBefore;
-            if (!br) continue;
-            if (isPageStart(br)) page = br;
-            else gap = gap ? { gap: Math.max(gap.gap, br.gap), minGap: Math.max(gap.minGap, br.minGap) } : br;
-        }
-        if (page || gap) {
+        const boundary = columnBreak(column);
+        if (boundary) {
+            const { page, gap } = boundary;
             if (sustained && latestEnd.compare(column.t) > 0) throw Diagnostic.error.BreakInsideEvent(sustained.ast.sourceSpan);
             if (!page || lines.length || currentLine.columns.length || currentLine.pageStart) {
                 lines.push(currentLine);

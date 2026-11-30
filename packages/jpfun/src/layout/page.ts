@@ -1,5 +1,6 @@
 import type { Rect } from "./types.js";
 import type { SourceSpan } from "../parser/types.js";
+import type { TemporalNodeBase } from "../functions/temporal.js";
 import { ErrorDiagnostic } from "../diagnostic.js";
 
 /** 一页实际使用的纸张、版心和编号设置；尺寸均为 px。 */
@@ -27,6 +28,19 @@ export interface LineGap {
 }
 export function isPageStart(boundary: PageStart | LineGap): boundary is PageStart {
     return "config" in boundary;
+}
+
+/** 列上的分行标记：同列页首取最后一个，行距逐项取较大值；没有标记返回 undefined */
+export function columnBreak(column: Iterable<TemporalNodeBase>): { page?: PageStart; gap?: LineGap } | undefined {
+    let page: PageStart | undefined;
+    let gap: LineGap | undefined;
+    for (const node of column) {
+        const br = node.addon?.breakBefore;
+        if (!br) continue;
+        if (isPageStart(br)) page = br;
+        else gap = gap ? { gap: Math.max(gap.gap, br.gap), minGap: Math.max(gap.minGap, br.minGap) } : br;
+    }
+    return page || gap ? { page, gap } : undefined;
 }
 export const PAGE_NUMBER_FONT_SIZE = 16;
 

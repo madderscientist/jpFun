@@ -3,7 +3,6 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { divLinePortName } from "../src/functions/div/index.js";
 import { TemporalNodeBase } from "../src/functions/temporal.js";
-import { createAutomaticBeamAttachments } from "../src/functions/beam/auto.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import {
     assert,
@@ -106,7 +105,8 @@ test("自动连梁的实际端点遵循拍号、切换位置及同列最终拍�
     for (const [source, expected] of cases) {
         const lowered = lower(source);
         const layout = layoutDocument(lowered, layoutContext);
-        const groups = createAutomaticBeamAttachments(lowered, layout.lineOf).map(attachment => {
+        const beams = lowered.attachments.filter(attachment => "kind" in attachment && attachment.kind === "beam");
+        const groups = beams.map(attachment => {
             assert("endPoints" in attachment && Array.isArray(attachment.endPoints),
                 "automatic beam must expose its actual endpoints");
             return attachment.endPoints.map((node: unknown) => {

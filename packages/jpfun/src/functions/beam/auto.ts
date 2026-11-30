@@ -5,9 +5,10 @@ import {
     type VisualTemporalNode,
 } from "../temporal.js";
 import type { LoweringResult } from "../../lowering/types.js";
-import { ErrorDiagnostic } from "../../diagnostic.js";
+import type { SourceSpan } from "../../parser/types.js";
 import { Fraction } from "../../fraction.js";
-import type { LayoutAttachment, LineOf } from "../../layout/types.js";
+import type { LayoutAttachment } from "../../layout/types.js";
+import { columnBreak } from "../../layout/page.js";
 import {
     getDivOwner,
     type DivNode,
@@ -39,7 +40,7 @@ function collectDivScopes(result: LoweringResult): Map<InstanceType<typeof DivNo
     } return scopes;
 }
 
-function createAutoBeam(nodes: VisualTemporalNode[]): LayoutAttachment {
+function createAutoBeam(nodes: VisualTemporalNode[], crossLineSpan?: SourceSpan): LayoutAttachment {
     let start = Infinity;
     let end = -Infinity;
     for (const node of nodes) {
@@ -47,28 +48,18 @@ function createAutoBeam(nodes: VisualTemporalNode[]): LayoutAttachment {
         start = Math.min(start, node.ast.sourceSpan.start, owner.sourceSpan.start);
         end = Math.max(end, node.ast.sourceSpan.end, owner.sourceSpan.end);
     }
-    return createBeamLayoutAttachment(nodes, false, { start, end });
+    return createBeamLayoutAttachment(nodes, false, { start, end }, crossLineSpan);
 }
 
-/** 同一个 div 内部始终按轨道连接，手工 beam 端点会截断自动片段；连梁不能跨谱面行 */
+/** 同一个 div 内部始终按轨道连接，手工 beam 端点会截断自动片段；跨行由布局报错 */
 function createScopeBeams(
     scopes: Iterable<readonly VisualTemporalNode[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
-    lineOf: LineOf,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];
     const segments = new Map<TemporalNodeBase["track"], VisualTemporalNode[]>();
     const flush = (segment: VisualTemporalNode[] | undefined) => {
-        if (!segment || segment.length < 2) return;
-        const line = lineOf(segment[0]);
-        if (segment.some(node => lineOf(node) !== line)) {
-            throw new ErrorDiagnostic(
-                "E_DIV_CROSS_LINE",
-                "@div 内连成一组的减时线不能跨越谱面行",
-                getDivOwner(segment[0])!.sourceSpan,
-            );
-        }
-        attachments.push(createAutoBeam(segment));
+        if (segment && segment.length >= 2) attachments.push(createAutoBeam(segment, getDivOwner(segment[0])!.sourceSpan));
     };
 
     for (const scopeNodes of scopes) {
@@ -95,13 +86,12 @@ function createScopeBeams(
  *
  * MuseScore 和 LilyPond 都以拍号的 beat structure 作为默认分组边界，并允许手工 beam 覆盖。
  * 随当前生效的 @meter 分拍（缺省或散板按四分音符，复拍子及 3/8 按三个分母单位，其余短分母按一个分母单位）。
- * 分组不跨轨道、逻辑行、拍点、小节线、拍号变更、时间间隙、普通长事件、开关边界或显式 beam。
+ * 分组不跨轨道、换行或换页列、拍点、小节线、拍号变更、时间间隙、普通长事件、开关边界或显式 beam。
  */
 function createAdjacentBeams(
     result: LoweringResult,
     scopes: ReadonlyMap<InstanceType<typeof DivNode>, readonly VisualTemporalNode[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
-    lineOf: LineOf,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];
     const groups = new Map<TemporalNodeBase["track"], AutoBeamGroup>();
@@ -109,7 +99,6 @@ function createAdjacentBeams(
     const beatTime = new Fraction();
     const beatDuration = new Fraction(1);
     let candidateDuration: Fraction | number = 1;
-    let currentLine = 0;
 
     const flush = (track: TemporalNodeBase["track"]) => {
         const group = groups.get(track);
@@ -123,14 +112,12 @@ function createAdjacentBeams(
     };
 
     for (const column of result.columns) {
-        const line = lineOf(column[0]);
         const isAnchor = column.mergeKey === ANCHOR_KEY;
         let meter: ReturnType<typeof meterChangeAt>;
         for (const node of column) {
             meter = meterChangeAt(node) ?? meter;
         }
-        if (line !== currentLine || meter || isAnchor) {
-            currentLine = line;
+        if (columnBreak(column) || meter || isAnchor) {
             flushAll();
             phaseStart.copyFrom(column.t);
         }
@@ -185,13 +172,13 @@ function createAdjacentBeams(
     return attachments;
 }
 
-/** 切行后统一生成作用域连接和相邻自动连接，不修改时间流。 */
-export function createAutomaticBeamAttachments(result: LoweringResult, lineOf: LineOf): LayoutAttachment[] {
+/** 收尾时统一登记作用域连接和相邻自动连接，不修改时间流。 */
+export function registerAutomaticBeams(result: LoweringResult) {
     const scopes = collectDivScopes(result);
-    if (scopes.size === 0) return [];
+    if (scopes.size === 0) return;
     const explicitEndpoints = collectExplicitBeamEndpoints(result.attachments);
-    return [
-        ...createScopeBeams(scopes.values(), explicitEndpoints, lineOf),
-        ...createAdjacentBeams(result, scopes, explicitEndpoints, lineOf),
-    ];
+    result.attachments.push(
+        ...createScopeBeams(scopes.values(), explicitEndpoints),
+        ...createAdjacentBeams(result, scopes, explicitEndpoints),
+    );
 }

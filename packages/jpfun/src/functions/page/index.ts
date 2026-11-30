@@ -1,17 +1,10 @@
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { DEFAULT_PAGE_CONFIG, PAGE_NUMBER_FONT_SIZE, type PageStart } from "../../layout/page.js";
-import { LineAttachmentFactory } from "../../layout/types.js";
+import { DEFAULT_PAGE_CONFIG, type PageStart } from "../../layout/page.js";
 import { TemporalNodeBase } from "../temporal.js";
-import type {
-    AttachmentGeometry,
-    AttachmentLayoutContext,
-    LayoutAttachment,
-    PageConfig,
-} from "../../layout/types.js";
-import type { TextStyle } from "../../render/types.js";
+import type { PageConfig } from "../../layout/types.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import { collectBarNumbers } from "../bar/index.js";
+import { registerBarNumbers, registerPageNumbers } from "./numbering.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass,
@@ -25,48 +18,6 @@ import {
 
 const px = (value: number): LengthValue => ({ value, unit: "px" });
 const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
-
-const PAGE_NUMBER_STYLE: TextStyle = { fontSize: PAGE_NUMBER_FONT_SIZE, textAlign: "center", fill: "#606060" };
-
-/** 单个 1 取当前页；多个 1 中最后一个取总页数，其余取当前页 */
-function formatPageNumber(pattern: string, current: number, total: number): string {
-    const last = pattern.lastIndexOf("1");
-    const hasTotal = pattern.indexOf("1") !== last;
-    return pattern.replace(/1/g, (_, index: number) => String(hasTotal && index === last ? total : current));
-}
-
-/** 浮在每页下边距带里的页码，不属于任何谱面行，因此不申报 Track 占用 */
-class PageNumberAttachment implements LayoutAttachment {
-    readonly kind = "page-number";
-    readonly layer = "foreground" as const;
-
-    constructor(readonly sourceSpan: SourceSpan) {}
-
-    createGeometry(context: AttachmentLayoutContext): AttachmentGeometry {
-        const marks = context.pages.flatMap(({ bounds: page, config }, index) => {
-            if (!config.numbering) return [];
-            const style = { ...PAGE_NUMBER_STYLE, fontFamily: config.numberingFont };
-            const text = formatPageNumber(config.numbering, index + 1, context.pages.length);
-            const { w, h, baseline } = context.textMeasurer.measureText(text, style);
-            const center = page.y + page.h - config.marginBottom / 2;
-            return [{ text, x: page.x + page.w / 2, y: center - h / 2 + baseline, w, h, baseline, style }];
-        });
-        return {
-            regions: marks.map(({ x, y, w, h, baseline }) => ({ x: x - w / 2, y: y - baseline, w, h })),
-            paint(painter) {
-                for (const mark of marks) painter.drawText(mark.text, mark.x, mark.y, mark.style);
-            },
-        };
-    }
-}
-
-const pageNumbers = new LineAttachmentFactory((_result, _lineOf, lines) => {
-    for (const { pageStart } of lines) {
-        if (pageStart?.config.numbering) return [new PageNumberAttachment(pageStart.sourceSpan)];
-    }
-    return [];
-});
-const barNumbers = new LineAttachmentFactory(collectBarNumbers);
 
 class PageFunction extends ASTFunctionNode implements PageStart {
     static override def = {
@@ -135,8 +86,8 @@ class PageFunction extends ASTFunctionNode implements PageStart {
     }
 
     override loweringEnter(ctx: LoweringContext) {
-        if (this.config.numbering) ctx.deferFinalize(pageNumbers.register);
-        if (this.config.barNumbering) ctx.deferFinalize(barNumbers.register);
+        if (this.config.numbering) ctx.deferFinalize(registerPageNumbers);
+        if (this.config.barNumbering) ctx.deferFinalize(registerBarNumbers);
         const node = new TemporalNodeBase();
         node.ast = this;
         node.mergeKey = -1;

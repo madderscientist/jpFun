@@ -320,11 +320,14 @@ test("放不下的内容和无效的版心各自报错", () => {
     );
 });
 
-test("未请求编号时不登记附件；同列的编号设置抵消后不生成空附件", () => {
+test("未请求编号时不登记附件；同列的编号设置抵消后不绘制编号", () => {
     deepStrictEqual(lower("@page(width=320px) 1 | @br() 2 |").attachments, []);
-    const { layout } = compileValid('@stack({1 | @page(numbering="1", barNumbering="(1)") 2 |}, {3 | @page(numbering="", barNumbering="") 4 |})');
-    deepStrictEqual(layout.attachments, []);
-    deepStrictEqual(compileValid('@page(barNumbering="1") 1 | @page(barNumbering="") 2 |').layout.attachments, []);
+    const regions = (source: string) => compileValid(source).layout.attachments.flatMap(attachment => attachment.regions);
+    const overridden = '@stack({1 | @page(numbering="1", barNumbering="(1)") 2 |}, {3 | @page(numbering="", barNumbering="") 4 |})';
+    assert(!lower(overridden).attachments.some(attachment => "kind" in attachment && attachment.kind === "page-number"),
+        "an overridden numbering must not register page numbers");
+    deepStrictEqual(regions(overridden), []);
+    deepStrictEqual(regions('@page(barNumbering="1") 1 | @page(barNumbering="") 2 |'), []);
 });
 
 test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边距带内", () => {
@@ -392,8 +395,8 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
         deepStrictEqual(texts.map(cmd => cmd.text), [...expected]);
     }
 
-    // 单行曲谱即使开启 barNumbering 也不生成小节号附件
-    assert(layoutOf('@page(barNumbering="(1)") 1 2 | 3 4 |').attachments.length === 0,
+    // 单行曲谱即使开启 barNumbering 也不绘制小节号
+    assert(layoutOf('@page(barNumbering="(1)") 1 2 | 3 4 |').attachments.every(attachment => attachment.regions.length === 0),
         "single-line score must not emit bar numbers");
 
     // 单声部行首无连谱号时，小节号错开在首个音符左上方且未闭合小节跨行不重复标号

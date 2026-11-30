@@ -27,11 +27,12 @@ export function createBeamLayoutAttachment(
     endPoints: TemporalNodeBase[],
     explicit: boolean,
     sourceSpan: SourceSpan,
+    crossLineSpan?: SourceSpan,
 ): LayoutAttachment {
-    return new BeamLayoutAttachment(endPoints, explicit, sourceSpan);
+    return new BeamLayoutAttachment(endPoints, explicit, sourceSpan, crossLineSpan);
 }
 
-/** 切行后，自动连梁避开已被显式连梁占用的端点 */
+/** 自动连梁避开已被显式连梁占用的端点 */
 export function collectExplicitBeamEndpoints(
     attachments: readonly LoweringAttachment[],
 ): Set<TemporalNodeBase> {
@@ -53,7 +54,13 @@ class BeamLayoutAttachment implements LayoutAttachment {
     private readonly fontSize: number;
     private readonly strokeWidth: number;
 
-    constructor(endPoints: TemporalNodeBase[], explicit: boolean, sourceSpan: SourceSpan) {
+    constructor(
+        endPoints: TemporalNodeBase[],
+        explicit: boolean,
+        sourceSpan: SourceSpan,
+        /** 端点跨行时的报错范围；只有 div 作用域内强制连成一组的梁需要检查 */
+        private readonly crossLineSpan?: SourceSpan,
+    ) {
         this.endPoints = endPoints;
         this.explicit = explicit;
         this.sourceSpan = sourceSpan;
@@ -66,6 +73,14 @@ class BeamLayoutAttachment implements LayoutAttachment {
 
     /** 同一 beam 组内的相邻元素使用更短的自然弹簧间距 */
     prepareHorizontal(lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
+        if (this.crossLineSpan) {
+            const line = lineOf(this.endPoints[0]);
+            if (this.endPoints.some(node => lineOf(node) !== line)) throw new ErrorDiagnostic(
+                "E_DIV_CROSS_LINE",
+                "@div 内连成一组的减时线不能跨越谱面行",
+                this.crossLineSpan,
+            );
+        }
         let left: VisualTemporalNode | undefined;
         let line: HorizontalLineView | undefined;
         for (const node of this.endPoints) {

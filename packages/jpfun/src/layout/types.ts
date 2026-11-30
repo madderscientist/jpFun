@@ -4,8 +4,8 @@ import type { Fraction } from "../fraction.js";
 import type { TemporalNodeBase, VisualTemporalNode } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
 import type { HorizontalLayoutHook, SolverOptions } from "./model.js";
-import type { DocumentLayoutPage, PageConfig, PageStart } from "./page.js";
-import type { LoweringAttachment, LoweringContent, LoweringResult } from "../lowering/types.js";
+import type { DocumentLayoutPage, PageConfig } from "./page.js";
+import type { LoweringAttachment, LoweringContent } from "../lowering/types.js";
 
 export type { Extent, PageConfig };
 
@@ -265,17 +265,6 @@ export interface LayoutAttachment extends LoweringAttachment {
 }
 export function isLayoutAttachment(attachment: LoweringAttachment): attachment is LayoutAttachment {
     return typeof (attachment as Partial<LayoutAttachment>).createGeometry === "function";
-}
-
-/**
- * 用于切行后才能确定的附件，例如自动连梁的端点分组、需要显示的页码和行首小节号。
- * Lowering 只登记工厂，不生成这些附件。每次布局切行后、分配附件子域前，
- * 引擎按登记顺序调用 create，把返回的零个或多个附件放到本轮列表的对应位置，不写回时间流。
- */
-export class LineAttachmentFactory implements LoweringAttachment {
-    readonly sourceSpan = undefined;
-    constructor(readonly create: (result: LoweringResult, lineOf: LineOf, lines: readonly { config: Readonly<PageConfig>; pageStart?: PageStart }[]) => LayoutAttachment[]) {}
-    readonly register = (result: LoweringResult) => { result.attachments.push(this); };
 }
 
 /** layoutDocument 输出的最终 attachment 快照 */
