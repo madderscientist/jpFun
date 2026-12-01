@@ -37,16 +37,16 @@ class BarFunction extends ASTFunctionNode {
     static deSugarAtom(source: string, start: number, _end: number) {
         let pos = start;
         let type = 0;
-        const slice3 = source.slice(pos, pos + 3);
-        const slice2 = source.slice(pos, pos + 2);
-        if (slice3 === "|||") type = 2, pos += 3;
-        else if (slice2 === "||") type = 1, pos += 2;
-        else if (slice2 === "|:") type = 3, pos += 2;
-        else if (slice2 === ":|") {
+        if (source[pos] === "|") {
+            if (source[pos + 1] === "|") {
+                if (source[pos + 2] === "|") type = 2, pos += 3;
+                else type = 1, pos += 2;
+            } else if (source[pos + 1] === ":") type = 3, pos += 2;
+            else type = 0, pos += 1;
+        } else if (source[pos] === ":" && source[pos + 1] === "|") {
             if (source[pos + 2] === ":") type = 5, pos += 3;
             else type = 4, pos += 2;
-        } else if (source[pos] === "|") type = 0, pos += 1;
-        else return null;
+        } else return null;
 
         const argMap = new Map();
         argMap.set("type", type);
