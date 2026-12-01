@@ -133,6 +133,7 @@ export interface MusicXmlEndingPoint {
 export interface MusicXmlEndingSpan {
     from: MusicXmlEndingPoint;
     end: Fraction;
+    open: boolean;
 }
 
 /** XML 解析完成后的格式无关乐谱模型，渲染阶段不再读取 DOM */

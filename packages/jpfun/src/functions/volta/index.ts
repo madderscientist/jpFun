@@ -34,6 +34,7 @@ class VoltaFunction extends ASTFunctionNode {
 @volta(a, b, 1) @volta(c, d, 2)
 ~~~
 - **额外位置参数**：更多遍数；例如 \`@volta(a, b, 1, 2)\` 让前两遍共用一个房子。遍数顺序不限，谱面按升序显示。
+- **\`open=true\`**：去掉终点竖钩，画成开放房子，常用于最后一个房子；括线终点仍由 \`to\` 决定。
 
 本例第一遍演奏 \`a\` 到 \`b\`，第二遍演奏 \`c\` 到 \`d\`。
 播放区间包含终点事件的完整时值，但不包含其结束时刻的小节线或后续事件。`,
@@ -59,6 +60,13 @@ class VoltaFunction extends ASTFunctionNode {
                 type: "number" as const,
                 default: null,
             },
+            {
+                name: "open",
+                namedOnly: true,
+                description: "是否去掉终点向下竖钩",
+                type: "boolean" as const,
+                default: false,
+            },
         ],
     };
 
@@ -69,6 +77,7 @@ class VoltaFunction extends ASTFunctionNode {
     /** 调用时的字号，作为数字与括线的尺寸基准 */
     readonly size: number;
     readonly font: string;
+    readonly open: boolean;
 
     /** volta 不推进时间，只把 AST 端点解析成稳定的 temporal 引用 */
     override loweringEnter(ctx: LoweringContext) {
@@ -84,7 +93,8 @@ class VoltaFunction extends ASTFunctionNode {
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, pass] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number];
+        const [from, to, pass, open] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number, boolean];
+        this.open = open;
         this.font = ctx.variables.numberfont;
         // 第一个遍数走 def.args，其余的落在 extraArgType 里，按位置索引取
         const passes = new Set([pass]);
@@ -104,7 +114,7 @@ class VoltaFunction extends ASTFunctionNode {
 
     override toString(source: string) {
         const name = (node: ASTNodeBase) => (node as ASTFunctionNode).label ?? node.toString(source);
-        return `@volta(${name(this.from)}, ${name(this.to)}, ${this.passes.join(", ")})`;
+        return `@volta(${name(this.from)}, ${name(this.to)}, ${this.passes.join(", ")}, open=${this.open})`;
     }
 }
 
@@ -171,6 +181,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
 
         const firstLine = from.line;
         const lastLine = to.line;
+        const closed = !this.ast.open;
 
         const size = this.ast.size;
         const style: TextStyle = {
@@ -226,7 +237,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
             if (line === firstLine) {
                 parts.push(part(left - halfStroke, startWidth, startBottom));
             }
-            if (line === lastLine) {
+            if (line === lastLine && closed) {
                 parts.push(part(right - halfStroke, strokeWidth, hook + halfStroke));
             }
             let lineY = Infinity;
@@ -256,7 +267,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
                         painter.drawLine(left, lineY, left, lineY + hook, lineStyle);
                         painter.drawText(text, left + textX, lineY + textY, style);
                     }
-                    if (line === lastLine) painter.drawLine(right, lineY, right, lineY + hook, lineStyle);
+                    if (line === lastLine && closed) painter.drawLine(right, lineY, right, lineY + hook, lineStyle);
                 }
             },
         };

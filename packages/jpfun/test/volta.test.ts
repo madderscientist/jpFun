@@ -17,6 +17,9 @@ const houseOf = (layout: Layout, source: string) =>
 const horizontalsOf = (house: Layout["attachments"][number]) => attachmentCommands(house)
     .filter(command => command.kind === "line")
     .filter(command => nearly(command.y1, command.y2));
+const verticalsOf = (house: Layout["attachments"][number]) => attachmentCommands(house)
+    .filter(command => command.kind === "line")
+    .filter(command => nearly(command.x1, command.x2));
 
 test("反复线把段落展开成多遍播放", () => {
     assert(played(`1 ||| 2`) === "1@0 3@1", "终止线只改变样式，不得进入反复播放控制流");
@@ -337,4 +340,19 @@ test("房子画出上方括线、两端下折和遍数标签", () => {
     deepStrictEqual(labelsOf(layout.attachments[1]).map(command => command.text), ["2."]);
     const shared = layoutOf(`|: 1 2@a :| :| 3@b || @volta(a, a, 1, 2) @volta(b, b, 3)`);
     deepStrictEqual(labelsOf(shared.attachments[0]).map(command => command.text), ["1.2."], "共用房子的标签应把遍数依次写出");
+});
+
+test("open 的终点不再为竖钩避让", () => {
+    const size = 24;
+    const gap = size * 0.2;
+    const halfStroke = size * 0.055 / 2;
+    const clearance = (open: boolean) => {
+        const layout = layoutOf(`1@a 2 3 4 5''''@b @volta(a,b,1,open=${open}) @br() 6`, size);
+        const house = layout.attachments[0];
+        return { value: getLayoutBounds(layout.objects[4]).y - horizontalsOf(house)[0].y1, house };
+    };
+    const closed = clearance(false);
+    const hook = verticalsOf(closed.house)[1];
+    assert(closed.value >= hook.y2 - hook.y1 + gap + halfStroke - 1e-6, "默认仍要为终点竖钩留白");
+    assert(nearly(clearance(true).value, gap + halfStroke), "开放终点只为横线留白");
 });

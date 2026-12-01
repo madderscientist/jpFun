@@ -36,12 +36,13 @@ export const repeatBasicExample = `1 2 |: 3 4 | 5 6 :| 7 1' |||`;
 `@volta` 指定一段内容在哪几遍播放，其他遍数直接跳过，常用来给反复段安排不同结尾。
 
 ```jpfun
-@volta(from, to, pass, ...)
+@volta(from, to, pass, ..., open=false)
 ```
 
 - `from`、`to` 是片段首末元素的标签，范围包含两端；允许跨行
 - `pass` 是允许播放的遍数，必须为正整数
 - 后面可以跟多个遍数，表示这些遍数共用一个房子，例如 `@volta(from, to, 1, 2, 3)`。
+- `open` 只能命名传入，为 `true` 时去掉终点竖钩，画成开放房子，常用于最后一个房子；只影响显示。
 
 export const voltaExample = `\
 |: 1 2 | 3@firstStart 4@firstEnd :| 5@secondStart 6@secondEnd | 7 1' |||

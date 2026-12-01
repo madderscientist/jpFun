@@ -1,6 +1,6 @@
 {
   "name": "@jpfun/convert",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "MIDI JSON and MusicXML conversion to jpFun source",
   "type": "module",
   "main": "./dist/index.js",

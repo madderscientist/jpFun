@@ -43,7 +43,7 @@ export function resolveRelations(wedgePoints: WedgePoint[], endingPoints: Ending
             if (activeEnding) reportDiagnostic(diagnostics, "endingReplaced", activeEnding.location);
             activeEnding = point;
         } else if (activeEnding) {
-            endings.push({ from: activeEnding, end: point.at });
+            endings.push({ from: activeEnding, end: point.at, open: point.type === "discontinue" });
             activeEnding = undefined;
         } else reportDiagnostic(diagnostics, "endingStart", point.location);
     }

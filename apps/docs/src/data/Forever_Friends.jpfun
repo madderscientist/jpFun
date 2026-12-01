@@ -92,7 +92,7 @@ N: {
 L: me-lo-dy ne-ver say good-{bye, @} we'll al-ways {be@@} for-e-ver {friends. @@@@}
 
 N: {
-Eb6/@a Eb6// Eb6/. Eb6/ Ab5 -@b @volta(a, b, 2) |
+Eb6/@a Eb6// Eb6/. Eb6/ Ab5 -@b @volta(a, b, 2, open=true) |
 Bb5 - - 0/ C5// Bb4// | Eb5 - A4 - |
 D5. C5/ A4 - |
 }
