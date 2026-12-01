@@ -165,7 +165,7 @@ test("voice all measurement and attachment paths match painted styles", () => {
     const source = '@set(font="Wide") @voices(@voice({1 2 @br() 3}, Lead, "(hello) world again", LongRow="la la la"), @voice({4 5 @br() 6}, Other, "one two three"))';
     const { compiled, measured, wasMeasured } = compileMeasured(source,
         (text, style) => text.length * (style.fontFamily === "Wide" ? 30 : 3));
-    const labels = ["Lead", "Other", "longrow", "(hello)", "world", "again", "la", "one", "two", "three"];
+    const labels = ["Lead", "Other", "LongRow", "(hello)", "world", "again", "la", "one", "two", "three"];
     const commands = textsOf(compiled.layout).filter(command => labels.includes(command.text));
     for (const label of labels) ok(commands.some(command => command.text === label), label);
     for (const command of commands) {

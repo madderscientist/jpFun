@@ -1,4 +1,4 @@
-import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, ASTTextNode, FunctionArgs, SourceSpan } from "../ASTtypes.js";
+import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, ASTTextNode, FunctionArgs, SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { isLayoutAttachment, type LayoutAttachment, type LayoutBox, type LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -64,7 +64,21 @@ L: la la la
                 type: "string" as const,
                 default: "",
             },
-            // 之后的参数都当作歌词参数
+            {
+                name: "lyricGap",
+                namedOnly: true,
+                type: "length" as const,
+                default: { value: 0.4, unit: "em" as const },
+                description: "旋律下沿到首行歌词的额外间距，首行基线另加歌词字体的基线高度；可为负值",
+            },
+            {
+                name: "lyricRowGap",
+                namedOnly: true,
+                type: "length" as const,
+                default: { value: 0.25, unit: "em" as const },
+                description: "相邻歌词行的额外间距，行推进量为歌词字号加该值；可为负值",
+            },
+            // 之后的位置参数和未声明的命名参数都当作歌词参数
         ],
     };
 
@@ -243,6 +257,8 @@ L: la la la
     name: string;   // 声部名称
     size: number;   // 声部的字体大小
     readonly font: string;
+    readonly lyricGap: number;  // 旋律下沿到首行歌词的额外间距
+    readonly lyricRowGap: number;   // 相邻歌词行的额外间距
     lyrics: {
         name: string;
         tokens: LyricSlot[];   // 分词后的歌词内容
@@ -315,12 +331,17 @@ L: la la la
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
-        [this.content, this.name] = this.getArgValue(args, ctx) as [ASTBraceNode, string];
+        let lyricGap: LengthValue, lyricRowGap: LengthValue;
+        [this.content, this.name, lyricGap, lyricRowGap] = this.getArgValue(args, ctx) as [ASTBraceNode, string, LengthValue, LengthValue];
         this.content.parent = this;
         this.font = ctx.variables.font;
+        this.lyricGap = ctx.length2px(lyricGap);
+        this.lyricRowGap = ctx.length2px(lyricRowGap);
         args.delete(0);
         args.delete("name");
         args.delete(1);
+        args.delete("lyricgap");
+        args.delete("lyricrowgap");
 
         this.lyrics = [];
         for (const [key, value] of args) {
@@ -329,15 +350,17 @@ L: la la la
                 continue;
             }
             const arg = value as CallArgumentInfo;
+            // 参数表的键已转小写，歌词行名要从源码取回原始大小写
+            const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
             const v = ctx.parseArgWithType(arg.valueSpan, "string", span.start);
             if (v === null) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
                     "@voice 的歌词参数值解析失败, 参数[{key}]将被忽略",
                     arg.valueSpan,
-                    { key },
+                    { key: name },
                 ));
-            } else this.addLyric(key, v as string, arg.valueSpan, ctx);
+            } else this.addLyric(name, v as string, arg.valueSpan, ctx);
         }
     }
 
@@ -370,6 +393,7 @@ L: la la la
             const text = serializeLyric(lyric.tokens);
             parameters.push(lyric.name ? `${lyric.name}=${text}` : text);
         }
+        if (this.lyrics.length > 0) parameters.push(`lyricGap=${this.lyricGap}px`, `lyricRowGap=${this.lyricRowGap}px`);
         return `@voice(\n\t${parameters.join(",\n\t")}\n)`;
     }
 }

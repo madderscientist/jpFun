@@ -425,6 +425,14 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
                         || vNodes.some((v, k) => k > 0 && Boolean(masked.slice(vNodes[k - 1].sourceSpan.end, v.sourceSpan.start).trim()));
                 }
             }
+            // N:/L: 写不出显式歌词间距，带这些参数的 @voice 不参与重排
+            for (const v of vNodes) {
+                if (masked[v.sourceSpan.start] !== "@") continue;
+                for (const a of readCall(masked, v.sourceSpan.start, v.sourceSpan.end)?.args ?? []) {
+                    const k = callArgName(masked, a)?.toLowerCase();
+                    if (k === "lyricgap" || k === "lyricrowgap") customGap = true;
+                }
+            }
             const voices: VoiceSys[] = vNodes.map(v => {
                 const startT = temporalsOf(v)[0]?.t.clone() ?? new Fraction(), raw = v.content as ASTNodeBase;
                 const s = extractStream(src, masked, raw instanceof ASTBraceNode ? raw.content : [raw], temporalsOf, startT);

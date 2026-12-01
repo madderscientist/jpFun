@@ -246,9 +246,10 @@ test("distinct named sections, silent named lyric rows, custom gap, local @set, 
     const twoVerses = runReflow("N: 1 2 3 4 | 5 6 7 1' |\nL(1.): @ @ @ @ a b c d\nL(2.): e f g h i j k l", { barsPerLine: 1 });
     assert.ok(twoVerses.next.includes("L(1.): @\nL(2.): e f g h"));
 
-    // 3. Explicit @voices(gap=...) and @voice({@set(tie.height=...) ...}) are preserved without losing layout options
+    // 3. Explicit @voices(gap=...), @voice(lyricGap=...) and @voice({@set(tie.height=...) ...}) are preserved without losing layout options
     for (const src of [
         '@voices(@voice({1 2 | 3 4 |}), @voice({5 6 | 7 1\' |}), gap=2em, minGap=1em)',
+        '@voice({1 2 | 3 4 |}, , "a b c d", LyricRowGap=1em)',
         "@voice({@set(tie.height=2em) 1@a 2@b @tie(a, b) | 3 4 |})",
     ]) assert.deepEqual(runReflow(src, { barsPerLine: 1 }).edits, []);
 

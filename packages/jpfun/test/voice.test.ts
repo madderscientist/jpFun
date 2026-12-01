@@ -5,6 +5,7 @@ import { compileScore } from "../src/pipeline.js";
 import { pathBounds } from "../src/layout/path.js";
 import { ASTFunctionNode, ASTNodeBase } from "../src/functions/ASTtypes.js";
 import { parseConnections } from "../src/functions/voice/connections.js";
+import { VoiceFunction } from "../src/functions/voice/voice.js";
 import { parseString, quoteSourceString } from "../src/parser/parse-utils/string-utils.js";
 import { assert, attachmentCommands, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, layoutContext, layoutOf, nearly, parse, recordCommands } from "./helpers.js";
 
@@ -81,7 +82,7 @@ test("voice font preserves positional lyrics and reaches row labels", () => {
     const result = layoutOf('@set(font="Voice Font") @voice({1 2}, Lead, "hello world", "one two", Row="la la", font="three four")');
     const texts = recordCommands(result)
         .filter(command => command.kind === "text").filter(command =>
-        ["Lead", "row", "hello", "world", "la", "one", "two", "font", "three", "four"].includes(command.text));
+        ["Lead", "Row", "hello", "world", "la", "one", "two", "font", "three", "four"].includes(command.text));
     assert(texts.some(command => command.text === "hello"), "first positional lyric must remain a lyric");
     assert(texts.length === 11, "all four lyric rows and their names must be preserved");
     assert(texts.every(command => command.style.fontFamily === "Voice Font"), "all voice text must use its frozen font");
@@ -253,6 +254,78 @@ test("跨行歌词在每个含词的系统各用一条基线", () => {
     const lastRegion = crossLineLyrics.regions.at(-1)!;
     assert(lastRegion.y + lastRegion.h > crossLineVoiceResult.objects[3].box.y + crossLineVoiceResult.objects[3].box.h,
         "lyric bounds must include the final system tokens");
+});
+
+/** 各歌词词元基线减去所配音符顶部；要求每行歌词的词元数与音符数相同 */
+const lyricRowOffsets = (source: string, fontSize?: number) => {
+    const layout = layoutOf(source, fontSize);
+    const lyrics = layout.attachments.find(attachment => attachment.kind === "lyrics")!;
+    const notes = layout.objects.filter(object => object.box.h > 0);
+    return attachmentCommands(lyrics).filter(command => command.kind === "text")
+        .map((command, index) => command.y - notes[index % notes.length].box.y);
+};
+
+test("lyricGap / lyricRowGap 默认保持原排版，显式、@set、简写与负值按调用处字号生效", () => {
+    const rows = `"一 二", "三 四"`;
+    const [first, , second] = lyricRowOffsets(`@voice({1 2}, , ${rows})`);
+    assert(nearly(second - first, 18 * 0.88 + 18 * 0.25), "default row advance must keep lyric size + 0.25em");
+
+    for (const [args, gap, rowGap, fontSize] of [
+        ["lyricGap=1em", 1, 0.25, 18],
+        ["lyricRowGap=1em", 0.4, 1, 18],
+        ["lyricGap=-0.2em, lyricRowGap=-0.1em", -0.2, -0.1, 18],
+        ["LyricGap=20px", 20 / 36, 0.25, 36],
+    ] as const) {
+        const [defaultFirst] = lyricRowOffsets(`@voice({1 2}, , ${rows})`, fontSize);
+        const [top, , next] = lyricRowOffsets(`@voice({1 2}, , ${rows}, ${args})`, fontSize);
+        assert(nearly(top - defaultFirst, (gap - 0.4) * fontSize), `${args}: first row must shift by the gap delta`);
+        assert(nearly(next - top, fontSize * (0.88 + rowGap)), `${args}: row advance must use lyricRowGap`);
+    }
+
+    const explicit = recordCommands(layoutOf(`@voice({1 2}, , ${rows}, lyricGap=1em, lyricRowGap=0.5em)`));
+    for (const source of [
+        `@set(voice.lyricGap=1em, v.lyricRowGap=0.5em)\nN: 1 2\nL: 一 二\nL: 三 四`,
+        `@set(voice.lyricGap=3em)\n@voice({1 2}, , ${rows}, lyricGap=1em, lyricRowGap=0.5em)`,
+    ]) deepStrictEqual(recordCommands(compileValid(source).layout), explicit, source);
+    deepStrictEqual(lyricRowOffsets(`{ @set(voice.lyricGap=3em) }\nN: 1 2\nL: 一 二\nL: 三 四`), [first, first, second, second],
+        "@set inside a block must not leak into later voices");
+});
+
+test("歌词间距参数不占位置、覆盖同名歌词行，函数式行名保留大小写并按绝对值序列化", () => {
+    const node = compileValid(`@voice({1 2}, , "一 二", Male="三 四", LyricGap=1em)`).ast.content[0] as VoiceFunction;
+    deepStrictEqual(node.lyrics.map(lyric => lyric.name), ["", "Male"]);
+    strictEqual(node.lyricGap, 18);
+
+    const invalid = compileScore(`@voice({1 2}, , "一 二", lyricGap=啊 啊)`);
+    assert(invalid.diagnostics.some(item => item.code === "W_INVALID_LENGTH"), "a lyric named like the parameter must warn");
+    strictEqual((invalid.ast.content[0] as VoiceFunction).lyrics.length, 1);
+
+    const source = `@set(voice.lyricGap=1em, voice.lyricRowGap=-2px)\nN: 1 2\nL: 一 二\nL(Male): 三 四`;
+    const configured = compileValid(source);
+    const serialized = configured.ast.toString(source);
+    assert(serialized.includes("Male=") && serialized.includes("lyricGap=18px") && serialized.includes("lyricRowGap=-2px"), serialized);
+    deepStrictEqual(recordCommands(compileValid(`@set(voice.lyricGap=5em)\n${serialized}`).layout), recordCommands(configured.layout));
+    assert(!compileValid(`@voice({1 2}, A)`).ast.toString("").includes("lyricGap"), "voices without lyrics must omit lyric spacing");
+});
+
+test("歌词间距参与跨行歌词的逐行定位、行高与分页", () => {
+    const notes = `{1 2 @br() 3 4}, , "一 二 三 四"`;
+    const base = lyricRowOffsets(`@voice(${notes})`);
+    const shifted = lyricRowOffsets(`@voice(${notes}, lyricGap=1em)`);
+    assert(shifted.length === 4 && shifted.every((offset, index) => nearly(offset - base[index], 18 * 0.6)),
+        "every system must apply lyricGap below its own notes");
+    const noteTop = (source: string) => layoutOf(source).objects.filter(object => object.box.h > 0)[2].box.y;
+    assert(nearly(noteTop(`@voice(${notes}, lyricGap=1em)`) - noteTop(`@voice(${notes})`), 18 * 0.6),
+        "a larger lyric gap must push the next system down by the same amount");
+
+    const paged = (gap: string) => layoutOf(`@page(height=260px) @voice({1 2 @br() 3 4 @br() 5 6}, , "一 二 三 四 五 六", lyricGap=${gap})`);
+    strictEqual(paged("0.4em").pages.length, 1);
+    const tall = paged("3em");
+    assert(tall.pages.length > 1, "taller lyric lines must trigger pagination");
+    for (const region of tall.attachments.find(attachment => attachment.kind === "lyrics")!.regions) {
+        const page = tall.pages.find(item => region.line! >= item.lineStart && region.line! < item.lineEnd)!;
+        assert(region.y + region.h <= page.bounds.y + page.bounds.h, "lyrics must stay on their system's page");
+    }
 });
 
 test("stack 的分支各自占轨，同时刻音符共享横向对齐点", () => {

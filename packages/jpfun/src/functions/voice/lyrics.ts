@@ -296,7 +296,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
     }
 
     private prepareGeometry(context: AttachmentLayoutContext) {
-        const { lyrics, size, font } = this.nameHost.ast;
+        const { lyrics, size, font, lyricGap, lyricRowGap } = this.nameHost.ast;
         const preparedText: (LayoutRegion & PreparedRichLine)[] = [];
 
         const targets = this.targets;
@@ -331,8 +331,8 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         }
 
         const style = lyricNameStyle(size, font);
-        const rowAdvance = style.fontSize + size * 0.25;
-        const baselineOffset = context.textMeasurer.measureText("M", style).baseline + size * 0.4;
+        const rowAdvance = style.fontSize + lyricRowGap;
+        const baselineOffset = context.textMeasurer.measureText("M", style).baseline + lyricGap;
         const baselineOf = (bottom: number, row: number) => bottom + baselineOffset + row * rowAdvance;
         // 跨轨框外的歌词由最下轨承担占用，各原始轨的歌词行依次排列
         if (this.frames.length) for (const [line, byTrack] of baselines) {
