@@ -3,6 +3,7 @@ import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import {
     isVisualTemporalNode,
+    type TemporalNodeBase,
     type VisualTemporalNode,
 } from "../temporal.js";
 import { pathBounds } from "../../layout/path.js";
@@ -23,10 +24,10 @@ import type {
 import type { Track } from "../../lowering/track.js";
 
 /** 被 @tie 引用过的端点 → 其上各连音线的最大弧高；播放也只索引这些端点，避免为全谱无关音符分配数组与 Map 节点 */
-const tieEndpoints = new WeakMap<VisualTemporalNode, number>();
+const tieEndpoints = new WeakMap<TemporalNodeBase, number>();
 const notesByOriginNode = new WeakMap<
     readonly Readonly<PlaybackNote>[],
-    Map<VisualTemporalNode, Readonly<PlaybackNote>[]>
+    Map<TemporalNodeBase, Readonly<PlaybackNote>[]>
 >();
 
 function endpointNotes(
@@ -38,10 +39,10 @@ function endpointNotes(
         index = new Map();
         for (const note of notes) {
             for (const { node } of note.origins) {
-                if (!tieEndpoints.has(node as VisualTemporalNode)) continue;
-                const group = index.get(node as VisualTemporalNode);
+                if (!tieEndpoints.has(node)) continue;
+                const group = index.get(node);
                 if (group) group.push(note);
-                else index.set(node as VisualTemporalNode, [note]);
+                else index.set(node, [note]);
             }
         }
         notesByOriginNode.set(notes, index);
@@ -49,8 +50,6 @@ function endpointNotes(
     return index.get(endpoint) ?? [];
 }
 
-/** 三次贝塞尔控制点的抬高系数：两个控制点同高时，实际弧高恰好是抬高的 3/4 */
-const CUBIC_LIFT = 4 / 3;
 /** 弧带中部最大厚度与字号之比 */
 const THICKNESS_RATIO = 0.09;
 /** 参考弧线的跨度约为弧高的 5 倍；在 2.5em 处平滑达到 0.5em 上限 */
@@ -66,16 +65,21 @@ class TieFunction extends ASTFunctionNode {
 ~~~jpfun
 1@a 2 3@b @tie(a, b, height=0.5em)
 ~~~
-- **位置参数**：端点标签，可传多个，按顺序连接；省略时查找最近的可标记对象，包括增时线
-- **height**：仅命名的弧线高度参数，默认 \`0\`（自动）；非正数按水平跨度自动调整，在 \`2.5em\` 跨度处平滑达到 \`0.5em\` 上限，正数指定固定弧高。em 相对调用处字号；可用 \`@set(tie.height=0.8em)\` 设置局部默认值，显式传参优先
+- **额外位置参数**：端点标签，按顺序连接；不足两个时向前查找最近的可标记对象，包括增时线
 
-同行端点用一条弧线连接，自动高度按水平跨度计算；跨行时自动拆成多段，自动模式下各段统一使用 \`0.45em\` 高度。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
+跨行时自动拆成多段。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
         allowExtraArgs: true,
         extraArgType: "label" as const,
         args: [{
             name: "height",
             namedOnly: true,
-            description: "弧线高度，支持 px/em；em 相对调用处字号，非正数自动调整，最高 0.5em",
+            description: "弧顶高出较高端点的距离；非正数按跨度自动取值，最高 0.5em，跨行时各段统一为 0.45em",
+            type: "length" as const,
+            default: { value: 0, unit: "em" as const },
+        }, {
+            name: "level",
+            namedOnly: true,
+            description: "同行同轨连续端点高差不超过此值时拉平到最高端点；0.23em 恰为一个八度点，非正数关闭",
             type: "length" as const,
             default: { value: 0, unit: "em" as const },
         }]
@@ -83,25 +87,23 @@ class TieFunction extends ASTFunctionNode {
 
     endPoints: ASTNodeBase[] = [];
     readonly height: number;
+    readonly level: number;
 
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         // 命名选项统一解析默认值，位置参数仍全部作为端点
-        const [height] = this.getArgValue(args, ctx) as [LengthValue];
+        [this.height, this.level] = (this.getArgValue(args, ctx) as LengthValue[]).map(length => Math.max(0, ctx.length2px(length)));
         for (const [key, value] of args) {
             if (typeof key === "number") this.endPoints.push(value as ASTFunctionNode);
         }
         // 数目不足，则找最近的；用 unshift 而不是按下标赋值，否则空洞会让 length 虚高、骗过下面的校验
-        let k = ctx.labelableNodes.length - 1;
-        while (this.endPoints.length < 2 && k >= 0) {
-            const candidate = ctx.labelableNodes[k--];
-            if (!candidate || this.endPoints.includes(candidate)) continue;
-            this.endPoints.unshift(candidate);
+        for (let k = ctx.labelableNodes.length - 1; this.endPoints.length < 2 && k >= 0; k--) {
+            const candidate = ctx.labelableNodes[k];
+            if (candidate && !this.endPoints.includes(candidate)) this.endPoints.unshift(candidate);
         }
         if (this.endPoints.length < 2) {
             throw new ErrorDiagnostic("E_NOT_ENOUGH_ARGS", "@{fn} 连音线需要至少两个端点", sourceSpan, { fn: "tie" });
         }
-        this.height = Math.max(0, ctx.length2px(height));
     }
 
     /**
@@ -109,25 +111,22 @@ class TieFunction extends ASTFunctionNode {
      * lowering 只把 AST 端点解析成稳定的 temporal 对象引用
      */
     override loweringEnter(ctx: LoweringContext) {
-        const endPoints: VisualTemporalNode[] = [];
-        for (const ast of this.endPoints) {
-            const temporal = ctx.getTemporalNodes(ast).at(-1);
-            if (!temporal || !isVisualTemporalNode(temporal)) continue;
-            endPoints.push(temporal);
-        }
+        const endPoints = this.endPoints
+            .map(ast => ctx.getTemporalNodes(ast).at(-1))
+            .filter((temporal): temporal is VisualTemporalNode => !!temporal && isVisualTemporalNode(temporal));
 
         if (endPoints.length < 2) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("tie", this.sourceSpan));
-            return [];
+        } else {
+            ctx.addAttachment(new TieLayoutAttachment(endPoints, this.height, this.level, this.sourceSpan));
         }
-        ctx.addAttachment(new TieLayoutAttachment(endPoints, this.height, this.sourceSpan));
         return [];
     }
 
     override toString(source: string) {
         const labels = this.endPoints.map(endpoint => (endpoint as ASTFunctionNode).label);
         if (labels.some(label => label === undefined)) return source.slice(this.sourceSpan.start, this.sourceSpan.end);
-        return `@tie(${labels.join(", ")}, height=${this.height}px)`;
+        return `@tie(${labels.join(", ")}, height=${this.height}px, level=${this.level}px)`;
     }
 }
 
@@ -142,16 +141,16 @@ interface TieSegment extends Rect {
 class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     readonly kind = "tie";
     layer = "foreground" as const;
-    readonly sourceSpan: SourceSpan;
-
-    readonly endPoints: VisualTemporalNode[];
-    private readonly height: number;
     private readonly size: number;
     /** 弧带中部厚度；两端收尖到 0。端点字号不随布局变化，可以一次算定 */
     private readonly thickness: number;
 
-    constructor(endPoints: VisualTemporalNode[], height: number, sourceSpan: SourceSpan) {
-        this.endPoints = endPoints;
+    constructor(
+        readonly endPoints: VisualTemporalNode[],
+        private readonly height: number,
+        private readonly level: number,
+        readonly sourceSpan: SourceSpan,
+    ) {
         // 跨轨弧线必然穿过两轨之间，加高端点留空只会撑开轨距，因此只有同轨连音线按显式弧高留空
         const fixed = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
         for (const endpoint of endPoints) {
@@ -167,8 +166,7 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
                 const halfWidth = Math.max(0, endpoint.box.anchor - left, right - endpoint.box.anchor);
                 const u = Math.min(0.5, halfWidth / (size * AUTO_SPAN_RATIO));
                 let t = Math.min(0.5, u / 0.75);
-                t = u / (0.75 * (1 + 2 * t * (1 - t)));
-                t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
+                for (let i = 0; i < 2; i++) t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
                 // 上方留空使用没有 paint 的纯留白 decoration，以实现 tie 的避让效果，且 box 会忽略纯留白
                 // 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度，弧高取该端点上各连音线的最大值
                 endpoint.decorations.push({
@@ -176,12 +174,7 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
                 });
             };
         }
-        this.height = height;
-        this.sourceSpan = sourceSpan;
-        this.size = endPoints.reduce(
-            (current, endpoint) => Math.max(current, endpoint.ast.size),
-            0,
-        );
+        this.size = Math.max(...endPoints.map(endpoint => endpoint.ast.size));
         this.thickness = Math.max(1.2, this.size * THICKNESS_RATIO);
     }
 
@@ -211,21 +204,14 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     createGeometry(context: AttachmentLayoutContext) {
         const segments = this.createSegments(context);
         const regions = segments.map(({ commands, ...region }) => region);
-        const occupancy = segments.map(segment => {
+        const occupancy = regions.map(region => {
             // 只申报主体上方那一段，下半截由主体自己占；本行没有主体时就只有弧带本身
             // 用 getHostExtent 而不是 getRangeExtents：连音线只避让主体，彼此之间允许重叠
-            const hostExtent = context.getHostExtent(segment.line, segment.track);
+            const hostExtent = context.getHostExtent(region.line, region.track);
             const bottom = hostExtent
-                ? Math.max(segment.y, context.getVisualAxis(segment.line, segment.track) + hostExtent.top)
-                : segment.y + segment.h;
-            return {
-                x: segment.x,
-                y: segment.y,
-                w: segment.w,
-                h: bottom - segment.y,
-                line: segment.line,
-                track: segment.track,
-            };
+                ? Math.max(region.y, context.getVisualAxis(region.line, region.track) + hostExtent.top)
+                : region.y + region.h;
+            return { ...region, h: bottom - region.y };
         });
         return {
             regions,
@@ -254,22 +240,36 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         };
     }
 
+    /** 同行同轨的连续端点整段比较，高差不超过 level 时统一抬到最高端点，共用端点在两侧弧线上因此同高 */
+    private levelPorts(lines: readonly number[]) {
+        const ports = this.endPoints.map(node => this.tiePort(node));
+        if (this.level <= 0) return ports;
+        for (let start = 0, end = 1; start < ports.length; start = end++) {
+            const { track } = this.endPoints[start];
+            while (end < ports.length && lines[end] === lines[start] && this.endPoints[end].track === track) end++;
+            const ys = ports.slice(start, end).map(port => port.y);
+            const top = Math.min(...ys);
+            // 阈值常取恰等于一个八度点高差的 0.23em，比较时留浮点容差
+            if (Math.max(...ys) - top > this.level + 1e-6) continue;
+            for (let k = start; k < end; k++) ports[k] = { x: ports[k].x, y: top };
+        }
+        return ports;
+    }
+
     /** 根据端点固化后的行号选择同行弧线或跨行分段 */
     private createSegments(context: AttachmentLayoutContext) {
         const segments: TieSegment[] = [];
+        const lines = this.endPoints.map(node => context.lineOf(node));
+        const ports = this.levelPorts(lines);
 
         for (let i = 1; i < this.endPoints.length; i++) {
-            let startNode = this.endPoints[i - 1];
-            let endNode = this.endPoints[i];
             // 标签书写顺序不保证时间顺序，先按谱面行升序规范化
-            let first = context.lineOf(startNode), last = context.lineOf(endNode);
-            if (first > last) {
-                [startNode, endNode] = [endNode, startNode];
-                [first, last] = [last, first];
-            }
-
-            const start = this.tiePort(startNode);
-            const end = this.tiePort(endNode);
+            const [a, b] = lines[i - 1] > lines[i] ? [i, i - 1] : [i - 1, i];
+            const startNode = this.endPoints[a];
+            const endNode = this.endPoints[b];
+            const start = ports[a];
+            const end = ports[b];
+            const first = lines[a], last = lines[b];
 
             if (first === last) {
                 const startTop = this.hostTop(context, first, startNode.track);
@@ -326,22 +326,22 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         return context.getVisualAxis(line, track) + (context.getHostExtent(line, track)?.top ?? 0);
     }
 
-    /** 一条三次贝塞尔的外缘配上反向内缘，得到两端收尖、中部最厚的乐谱弧线 */
+    /** 一条三次贝塞尔的外缘配上反向内缘，得到两端收尖、中部最厚的乐谱弧线；弧高从较高端点量起 */
     private arcSegment(
-        startInput: LayoutPoint,
-        endInput: LayoutPoint,
+        start: LayoutPoint,
+        end: LayoutPoint,
         line: number,
         track: Track,
     ) {
-        let start = startInput;
-        let end = endInput;
         if (start.x > end.x) [start, end] = [end, start];
 
         const run = (end.x - start.x) * 0.25;
         const leftX = start.x + run;
         const rightX = end.x - run;
-        const lift = this.resolveHeight(end.x - start.x) * CUBIC_LIFT;
-        const inner = Math.max(0, lift - this.thickness * CUBIC_LIFT);
+        const height = this.resolveHeight(end.x - start.x);
+        const drop = Math.abs(end.y - start.y);
+        const lift = cubicLift(height, drop);
+        const inner = cubicLift(height - this.thickness, drop);
 
         const commands: PathCommand[] = [
             { op: "M", x: start.x, y: start.y },
@@ -419,6 +419,20 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             { op: "Z" },
         ], line, track);
     }
+}
+
+/**
+ * 两控制点各自从端点抬高同一量，求该量使弧顶恰在较高端点上方 height；两端等高时即 height 的 4/3
+ * 端点高差为 drop，令 v = 1/2 − t 消去驻点条件得 2v⁴ − (1 + 2·height/drop)·v + 3/8 = 0，
+ * 该式在 (0, 1/2) 上递减且下凸，牛顿迭代从左侧单调收敛（高差达弧高 10⁶ 倍时 12 步仍到机器精度），回代得 drop·(1/4 − v²)/v
+ */
+function cubicLift(height: number, drop: number) {
+    if (height <= 0) return 0;
+    if (drop <= 0) return height * (4 / 3);
+    const slope = 1 + 2 * height / drop;
+    let v = 3 / (8 * slope);
+    for (let i = 0; i < 12; i++) v -= (2 * v ** 4 - slope * v + 3 / 8) / (8 * v ** 3 - slope);
+    return drop * (0.25 - v * v) / v;
 }
 
 function makeSegment(

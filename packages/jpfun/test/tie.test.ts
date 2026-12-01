@@ -72,9 +72,35 @@ test("连音线弧高支持自动跨度缩放、显式长度、作用域继承�
     const crossFixed = commandsOfKind("1@a @br() 2@b @tie(a,b,height=0.45em)", "path", 20);
     deepStrictEqual(crossAuto, crossFixed, "cross-line automatic height uses 0.45em");
 
-    const inherited = compileValid("@set(tie.height=2em) 1@a 2@b @tie(a,b)");
-    strictEqual(inherited.ast.content.at(-1)!.toString("@set(tie.height=2em) 1@a 2@b @tie(a,b)"), "@tie(a, b, height=36px)");
+    const inheritedSource = "@set(tie.height=2em, tie.level=0.5em) 1@a 2@b @tie(a,b)";
+    const inherited = compileValid(inheritedSource);
+    strictEqual(inherited.ast.content.at(-1)!.toString(inheritedSource), "@tie(a, b, height=36px, level=9px)");
     assert(compileScore("1@a 2@b @tie(a,b,height=bad)").diagnostics.some(d => d.code === "W_INVALID_LENGTH"), "invalid length");
+});
+
+test("弧顶恰在较高端点上方 height；level 拉平同行同轨连续端点，默认关闭", () => {
+    // 两端不等高时弧顶不在 t=1/2，密集采样外缘求最小 y
+    const arcsOf = (source: string) => tiePaths(layoutOf(source, 20).attachments[0]).map(path => {
+        const [start, outer] = path.commands;
+        if (start.op !== "M" || outer.op !== "C") throw new Error("expected tie arc");
+        const at = (t: number) => (1 - t) ** 3 * start.y + 3 * (1 - t) ** 2 * t * outer.cy1 + 3 * (1 - t) * t * t * outer.cy2 + t ** 3 * outer.y;
+        return { start: start.y, end: outer.y, top: Math.min(...Array.from({ length: 10001 }, (_, i) => at(i / 10000))) };
+    });
+
+    // 四个点的高差约为弧高的 3.7 倍，弧线仍拱起而非退化成斜线
+    for (const source of ["2@a 1''@b @tie(a,b,height=5px)", "1''''@a 2@b @tie(a,b,height=5px)"]) {
+        const [arc] = arcsOf(source);
+        assert(nearly(arc.top, Math.min(arc.start, arc.end) - 5), `${source}: apex must sit height above the higher endpoint`);
+    }
+
+    const [raw] = arcsOf("1'@a 2@b @tie(a,b)");
+    assert(nearly(raw.end - raw.start, 20 * 0.23), "leveling is off by default");
+    // 0.23em 恰为一个八度点造成的高差；弧顶不变，行位置也就不受影响
+    const [leveled] = arcsOf("1'@a 2@b @tie(a,b,level=0.23em)");
+    assert(nearly(leveled.end, raw.start) && nearly(leveled.top, raw.top), "one octave dot is leveled without moving the apex");
+    // 相邻两对各差一个点，但整段超出阈值，都不拉平
+    const [left, right] = arcsOf("1''@a 1'@b 2@c @tie(a,b,c,level=0.23em)");
+    assert(left.end > left.start && right.end > right.start, "a same-line chain is judged as a whole");
 });
 
 test("ties leave a small font-relative gap above upper octave dots", () => {

@@ -184,7 +184,7 @@ playground 的补全由 [jpfun-language.ts](https://github.com/madderscientist/j
 | `@voices(1 ▮)`、`@voices({▮})` | 不提供外层参数名 |
 | `@voices(@voice(1), connect=▮)` | 已进入字符串值，不再提供参数名 |
 | `@voices(@voice(@n(▮)))` | 根据最内层 `@n` 的声明提供候选 |
-| `1@a 2@b @tie(a, ▮)` | 保留标签候选，也可选择尚未使用的 `height` 参数 |
+| `1@a 2@b @tie(a, ▮)` | 保留标签候选，也可选择尚未使用的 `height`、`level` 参数 |
 | `1@a 2@b @tie(a, b, hei▮ght=1em)` | 只提供匹配的参数名，不加入标签候选 |
 
 ### 接受补全与区间映射
