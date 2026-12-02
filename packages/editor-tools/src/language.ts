@@ -252,7 +252,7 @@ export function completionsAt(
     if (type === "label" && (inValue || !arg?.nameSpan)) {
         const declared = tokens.filter(token => token.kind === "label" && isLabelDeclaration(source, token));
         for (const name of new Set(declared.map(token => labelName(source, token)))) {
-            candidates.push({ label: name, kind: "label" });
+            if (name[0] !== "@") candidates.push({ label: name, kind: "label" });
         }
     }
     return candidates.length ? { range, candidates, validFor: type === "content" ? undefined : /^[\w.-]*$/ } : null;
