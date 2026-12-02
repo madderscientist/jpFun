@@ -67,6 +67,8 @@ export class ParserContext {
 
     /** .labelable() 返回的承载节点；null 是边界标记，标签绑定不能越过它 */
     labelableNodes: (ASTFunctionNode | null)[];
+    /** 本层开始时 labelableNodes 的长度：本层的标签只能绑定其后登记的承载者 */
+    private readonly labelFloor: number;
 
     /** 当前正在实例化的显式函数调用节点，供构造函数按需读取原始参数区间 */
     callNode?: GrammarCallNodeRaw;
@@ -91,6 +93,7 @@ export class ParserContext {
             this.functions = ctx.functions; // 函数定义全局共享
             this.deSugarAtomFns = ctx.deSugarAtomFns; // 去糖方法全局共享
             this.labelableNodes = ctx.labelableNodes;   // 标签是全局属性
+            this.labelFloor = ctx.labelableNodes.length;
             this.nodes = [];    // 待消费节点不共享，每个上下文单独维护
         } else {
             this.scopeDepth = 0;
@@ -100,6 +103,7 @@ export class ParserContext {
             Object.assign(this.variables, ctx.variables);
             this.functions = ctx.functions ?? new Map();
             this.labelableNodes = ctx.labelableNodes ?? [];
+            this.labelFloor = 0;
             this.nodes = ctx.toConsume ?? [];
             this.deSugarAtomFns = ParserContext.getDeSugarFns(this.functions.values());
         }
@@ -227,7 +231,8 @@ export class ParserContext {
                     break;
                 case "label":
                     // 透明节点不入表，所以表尾就是绑定终点：null 是边界，已被占用的承载者同样到此为止
-                    const tgt = this.labelableNodes.at(-1);
+                    // 本层开头也是边界；外层的后缀标签仍可落到刚结束的内层，如 `{2 3}@m`
+                    const tgt = this.labelableNodes.length > this.labelFloor ? this.labelableNodes.at(-1) : null;
                     if (!tgt) {
                         this.diagnostics.push(Diagnostic.warning.LabelWithoutTarget(node.label, node.span));
                     } else if (tgt.label !== void 0) {
@@ -438,12 +443,9 @@ export class ParserContext {
                     ); return null;
                 }
             case "content": {
-                // 用于失败后恢复（撤销改动）
+                // 失败时截断到这里，撤销参数内登记的承载者；参数内的标签不越过本层开头，调用前的节点无需恢复
                 const candidates = this.labelableNodes;
                 const length = candidates.length;
-                const target = candidates.at(-1);
-                const label = target?.label;
-                const hadLabel = target && Object.hasOwn(target, "label");
                 // 开启新的局部解析器
                 try {
                     const subParser = new ParserContext(this);
@@ -452,10 +454,6 @@ export class ParserContext {
                     return new ASTBraceNode(r, n, null);
                 } catch (e) {
                     candidates.length = length;
-                    if (target) {
-                        if (hadLabel) target.label = label;
-                        else delete target.label;
-                    }
                     if (required || this.variables.strict || !(e instanceof Diagnostic)) throw e;
                     // 当前参数会被跳过，因此在恢复点记录被吞掉的具体错误
                     this.diagnostics.push(e, Diagnostic.warning.InvalidContent(r));

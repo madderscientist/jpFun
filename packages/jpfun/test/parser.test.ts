@@ -244,11 +244,34 @@ test("content recovery discards failed inner labels while preserving valid outer
     expectDiagnostic(() => compileScore("@head(center={1 @tie()}) 2 @tie()"), "E_NOT_ENOUGH_ARGS");
     expectDiagnostic(() => compileScore("1 @head(center={@x @tie()}) 2 @tie(x)"), "E_UNKNOWN_LABEL");
 
-    for (const source of ["@div({1@x}) 2@y @tie(x,y)", "1 @div({@x}) 2@y @tie(x,y)"]) {
+    for (const source of ["@div({1@x}) 2@y @tie(x,y)", "1 @div({2 @x}) 3@y @tie(x,y)"]) {
         const result = compileScore(source);
         deepStrictEqual(result.diagnostics, []);
         deepStrictEqual(result.layout.attachments.map(a => a.kind), ["tie"], "successful labels must remain valid tie endpoints");
     }
+});
+
+test("标签不越过所在层的开头向前绑定", () => {
+    for (const source of ["1 @box(@a) 2", "1@x @box(@a) 2", "@up(1, @a)", "1 {@a 2}", "1 {@a}", "N: 1 2\nN: @a 3", "1\nH.left: {@a}\n2"]) {
+        const parser = createParser(source);
+        parser.parse();
+        deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_LABEL_WITHOUT_TARGET"], source);
+        assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
+    }
+    expectDiagnostic(() => compileScore("1 @div({@x}) 2@y @tie(x,y)"), "E_UNKNOWN_LABEL");
+});
+
+test("外层后缀标签仍落到刚结束的内层，按名查找不受层限制", () => {
+    for (const [source, text] of [["{2 3}@m", "3"], ["1 {2}@m", "2"], ["@box({2})@m", "2"], ["@div({1 2}, 1)@m", "2"], ["1 @voice({2 3})@m", "3"]]) {
+        const parser = createParser(source);
+        parser.parse();
+        const target = parser.labelableNodes.find(node => node?.label === "m");
+        assert(target && source.slice(target.sourceSpan.start, target.sourceSpan.end) === text, `${source}: m must label ${text}`);
+        deepStrictEqual(parser.diagnostics, [], source);
+    }
+    const result = compileScore("1@a @box({2@b @tie(a, b)})");
+    deepStrictEqual(result.diagnostics, []);
+    deepStrictEqual(result.layout.attachments.filter(a => a.kind === "tie").length, 1, "labels outside the layer must stay reachable by name");
 });
 
 test("必填 content 参数解析失败时抛出真正的内部错误而非缺参", () => {
