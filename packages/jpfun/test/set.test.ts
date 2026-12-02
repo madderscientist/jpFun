@@ -43,10 +43,10 @@ test("@名字 也读系统选项和函数参数的当前值，@set 复制的是�
 });
 
 test("自定义变量的类型由写法决定，其他写法须加引号", () => {
-    const valid = '@set(a=1, b=-1.5, c=2em, d=true, e="x, y", f={1 2}, g=@c, fontsize=20px)';
+    const valid = '@set(a=1, b=-1.5, c=2em, d=true, e="x, y", f={1 2}, g=@c, empty="", blank={}, fontsize=20px)';
     compileValid(valid);
     deepStrictEqual(parse(valid).children[0].toString(valid), valid.replace("@c", "2em"));
-    for (const value of ["#f00", "C", "1/2", "1 2", "@nope", "@x"]) {
+    for (const value of ["#f00", "C", "1/2", "1 2", "@nope", "@x", "{1} 2", '"a" "b"', '"abc']) {
         deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), ["W_SET_INVALID_VALUE"], value);
     }
 });
@@ -54,10 +54,18 @@ test("自定义变量的类型由写法决定，其他写法须加引号", () =>
 test("@名字() 在调用处重新解析，设置与名字都按调用处查找", () => {
     sameAs("@set(m={1 2}) @m() 3 @m()", "{1 2} 3 {1 2}");
     sameAs("@set(m={1 @x()}) @set(x={2}) { @set(note.octave=5) @m() }", "{ @set(note.octave=5) {1 {2}} }");
+    sameAs("@set(m={2@b @tie(a, b)}) 1@a @m()", "1@a {2@b @tie(a, b)}");
     const source = "@set(m={1 2}) @m() @m()";
     const [, first, second] = parse(source).children;
-    assert(first !== second && first.toString(source) === second.toString(source), "each expansion must build fresh nodes");
+    assert(first !== second && first.sourceSpan !== second.sourceSpan && first.toString(source) === second.toString(source), "each expansion must build fresh nodes and spans");
+    // typed 调用命中内容变量不崩溃
+    const typedParser = createParser("@set(m={1 2})");
+    typedParser.parse();
+    const typedExpanded = typedParser.parseCallNode({ kind: "call", typed: true, name: "m", args: new Map(), span: { start: 0, end: 1 } });
+    assert(typedExpanded.toString(typedParser.source) === first.toString(source), "typed call to content variable should expand");
+    deepStrictEqual(compileScore("@set(m={1}) @m(2, x=3)").diagnostics.map(d => d.code), ["W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG"]);
     expectCompileError("@set(a={1 @a()}) @a()", "E_EXPANSION_TOO_DEEP");
+    expectCompileError("@set(a={@div(@a)}) @div(@a)", "E_EXPANSION_TOO_DEEP");
 });
 
 test("自定义变量不能与内置函数同名（含别名，不分大小写）", () => {

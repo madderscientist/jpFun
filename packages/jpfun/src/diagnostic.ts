@@ -138,7 +138,7 @@ const errors = {
     ExpansionTooDeep: (max: number, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_EXPANSION_TOO_DEEP",
-            "展开 @名字() 时嵌套超过 {max} 层，可能是内容引用了自己", span,
+            "展开内容变量时嵌套超过 {max} 层，可能是内容引用了自己", span,
             { max }
         ),
     BreakInsideEvent: (span: SourceSpan) =>

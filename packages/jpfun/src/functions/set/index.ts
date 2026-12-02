@@ -1,9 +1,7 @@
 import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, paramType, primaryName, resolveArgType } from "../ASTtypes.js";
-import { Diagnostic, WarningDiagnostic } from "../../diagnostic.js";
+import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import { trimRange } from "../../parser/parse-utils/call-utils.js";
-import { parseLength } from "../../parser/parse-utils/length-utils.js";
-import { BOOL_RE, ParserContext } from "../../parser/parserContext.js";
+import { ParserContext } from "../../parser/parserContext.js";
 import type { CallArgumentInfo } from "../../parser/grammarType.js";
 
 class SetFunction extends ASTFunctionNode {
@@ -78,16 +76,8 @@ class SetFunction extends ASTFunctionNode {
             const target = SetFunction.resolveTarget(ctx, key.toLowerCase(), arg.nameSpan ?? arg.span);
             if (target === null) continue;
             const [k, type] = target;
-            let v;
-            if (type === undefined) {
-                // 自定义变量的类型由写法决定，`@名字` 复制已有的值；内容只存原文区间，每次 `@名字()` 时在调用处重新解析
-                const r = trimRange(ctx.source, arg.valueSpan.start, arg.valueSpan.end);
-                const text = ctx.source.slice(r.start, r.end);
-                const t = text[0] === "{" ? "content" : text[0] === '"' ? "string" : BOOL_RE.test(text) ? "boolean"
-                    : text && Number.isFinite(Number(text)) ? "number" : parseLength(text) instanceof Diagnostic ? undefined : "length";
-                v = text[0] === "@" ? ctx.getVariable(text.slice(1)) : t === "content" ? r : t && ctx.parseArgWithType(r, t);
-            } else v = ctx.parseArgWithType(arg.valueSpan, type, sourceSpan.start);   // 按目标参数的声明类型固化
-            if (v == null) {
+            const v = ctx.parseArgWithType(arg.valueSpan, type);
+            if (v === null) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_SET_INVALID_VALUE",
                     type ? "函数 @set 的参数值解析失败, 参数[{key}]将被忽略"
@@ -105,7 +95,7 @@ class SetFunction extends ASTFunctionNode {
         return `@set(${Array.from(this.args, ([key, value]) => {
             const text = typeof value === "string" ? quoteSourceString(value)
                 : value && typeof value === "object" && "unit" in value ? `${value.value}${value.unit}`
-                : value && typeof value === "object" && "start" in value && "end" in value ? source.slice(value.start as number, value.end as number) // 内容变量的原文区间
+                : value && typeof value === "object" && "start" in value && "end" in value ? source.slice(value.start as number, value.end as number)
                 : value;
             return `${key}=${text}`;
         }).join(", ")})`;

@@ -4,7 +4,7 @@ import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../render/text.js";
 import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo } from "./grammarType.js";
 import { isNonLineWhitespace } from "./preprocess.js";
 import { callArgName, readCall, trimRange } from "./parse-utils/call-utils.js";
-import { parseString } from "./parse-utils/string-utils.js";
+import { findClosingQuote, parseString } from "./parse-utils/string-utils.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
@@ -15,6 +15,7 @@ export const BOOL_RE = /^(true|false)$/;
 
 export const DEFAULT_FONT_SIZE = 18;
 export const DEFAULT_NUMBER_WEIGHT = 700;
+const MAX_EXPANSION_DEPTH = 128;
 
 // 解析上下文
 export class ParserContext {
@@ -69,6 +70,8 @@ export class ParserContext {
     labelableNodes: (ASTFunctionNode | null)[];
     /** 本层开始时 labelableNodes 的长度：本层的标签只能绑定其后登记的承载者 */
     private readonly labelFloor: number;
+    /** 当前调用开始时 labelableNodes 的长度，避免同次调用中先解析的 content 参数污染后续 label 查找 */
+    private labelCutoff?: number;
 
     /** 当前正在实例化的显式函数调用节点，供构造函数按需读取原始参数区间 */
     callNode?: GrammarCallNodeRaw;
@@ -125,7 +128,7 @@ export class ParserContext {
     }
 
     // 统一管理系统变量和函数私有变量
-    setVariable(name: string, value: paramValue | undefined) {
+    setVariable(name: string, value: paramValue | SourceSpan | undefined) {
         if (Object.hasOwn(ParserContext.systemVariables, name)) {
             if (name === "fontsize" && value) value = this.length2px(value as LengthValue);
             if (value === undefined || value === "" || value === 0) value = ParserContext.systemVariables[name].default;
@@ -139,10 +142,10 @@ export class ParserContext {
         const dot = name.lastIndexOf(".");
         const def = dot > 0 ? this.functions.get(name.slice(0, dot))?.def : undefined;
         const arg = name.slice(dot + 1);
-        if (def) name = `${primaryName(def)}.${arg}`;
+        if (def) name = `${primaryName(def)}.${arg}`.toLowerCase();
         const value = Object.hasOwn(this.variables, name) ? this.variables[name] : def && resolveArgDef(def, arg, -1)?.default;
         // 字号以 px 数字存储，读出时还原成声明的长度类型
-        return name === "fontsize" ? { value, unit: "px" } : value ?? undefined;
+        return name === "fontsize" && typeof value === "number" ? { value, unit: "px" } : value ?? undefined;
     }
 
     registerFunctions(functionClasses: ASTFunctionClass[]) {
@@ -380,6 +383,26 @@ export class ParserContext {
         } return nodes;
     }
 
+    private parseContent(span: SourceSpan, required: boolean, expandedAt?: SourceSpan): ASTNodeBase | null {
+        if (expandedAt && this.scopeDepth >= MAX_EXPANSION_DEPTH) {
+            throw Diagnostic.error.ExpansionTooDeep(MAX_EXPANSION_DEPTH, expandedAt);
+        }
+        // 失败时截断到这里，撤销参数内登记的承载者；参数内的标签不越过本层开头，调用前的节点无需恢复
+        const candidates = this.labelableNodes;
+        const length = candidates.length;
+        try {
+            const subParser = new ParserContext(this);
+            const n = subParser.parse(expandedAt ? span.start + 1 : span.start, expandedAt ? span.end - 1 : span.end);
+            return !expandedAt && n.length === 1 ? n[0] : new ASTBraceNode({ start: span.start, end: span.end }, n, null);
+        } catch (e) {
+            candidates.length = length;
+            if (required || this.variables.strict || !(e instanceof Diagnostic) || e.code === "E_EXPANSION_TOO_DEEP") throw e;
+            // 当前参数会被跳过，因此在恢复点记录被吞掉的具体错误
+            this.diagnostics.push(e, Diagnostic.warning.InvalidContent(expandedAt ?? span));
+            return null;
+        }
+    }
+
     parseCallNode(callNode: GrammarCallNode): ASTNodeBase {
         const name = callNode.name.toLowerCase();
         const callFNClass = this.functions.get(name);
@@ -388,8 +411,12 @@ export class ParserContext {
             const value = this.getVariable(name);
             // 只有内容变量（原文区间）能调用：在调用处重新解析，每次得到全新的节点
             if (value?.end) {
-                if (this.scopeDepth > 128) throw Diagnostic.error.ExpansionTooDeep(128, callNode.span);
-                return this.parseArgWithType(value, "content", undefined, true) as ASTNodeBase;
+                if (!callNode.typed) for (const [i, arg] of callNode.args.entries()) {
+                    this.diagnostics.push(arg.nameSpan
+                        ? Diagnostic.warning.UnknownArg(callNode.name, this.source.slice(arg.nameSpan.start, arg.nameSpan.end), arg.span)
+                        : Diagnostic.warning.TooManyPosArgs(callNode.name, 0, i + 1, arg.valueSpan));
+                }
+                return this.parseContent(value, true, callNode.span)!;
             }
             const kind = value === undefined ? "UnknownFunction" : "NotAFunction";
             if (this.variables.strict) {
@@ -406,27 +433,33 @@ export class ParserContext {
         // 用实际传参查询定义
         if (!callNode.typed) {
             const args: FunctionArgs = new Map();
-            for (let i = 0; i < callNode.args.length; i++) {
-                const arg: CallArgumentInfo = callNode.args[i];
-                const name = callArgName(this.source, arg);
-                const type = resolveArgType(def, name, i);
-                const key = name ?? i;
-                if (type === void 0) {
-                    if (!def.allowExtraArgs) {
-                        this.diagnostics.push(name ?
-                            Diagnostic.warning.UnknownArg(
-                                callNode.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span
-                            ) :
-                            Diagnostic.warning.TooManyPosArgs(
-                                callNode.name, defArgs.filter(arg => !arg.namedOnly).length, i + 1, arg.valueSpan
-                            )
-                        );
-                    } else args.set(key, arg);
-                    continue;
+            const prevCutoff = this.labelCutoff;
+            this.labelCutoff = this.labelableNodes.length;
+            try {
+                for (let i = 0; i < callNode.args.length; i++) {
+                    const arg: CallArgumentInfo = callNode.args[i];
+                    const name = callArgName(this.source, arg);
+                    const type = resolveArgType(def, name, i);
+                    const key = name ?? i;
+                    if (type === void 0) {
+                        if (!def.allowExtraArgs) {
+                            this.diagnostics.push(name ?
+                                Diagnostic.warning.UnknownArg(
+                                    callNode.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span
+                                ) :
+                                Diagnostic.warning.TooManyPosArgs(
+                                    callNode.name, defArgs.filter(arg => !arg.namedOnly).length, i + 1, arg.valueSpan
+                                )
+                            );
+                        } else args.set(key, arg);
+                        continue;
+                    }
+                    const required = resolveArgDef(def, name, i)?.default === null;
+                    const value = this.parseArgWithType(arg.valueSpan, type, undefined, required);
+                    if (value !== null) args.set(key, value);
                 }
-                const required = resolveArgDef(def, name, i)?.default === null;
-                const value = this.parseArgWithType(arg.valueSpan, type, callNode.span.start, required);
-                if (value !== null) args.set(key, value);
+            } finally {
+                this.labelCutoff = prevCutoff;
             }
             this.callNode = callNode;
             return new callFNClass(callNode.span, args, this, null);
@@ -437,26 +470,35 @@ export class ParserContext {
     }
 
     /**
-     * 根据参数类型解析参数值，解析过程中会记录诊断信息
-     * funcStart 是为了找到该函数之前的label的位置 因为如果content先解析会污染 labelableNodes
-     * 解析成功返回值 解析失败返回null
+     * 根据参数类型解析参数值；type 省略时按字面量自动推断（内容块返回未展开的原文区间）
+     * funcStart 供直接调用方按源码起点截断标签查找；调用路径自动按调用前 labelableNodes 长度截断
      * required 的 content 解析失败时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
      */
     parseArgWithType(span: SourceSpan, type?: paramType, funcStart?: number, required = false): paramValue | null {
-        // 先去空白；整个参数是 `@名字` 时读取其值，值的类型必须与参数一致；内容变量换成原文再解析
-        let r = trimRange(this.source, span.start, span.end);
+        const r = trimRange(this.source, span.start, span.end);
+        if (r.start >= r.end) return null; // 纯空白参数视为未提供
+        // 整个参数是 `@名字` 时读取变量：有目标类型时严格校验，无目标类型时原样返回
         const value = this.source[r.start] === "@" ? this.getVariable(this.source.slice(r.start + 1, r.end)) : undefined;
         if (value !== undefined) {
+            if (!type) return value;
             const t = value.unit ? "length" : value.end ? "content" : typeof value;
-            if (t !== (type ?? "string")) {
-                this.diagnostics.push(Diagnostic.warning.ValueType(this.source.slice(r.start, r.end), t, type ?? "string", r));
+            if (t !== type) {
+                this.diagnostics.push(Diagnostic.warning.ValueType(this.source.slice(r.start, r.end), t, type, r));
                 return null;
             }
-            if (t !== "content") return value;
-            r = value;
+            return t === "content" ? this.parseContent(value, required, r) : value;
+        }
+        if (!type) {
+            const ch = this.source[r.start];
+            if (ch === "{") return readBrace(this.source, r.start, r.end) === r.end - 1 ? r as any : null;
+            const raw = this.source.slice(r.start, r.end);
+            type = ch === '"' ? (findClosingQuote(this.source, r.start, r.end) === r.end - 1 ? "string" : undefined)
+                : BOOL_RE.test(raw) ? "boolean"
+                : Number.isFinite(Number(raw)) ? "number"
+                : parseLength(raw) instanceof Diagnostic ? undefined : "length";
+            if (!type) return null;
         }
         const start = r.start, end = r.end;
-        if (start >= end) return null; // 纯空白参数视为未提供
         // 类型匹配
         const text = (type === "content") ? '' : this.source.slice(start, end);
         switch (type) {
@@ -475,36 +517,19 @@ export class ParserContext {
                         Diagnostic.warning.InvalidBoolean(text, r)
                     ); return null;
                 }
-            case "content": {
-                // 失败时截断到这里，撤销参数内登记的承载者；参数内的标签不越过本层开头，调用前的节点无需恢复
-                const candidates = this.labelableNodes;
-                const length = candidates.length;
-                // 开启新的局部解析器
-                try {
-                    const subParser = new ParserContext(this);
-                    const n = subParser.parse(start, end);
-                    if (n.length === 1) return n[0];
-                    return new ASTBraceNode(r, n, null);
-                } catch (e) {
-                    candidates.length = length;
-                    if (required || this.variables.strict || !(e instanceof Diagnostic)) throw e;
-                    // 当前参数会被跳过，因此在恢复点记录被吞掉的具体错误
-                    this.diagnostics.push(e, Diagnostic.warning.InvalidContent(r));
-                    return null;
-                }
-            }
-            case "label":
-                // 应对潜在的问题: 如果先解析了content会导致ctx.lavelableNodes被污染
-                funcStart ??= span.start;
-                // label情况下返回对象 从后向前查找以支持标签覆盖
-                for (let i = this.labelableNodes.length - 1; i >= 0; i--) {
+            case "content":
+                return this.parseContent(r, required);
+            case "label": {
+                const cutoff = funcStart === undefined ? (this.labelCutoff ?? this.labelableNodes.length) : this.labelableNodes.length;
+                for (let i = cutoff - 1; i >= 0; i--) {
                     const node = this.labelableNodes[i];
                     if (!node) continue;    // 边界标记不参与按名查找
-                    if (node.sourceSpan.start >= funcStart) continue; // 只能绑定在函数定义之前的节点上
+                    if (funcStart !== undefined && node.sourceSpan.start >= funcStart) continue;
                     if (node.label == text) return node;   // 标签需要严格匹配
                 }
                 // 没找到标签，报错
                 throw Diagnostic.error.UnknownLabel(text, r);
+            }
             case "length":
                 const l = parseLength(text);
                 if (l instanceof Diagnostic) {
@@ -513,8 +538,7 @@ export class ParserContext {
                     this.diagnostics.push(l);
                     return null;
                 } return l;
-            // 其他类型一律视为string
-            default:
+            case "string":
                 const s = parseString(text);
                 if (s instanceof Diagnostic) {
                     s.span.start += start;
