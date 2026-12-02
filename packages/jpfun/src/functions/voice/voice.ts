@@ -352,7 +352,7 @@ L: la la la
             const arg = value as CallArgumentInfo;
             // 参数表的键已转小写，歌词行名要从源码取回原始大小写
             const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
-            const v = ctx.parseArgWithType(arg.valueSpan, "string", span.start);
+            const v = ctx.parseArgWithType(arg.valueSpan, "string");
             if (v === null) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
