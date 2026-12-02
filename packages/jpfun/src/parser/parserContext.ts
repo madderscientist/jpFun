@@ -8,7 +8,7 @@ import { parseString } from "./parse-utils/string-utils.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
-import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgDef, FunctionArgs, ASTLabelNode, paramType, paramValue, ASTTextNode, resolveArgDef, resolveArgType } from "../functions/ASTtypes.js";
+import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgDef, FunctionArgs, ASTLabelNode, paramType, paramValue, ASTTextNode, primaryName, resolveArgDef, resolveArgType } from "../functions/ASTtypes.js";
 
 // bool 字面量 严格要求小写
 export const BOOL_RE = /^(true|false)$/;
@@ -57,7 +57,7 @@ export class ParserContext {
     readonly source: string;
     /** 解析过程中产生的诊断信息，包含错误和警告 */
     diagnostics: Diagnostic[];
-    /** 变量表，存储 `@set` 定义的变量，供解析过程中查询和修改，具有局部作用域 */
+    /** 变量表，存储 `@set` 定义的变量，供解析过程中查询和修改，具有局部作用域；自定义的内容变量存原文区间 */
     variables: Record<string, any>;
     /** 函数定义查找表 */
     functions: Map<string, ASTFunctionClass>;
@@ -131,6 +131,18 @@ export class ParserContext {
             if (value === undefined || value === "" || value === 0) value = ParserContext.systemVariables[name].default;
         }
         this.variables[name] = value;
+    }
+
+    /** `@名字` 读到的值：自定义变量、系统选项，或 `函数.参数` 当前的默认值；读不到为 undefined */
+    getVariable(name: string): any {
+        name = name.toLowerCase();
+        const dot = name.lastIndexOf(".");
+        const def = dot > 0 ? this.functions.get(name.slice(0, dot))?.def : undefined;
+        const arg = name.slice(dot + 1);
+        if (def) name = `${primaryName(def)}.${arg}`;
+        const value = Object.hasOwn(this.variables, name) ? this.variables[name] : def && resolveArgDef(def, arg, -1)?.default;
+        // 字号以 px 数字存储，读出时还原成声明的长度类型
+        return name === "fontsize" ? { value, unit: "px" } : value ?? undefined;
     }
 
     registerFunctions(functionClasses: ASTFunctionClass[]) {
@@ -368,15 +380,23 @@ export class ParserContext {
         } return nodes;
     }
 
-    parseCallNode(callNode: GrammarCallNode): ASTFunctionNode {
-        const callFNClass = this.functions.get(callNode.name.toLowerCase());
+    parseCallNode(callNode: GrammarCallNode): ASTNodeBase {
+        const name = callNode.name.toLowerCase();
+        const callFNClass = this.functions.get(name);
         const def = callFNClass?.def;
         if (!callFNClass || !def) {
+            const value = this.getVariable(name);
+            // 只有内容变量（原文区间）能调用：在调用处重新解析，每次得到全新的节点
+            if (value?.end) {
+                if (this.scopeDepth > 128) throw Diagnostic.error.ExpansionTooDeep(128, callNode.span);
+                return this.parseArgWithType(value, "content", undefined, true) as ASTNodeBase;
+            }
+            const kind = value === undefined ? "UnknownFunction" : "NotAFunction";
             if (this.variables.strict) {
-                throw Diagnostic.error.UnknownFunction(callNode.name, callNode.span);
+                throw Diagnostic.error[kind](callNode.name, callNode.span);
             } else {
                 this.diagnostics.push(
-                    Diagnostic.warning.UnknownFunction(callNode.name, callNode.span)
+                    Diagnostic.warning[kind](callNode.name, callNode.span)
                 );
             }
             // 未知函数，保留位置，但直接跳过
@@ -423,8 +443,18 @@ export class ParserContext {
      * required 的 content 解析失败时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
      */
     parseArgWithType(span: SourceSpan, type?: paramType, funcStart?: number, required = false): paramValue | null {
-        // 先去空白
-        const r = trimRange(this.source, span.start, span.end);
+        // 先去空白；整个参数是 `@名字` 时读取其值，值的类型必须与参数一致；内容变量换成原文再解析
+        let r = trimRange(this.source, span.start, span.end);
+        const value = this.source[r.start] === "@" ? this.getVariable(this.source.slice(r.start + 1, r.end)) : undefined;
+        if (value !== undefined) {
+            const t = value.unit ? "length" : value.end ? "content" : typeof value;
+            if (t !== (type ?? "string")) {
+                this.diagnostics.push(Diagnostic.warning.ValueType(this.source.slice(r.start, r.end), t, type ?? "string", r));
+                return null;
+            }
+            if (t !== "content") return value;
+            r = value;
+        }
         const start = r.start, end = r.end;
         if (start >= end) return null; // 纯空白参数视为未提供
         // 类型匹配
