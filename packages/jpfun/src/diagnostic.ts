@@ -123,11 +123,23 @@ const errors = {
             "未知函数: @{fn}，请检查拼写", span,
             { fn: functionName }
         ),
+    NotAFunction: (name: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_NOT_A_FUNCTION",
+            "@{name} 不是函数，不能调用；读取请在参数中写 @{name}", span,
+            { name }
+        ),
     UnknownLabel: (labelName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_UNKNOWN_LABEL",
             '未知标签: "{label}"', span,
             { label: labelName }
+        ),
+    ExpansionTooDeep: (max: number, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_EXPANSION_TOO_DEEP",
+            "展开 @名字() 时嵌套超过 {max} 层，可能是内容引用了自己", span,
+            { max }
         ),
     BreakInsideEvent: (span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -153,6 +165,18 @@ const warnings = {
             "W_UNKNOWN_FUNCTION",
             "未知函数: @{fn}，将被当作普通文本处理", span,
             { fn: functionName }
+        ),
+    ValueType: (ref: string, actual: string, expected: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_VALUE_TYPE",
+            "{ref} 的类型是 {actual}，此处需要 {expected}；将被忽略", span,
+            { ref, actual, expected }
+        ),
+    NotAFunction: (name: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_NOT_A_FUNCTION",
+            "@{name} 不是函数，将被当作普通文本处理；读取请在参数中写 @{name}", span,
+            { name }
         ),
     TooManyPosArgs: (functionName: string, expected: number, actual: number, span: SourceSpan) =>
         new WarningDiagnostic(

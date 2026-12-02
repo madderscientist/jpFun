@@ -4,17 +4,73 @@ import { deepStrictEqual } from "node:assert";
 import { ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type FunctionDef, type paramValue } from "../src/functions/ASTtypes.js";
 import { ParserContext } from "../src/parser/parserContext.js";
 import { compileScore } from "../src/pipeline.js";
-import { assert, commandsOfKind, compileValid, createParser, expectDiagnostic, layoutOf, nearly } from "./helpers.js";
+import { assert, commandsOfKind, compileValid, createParser, expectCompileError, expectDiagnostic, layoutOf, nearly, parse, recordCommands } from "./helpers.js";
 
 test("自定义变量允许与原型属性同名，并保留假值", () => {
-    const parser = createParser('@set(constructor="Custom", tostring="Other")');
+    const source = '@set(constructor="Custom", tostring=false)';
+    const parser = createParser(source);
     parser.parse();
-    deepStrictEqual([parser.variables.constructor, parser.variables.tostring, parser.diagnostics], ["Custom", "Other", []]);
+    deepStrictEqual([parser.variables.constructor, parser.variables.tostring, parser.diagnostics], ["Custom", false, []]);
     for (const name of ["custom", "constructor", "toString"]) {
         for (const value of [false, 0, "", undefined]) {
             parser.setVariable(name, value);
             deepStrictEqual(parser.variables[name], value);
         }
+    }
+});
+
+/** 自定义变量等价于把原文代入使用处 */
+function sameAs(source: string, expanded: string) {
+    deepStrictEqual(recordCommands(compileValid(source).layout), recordCommands(compileValid(expanded).layout), source);
+}
+
+test("整参数 @名字 读取变量，类型须与参数一致，未定义的保持原样", () => {
+    sameAs('@set(o=5, c="#f00") @set(note.octave=@o, note.color=@c) 1', "@set(note.octave=5, note.color=#f00) 1");
+    sameAs("@set(m={1 2}) @voice(@m, @nope)", "@voice({1 2}, @nope)");
+    sameAs("@set(o=5) { @set(o=6) } @set(a=@o, o=7) @set(note.octave=@a) 1", "@set(note.octave=5) 1");
+    sameAs('@set(t="1", g=1px) @text(@t) @br(@g)', '@text("1") @br(1px)');
+    for (const source of ['@set(o="5") @set(note.octave=@o)', "@set(a=1) @set(fontsize=@a)", "@set(a=1) @set(font=@a)"]) {
+        deepStrictEqual(compileScore(source).diagnostics.map(d => d.code), ["W_VALUE_TYPE", "W_SET_INVALID_VALUE"], source);
+    }
+});
+
+test("@名字 也读系统选项和函数参数的当前值，@set 复制的是当时的值", () => {
+    sameAs("@br(@fontsize)", "@br(18px)");
+    sameAs("@set(a=@fontsize) @set(fontsize=30px) @br(@a) @br(@fontsize)", "@set(fontsize=30px) @br(18px) @br(30px)");
+    sameAs("@set(o=@note.octave, c=@N.color) @set(note.octave=@o, note.color=@c) C", "@set(note.octave=4, note.color=\"#000\") C");
+    sameAs("@set(n.octave=5) @set(note.octave=@note.octave) @set(o=@n.octave) @set(note.octave=@o) C", "@set(note.octave=5) C");
+    deepStrictEqual(compileScore("@set(note.color=@note.octave)").diagnostics.map(d => d.code), ["W_VALUE_TYPE", "W_SET_INVALID_VALUE"]);
+});
+
+test("自定义变量的类型由写法决定，其他写法须加引号", () => {
+    const valid = '@set(a=1, b=-1.5, c=2em, d=true, e="x, y", f={1 2}, g=@c, fontsize=20px)';
+    compileValid(valid);
+    deepStrictEqual(parse(valid).children[0].toString(valid), valid.replace("@c", "2em"));
+    for (const value of ["#f00", "C", "1/2", "1 2", "@nope", "@x"]) {
+        deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), ["W_SET_INVALID_VALUE"], value);
+    }
+});
+
+test("@名字() 在调用处重新解析，设置与名字都按调用处查找", () => {
+    sameAs("@set(m={1 2}) @m() 3 @m()", "{1 2} 3 {1 2}");
+    sameAs("@set(m={1 @x()}) @set(x={2}) { @set(note.octave=5) @m() }", "{ @set(note.octave=5) {1 {2}} }");
+    const source = "@set(m={1 2}) @m() @m()";
+    const [, first, second] = parse(source).children;
+    assert(first !== second && first.toString(source) === second.toString(source), "each expansion must build fresh nodes");
+    expectCompileError("@set(a={1 @a()}) @a()", "E_EXPANSION_TOO_DEEP");
+});
+
+test("自定义变量不能与内置函数同名（含别名，不分大小写）", () => {
+    for (const [source, plain] of [["@set(note=1) 2", "2"], ["@set(set=1) @set(x=2)", "@set(x=2)"], ['@set(N={1}) @text("a")', '@text("a")']]) {
+        deepStrictEqual(compileScore(source).diagnostics.map(d => d.code), ["W_SET_FUNCTION_NAME"], source);
+        deepStrictEqual(recordCommands(compileScore(source).layout), recordCommands(compileValid(plain).layout), source);
+    }
+});
+
+test("只有 {…} 内容能调用，数据变量与系统选项报不是函数", () => {
+    for (const source of ["@set(gap=2em) @gap()", '@set(m="{1 2}") @m()', "@fontsize()"]) {
+        deepStrictEqual(compileScore(source).diagnostics.map(d => d.code), ["W_NOT_A_FUNCTION"], source);
+        expectCompileError(`@set(strict=true) ${source}`, "E_NOT_A_FUNCTION");
     }
 });
 
