@@ -261,6 +261,20 @@ test("标签不越过所在层的开头向前绑定", () => {
     expectDiagnostic(() => compileScore("1 @div({@x}) 2@y @tie(x,y)"), "E_UNKNOWN_LABEL");
 });
 
+test("标签名不能以 @ 开头", () => {
+    for (const source of ["1@@a 2", "1@@ 2", "N: 1@@a 2"]) {
+        const parser = createParser(source);
+        parser.parse();
+        deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME"], source);
+        assert(parser.labelableNodes.every(node => node?.label === undefined), `${source}: the invalid label must not bind`);
+    }
+    expectDiagnostic(() => compileScore("1@@a 2@b @tie(@a, b)"), "E_UNKNOWN_LABEL");
+    // 只限制开头，名字中间的 @ 照常可用
+    const result = compileScore("1@a@b 2@c @tie(a@b, c)");
+    deepStrictEqual(result.diagnostics, []);
+    deepStrictEqual(result.layout.attachments.filter(a => a.kind === "tie").length, 1);
+});
+
 test("外层后缀标签仍落到刚结束的内层，按名查找不受层限制", () => {
     for (const [source, text] of [["{2 3}@m", "3"], ["1 {2}@m", "2"], ["@box({2})@m", "2"], ["@div({1 2}, 1)@m", "2"], ["1 @voice({2 3})@m", "3"]]) {
         const parser = createParser(source);

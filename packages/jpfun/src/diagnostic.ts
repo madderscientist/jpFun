@@ -200,6 +200,12 @@ const warnings = {
             "W_UNMATCHED_BRACE",
             "未匹配的大括号: 缺少右大括号'}'；将尝试自动修复", span
         ),
+    InvalidLabelName: (labelName: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_INVALID_LABEL_NAME",
+            '标签名 "{label}" 不能以 "@" 开头；标签将被忽略', span,
+            { label: labelName }
+        ),
     LabelWithoutTarget: (labelName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_LABEL_WITHOUT_TARGET",

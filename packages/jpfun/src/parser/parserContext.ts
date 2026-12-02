@@ -233,7 +233,10 @@ export class ParserContext {
                     // 透明节点不入表，所以表尾就是绑定终点：null 是边界，已被占用的承载者同样到此为止
                     // 本层开头也是边界；外层的后缀标签仍可落到刚结束的内层，如 `{2 3}@m`
                     const tgt = this.labelableNodes.length > this.labelFloor ? this.labelableNodes.at(-1) : null;
-                    if (!tgt) {
+                    // label 参数中以 @ 开头的文本留给表达式，所以标签名不能以 @ 开头
+                    if (node.label[0] === "@") {
+                        this.diagnostics.push(Diagnostic.warning.InvalidLabelName(node.label, node.span));
+                    } else if (!tgt) {
                         this.diagnostics.push(Diagnostic.warning.LabelWithoutTarget(node.label, node.span));
                     } else if (tgt.label !== void 0) {
                         this.diagnostics.push(Diagnostic.warning.TargetAlreadyLabeled(node.label, tgt.label, node.span));

@@ -58,7 +58,7 @@ test("shared completion candidates preserve function, symbol, parameter and labe
     const parameters = query("@page(width=100px, he").candidates;
     assert.ok(parameters.some(item => item.kind === "parameter" && item.label === "height"));
     assert.ok(!parameters.some(item => item.label === "width"));
-    const labels = query("1@a 2@b @tie(").candidates.filter(item => item.kind === "label");
+    const labels = query("1@a 2@b 3@@c @tie(").candidates.filter(item => item.kind === "label");
     assert.deepEqual(labels.map(item => item.label), ["a", "b"]);
     const setStage1 = query("@set(tie.height=1em, tie.level=0, ").candidates.map(item => item.label);
     assert.ok(setStage1.includes("fontsize") && setStage1.includes("note") && !setStage1.includes("tie") && !setStage1.includes("n"));
