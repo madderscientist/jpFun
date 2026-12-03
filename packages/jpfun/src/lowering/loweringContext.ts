@@ -177,14 +177,7 @@ export class LoweringContext {
         if (this.activeLoweringGroups.length > 0)
             throw new Error("Lowering groups must be closed before post-processing");
 
-        const size = this.activeFinalizers.size;
-        if (size === 0) return result;
-        if (size === 1) {
-            this.activeFinalizers.keys().next().value!(result);
-            return result;
-        }
-        const scheduled = [...this.activeFinalizers.entries()]
-            .sort((left, right) => left[1] - right[1]);
+        const scheduled = [...this.activeFinalizers].sort((left, right) => left[1] - right[1]);
         for (const [finalize] of scheduled) finalize(result);
         return result;
     }

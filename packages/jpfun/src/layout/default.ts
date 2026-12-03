@@ -1,5 +1,6 @@
 import {
     functionAddonKey,
+    primaryName,
     type ASTFunctionClass,
 } from "../functions/ASTtypes.js";
 import { defaultTextMeasurer } from "../render/text.js";
@@ -25,12 +26,8 @@ export function createLayoutPrepareContext(
 
     for (const functionClass of uniqueClasses) {
         const handler = functionClass.layoutDecorationHandler;
-        if (!handler) continue;
-
-        const names = functionClass.def?.name;
-        if (!names) continue;
-        const primaryName = Array.isArray(names) ? names[0] : names;
-        handlers.set(functionAddonKey(primaryName), handler);
+        const def = functionClass.def;
+        if (handler && def) handlers.set(functionAddonKey(primaryName(def)), handler);
     }
 
     return {

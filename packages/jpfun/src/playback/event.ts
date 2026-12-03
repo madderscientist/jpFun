@@ -104,12 +104,7 @@ export type PlaybackDraftEvent =
     | PlaybackDraftTimeSignatureEvent
     | PlaybackDraftProgramChangeEvent;
 
-export interface PlaybackEventInput {
-    kind: "time-signature";
-    at: Fraction;
-    numerator: number;
-    denominator: number;
-}
+export type PlaybackEventInput = PlaybackDraftTimeSignatureEvent;
 
 const EVENT_PRIORITY = {
     tempo: 0,

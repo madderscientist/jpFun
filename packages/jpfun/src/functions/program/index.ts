@@ -40,7 +40,6 @@ class ProgramFunction extends ASTFunctionNode {
 
     override loweringEnter() {
         const node = new TemporalNodeBase();
-        node.ast = this;
         node.playbackState = { program: this.program };
         node.onTimeState = (state: TimeState) => { state.program = this.program; };
         return [node];

@@ -54,7 +54,6 @@ class BrFunction extends ASTFunctionNode {
 
     override loweringEnter() {
         const br = new TemporalNodeBase();
-        br.ast = this;
         br.mergeKey = -1;
         br.addon = { breakBefore: this.lineGap };
         return [br];

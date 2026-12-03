@@ -205,15 +205,9 @@ class DynFunction extends ASTFunctionNode {
     readonly size: number;
 
     override loweringEnter(ctx: LoweringContext) {
-        const from = ctx.getTemporalNodes(this.from).at(0);
-        const to = ctx.getTemporalNodes(this.to).at(-1);
-        if (!from || !to) {
-            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("dyn", this.sourceSpan));
-            return [];
-        }
-        const fromHost = from.rootHost;
-        const toHost = to.rootHost;
-        if (!isVisualTemporalNode(fromHost) || !isVisualTemporalNode(toHost)) {
+        const fromHost = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
+        const toHost = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
+        if (!fromHost || !toHost || !isVisualTemporalNode(fromHost) || !isVisualTemporalNode(toHost)) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("dyn", this.sourceSpan));
             return [];
         }

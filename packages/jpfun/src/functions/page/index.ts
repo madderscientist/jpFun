@@ -93,7 +93,6 @@ class PageFunction extends ASTFunctionNode implements PageStart {
         if (this.config.numbering) ctx.deferFinalize(registerPageNumbers);
         if (this.config.barNumbering) ctx.deferFinalize(registerBarNumbers);
         const node = new TemporalNodeBase();
-        node.ast = this;
         node.mergeKey = -1;
         node.addon = { breakBefore: this };
         return [node];

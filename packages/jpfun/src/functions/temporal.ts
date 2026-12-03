@@ -53,12 +53,6 @@ export interface TemporalAddon {
     [key: `@${string}`]: unknown;
 }
 
-/**
- * 事件的合并组：同一时刻 mergeKey 相等的事件归并成一列
- *
- * 缺省取事件自身的 order，因而互不相等、各自独占一列；需要合并的显式取相同的值。
- * 数值同时决定同时刻的列先后，越小越靠左。已占用的共享常量：-1 换行/换页，-2 声部名
- */
 /** 时间对齐点（小节线）；必须是最小值，最先出队 */
 export const ANCHOR_KEY = -Infinity;
 /** 普通事件的公共组 */

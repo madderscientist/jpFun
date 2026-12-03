@@ -484,10 +484,12 @@ function splitLayoutLines(result: LoweringResult) {
     return { lines, lineOf };
 }
 
-/** 把新的上下界原地并入已有纵向占用范围 */
-function includeExtent(extent: Extent, top: number, bottom: number) {
+/** 把新的上下界原地并入已有纵向占用范围；尚无占用时新建 */
+function includeExtent(extent: Extent | null | undefined, top: number, bottom: number): Extent {
+    if (!extent) return { top, bottom };
     extent.top = Math.min(extent.top, top);
     extent.bottom = Math.max(extent.bottom, bottom);
+    return extent;
 }
 
 function includeTrackExtent(
@@ -955,8 +957,7 @@ function measureAttachmentPass(
         if (!view || (horizontal && horizontal.left >= horizontal.right)) return extents;
         const include = (owner: Track, top: number, bottom: number) => {
             if (extents) includeTrackExtent(extents, owner, top, bottom);
-            else if (extent) includeExtent(extent, top, bottom);
-            else extent = { top, bottom };
+            else extent = includeExtent(extent, top, bottom);
         };
         // 主体和附件共用范围筛选，仅累加结果的容器随查询模式变化。
         const elementRange = range && !("left" in range) ? range : undefined;
@@ -1103,10 +1104,7 @@ function solveVerticalAxes(
         const attachmentExtent = extra?.get(track);
         // 下面会原地并入分支占用，所以必须复制：hostExtents 在整个纵向布局中不变
         let extent: Extent | null = hostExtent ? { top: hostExtent.top, bottom: hostExtent.bottom } : null;
-        if (attachmentExtent) {
-            if (extent) includeExtent(extent, attachmentExtent.top, attachmentExtent.bottom);
-            else extent = { top: attachmentExtent.top, bottom: attachmentExtent.bottom };
-        }
+        if (attachmentExtent) extent = includeExtent(extent, attachmentExtent.top, attachmentExtent.bottom);
 
         const measurements: {
             group: TrackGroup;
@@ -1125,8 +1123,7 @@ function solveVerticalAxes(
                 if (!placement) continue;
                 const top = placement.offset + placement.extent.top;
                 const bottom = placement.offset + placement.extent.bottom;
-                if (groupExtent) includeExtent(groupExtent, top, bottom);
-                else groupExtent = { top, bottom };
+                groupExtent = includeExtent(groupExtent, top, bottom);
             }
             if (groupExtent) measurements.push({ group, placements, extent: groupExtent });
         }
