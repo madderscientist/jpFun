@@ -400,8 +400,8 @@ export class ParserContext {
         } catch (e) {
             candidates.length = length;
             if (required || this.variables.strict || !(e instanceof Diagnostic) || e.code === "E_EXPANSION_TOO_DEEP") throw e;
-            // 当前参数会被跳过，因此在恢复点记录被吞掉的具体错误
-            this.diagnostics.push(e, Diagnostic.warning.InvalidContent(expandedAt ?? span));
+            // 当前参数会被跳过，只记录真正的内部错误，不再叠加包装警告
+            this.diagnostics.push(e);
             return null;
         }
     }
@@ -527,15 +527,16 @@ export class ParserContext {
             try {
                 value = evalExpr(this.source, r, this);
             } catch (e) {
-                if (required || !(e instanceof Diagnostic)) throw e;
+                if (required || this.variables.strict || !(e instanceof Diagnostic)) throw e;
                 this.diagnostics.push(e);
                 return null;
             }
         }
         const t = typeOf(value);
         if (type && t !== type) {
-            if (required) throw Diagnostic.error.ValueType(text, t, type, r);
-            this.diagnostics.push(Diagnostic.warning.ValueType(text, t, type, r));
+            const err = Diagnostic.error.ValueType(text, t, type, r);
+            if (required || this.variables.strict) throw err;
+            this.diagnostics.push(err);
             return null;
         }
         return type && t === "content" ? this.parseContent(value, required, r) : value;

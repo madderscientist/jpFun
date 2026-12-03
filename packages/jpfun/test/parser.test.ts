@@ -234,17 +234,15 @@ test("参数不足的调用在严格与宽容模式下各自处理", () => {
     lenientParser.setVariable("strict", false);
     assert(lenientParser.parseArgWithType({ start: 0, end: 6 }, "content") === null,
         "non-strict content parsing must recover with null");
-    assert(lenientParser.diagnostics.some(item => item.code === "E_NOT_ENOUGH_ARGS"),
-        "non-strict content parsing must record the swallowed error");
-    assert(lenientParser.diagnostics.some(item => item.code === "W_INVALID_CONTENT"),
-        "non-strict content parsing must report its fallback");
+    deepStrictEqual(lenientParser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"],
+        "non-strict content parsing must record only the swallowed error");
 });
 
 test("content recovery discards failed inner labels while preserving valid outer labels", () => {
     const parser = createParser("@head(center={1 @tie()}) 2");
     const nodes = parser.parse();
     deepStrictEqual(parser.labelableNodes, [nodes.at(-1)]);
-    deepStrictEqual(parser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS", "W_INVALID_CONTENT"]);
+    deepStrictEqual(parser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"]);
     expectDiagnostic(() => compileScore("@head(center={1 @tie()}) 2 @tie()"), "E_NOT_ENOUGH_ARGS");
     expectDiagnostic(() => compileScore("1 @head(center={@x @tie()}) 2 @tie(x)"), "E_UNKNOWN_LABEL");
 

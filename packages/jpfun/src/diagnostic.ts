@@ -81,6 +81,10 @@ export abstract class Diagnostic {
 }
 
 const formatArg = (arg: string | number) => typeof arg === "number" ? `[${arg}]` : `"${arg}"`;
+const briefRef = (ref: string) => {
+    const s = ref.replace(/\s+/g, " ");
+    return s.length > 30 ? `${s.slice(0, 29)}…` : s;
+};
 
 // 两个基类区分 Warning 和 Error
 export class ErrorDiagnostic extends Diagnostic {}
@@ -133,7 +137,7 @@ const errors = {
         new ErrorDiagnostic(
             "E_VALUE_TYPE",
             "{ref} 的类型是 {actual}，此处需要 {expected}", span,
-            { ref, actual, expected }
+            { ref: briefRef(ref), actual, expected }
         ),
     UnknownLabel: (labelName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -150,13 +154,13 @@ const errors = {
     ExprSyntax: (token: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_EXPR_SYNTAX",
-            '表达式中不能出现 "{token}"；文字请加引号', span,
+            '"{token}" 处语法无效：可能缺少运算符、文字未加引号，或内部引号未写 \\"', span,
             { token }
         ),
     ExprIncomplete: (span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_EXPR_INCOMPLETE",
-            "表达式不完整：缺少操作数或右括号", span
+            "表达式不完整：缺少操作数，或括号、引号未闭合", span
         ),
     UndefinedName: (name: string, span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -209,19 +213,13 @@ const warnings = {
     UnknownFunction: (functionName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNKNOWN_FUNCTION",
-            "未知函数: @{fn}，将被当作普通文本处理", span,
+            "未知函数: @{fn}，将被忽略", span,
             { fn: functionName }
-        ),
-    ValueType: (ref: string, actual: string, expected: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_VALUE_TYPE",
-            "{ref} 的类型是 {actual}，此处需要 {expected}；将被忽略", span,
-            { ref, actual, expected }
         ),
     NotAFunction: (name: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_NOT_A_FUNCTION",
-            "@{name} 不是函数，将被当作普通文本处理；读取请在参数中写 @{name}", span,
+            "@{name} 不是函数，将被忽略；读取请在参数中写 @{name}", span,
             { name }
         ),
     TooManyPosArgs: (functionName: string, expected: number, actual: number, span: SourceSpan) =>
@@ -235,11 +233,6 @@ const warnings = {
             "W_UNKNOWN_ARG",
             "函数 @{fn} 没有名为 {arg} 的参数；该参数将被忽略", span,
             { fn: functionName, arg: formatArg(argumentName) }
-        ),
-    InvalidContent: (span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_CONTENT",
-            "内容解析失败，错误原因见上；将使用默认值(但往往不存在，极有可能导致错误)", span
         ),
     UnmatchedBrace: (span: SourceSpan) =>
         new WarningDiagnostic(
