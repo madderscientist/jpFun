@@ -345,9 +345,10 @@ L: la la la
             const arg = value as CallArgumentInfo;
             // 参数表的键已转小写，歌词行名要从源码取回原始大小写
             const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
+            const before = ctx.diagnostics.length;
             const lyric = ctx.parseArgWithType(arg.valueSpan, "string");
             if (lyric === null) {
-                ctx.diagnostics.push(new WarningDiagnostic(
+                if (ctx.diagnostics.length === before) ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
                     "@voice 的歌词参数值解析失败, 参数[{key}]将被忽略",
                     arg.valueSpan,

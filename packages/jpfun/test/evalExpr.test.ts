@@ -73,6 +73,7 @@ test("短路：被跳过的一侧照常检查语法，但不读名字、不调�
     fails("true && 1", "E_OPERAND_TYPE", "true && 1");
     fails("false && (1 +)", "E_EXPR_INCOMPLETE", ")");
     fails("false && @f(1", "E_UNTERMINATED_CALL", "@f(1");
+    fails("false && @f(a=1, 2)", "E_POSARG_AFTER_KWARG", "2");
 });
 
 test("长度：同单位保留单位，不同单位换算成 px", () => {
@@ -108,7 +109,7 @@ test("错误：诊断代码与区间", () => {
     fails("()", "E_EXPR_INCOMPLETE", ")");
     fails("(1 + 2", "E_EXPR_INCOMPLETE", "(");
     fails("{1 2", "E_EXPR_INCOMPLETE", "{");
-    fails('"ab', "E_EXPR_SYNTAX", '"');
+    fails('"ab', "E_EXPR_INCOMPLETE", '"');
     fails("1 2", "E_EXPR_SYNTAX", "2");
     fails("(1) 2)", "E_EXPR_SYNTAX", "2");
     fails("1 = 2", "E_EXPR_SYNTAX", "=");
@@ -119,6 +120,7 @@ test("错误：诊断代码与区间", () => {
     fails("#f00", "E_EXPR_SYNTAX", "#");
     fails("@", "E_EXPR_SYNTAX", "@");
     fails("@f(1", "E_UNTERMINATED_CALL", "@f(1");
+    fails("@f(a=1, 2)", "E_POSARG_AFTER_KWARG", "2");
     fails("1 + @nope", "E_UNDEFINED_NAME", "@nope");
     fails('@n - "x"', "E_OPERAND_TYPE", '@n - "x"');
     fails("1 + 2 * true", "E_OPERAND_TYPE", "2 * true");

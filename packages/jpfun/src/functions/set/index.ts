@@ -88,14 +88,17 @@ class SetFunction extends ASTFunctionNode {
             const target = SetFunction.resolveTarget(ctx, key.toLowerCase(), arg.nameSpan ?? arg.span);
             if (target === null) continue;
             const [k, type] = target;
+            const before = ctx.diagnostics.length;
             const v = ctx.parseArgWithType(arg.valueSpan, type);
             if (v === null) {
-                ctx.diagnostics.push(new WarningDiagnostic(
+                // parseArgWithType 已记录具体诊断时不再重复包装
+                if (ctx.diagnostics.length === before) ctx.diagnostics.push(new WarningDiagnostic(
                     "W_SET_INVALID_VALUE",
                     "函数 @set 的参数值解析失败, 参数[{key}]将被忽略",
                     arg.valueSpan,
                     { key },
-                )); continue;
+                ));
+                continue;
             }
             ctx.setVariable(k, v);
             this.args.set(k, v);

@@ -30,7 +30,8 @@ test("整参数 @名字 读取变量，类型须与参数一致，未定义的�
     sameAs("@set(o=5) { @set(o=6) } @set(a=@o, o=7) @set(note.octave=@a) 1", "@set(note.octave=5) 1");
     sameAs('@set(t="1", g=1px) @text(@t) @br(@g)', '@text("1") @br(1px)');
     for (const source of ['@set(o="5") @set(note.octave=@o)', "@set(a=1) @set(fontsize=@a)", "@set(a=1) @set(font=@a)"]) {
-        deepStrictEqual(compileScore(source).diagnostics.map(d => d.code), ["W_VALUE_TYPE", "W_SET_INVALID_VALUE"], source);
+        deepStrictEqual(compileScore(source).diagnostics.map(d => d.code), ["E_VALUE_TYPE"], source);
+        expectDiagnostic(() => compileScore(`@set(strict=true) ${source}`), "E_VALUE_TYPE");
     }
     // 必填参数类型不符直接抛出，不被缺参错误掩盖
     for (const source of ["@set(a=1) @text(@a)", "@set(m={1}) @text(@m)", "@set(a=1) @box(@a)"]) {
@@ -43,7 +44,7 @@ test("@名字 也读系统选项和函数参数的当前值，@set 复制的是�
     sameAs("@set(a=@fontsize) @set(fontsize=30px) 1 @br(@a) 2 @br(@fontsize) 3", "@set(fontsize=30px) 1 @br(18px) 2 @br(30px) 3");
     sameAs("@set(o=@note.octave, c=@N.color) @set(note.octave=@o, note.color=@c) C", "@set(note.octave=4, note.color=\"#000\") C");
     sameAs("@set(n.octave=5) @set(note.octave=@note.octave) @set(o=@n.octave) @set(note.octave=@o) C", "@set(note.octave=5) C");
-    deepStrictEqual(compileScore("@set(note.color=@note.octave)").diagnostics.map(d => d.code), ["W_VALUE_TYPE", "W_SET_INVALID_VALUE"]);
+    deepStrictEqual(compileScore("@set(note.color=@note.octave)").diagnostics.map(d => d.code), ["E_VALUE_TYPE"]);
 });
 
 test("自定义变量的值是表达式，结果决定类型，文字须加引号", () => {
@@ -51,8 +52,8 @@ test("自定义变量的值是表达式，结果决定类型，文字须加引�
     compileValid(valid);
     deepStrictEqual(parse(valid).children[0].toString(valid), valid.replace("@c", "2em"));
     for (const [value, code] of [["#f00", "E_EXPR_SYNTAX"], ["C", "E_EXPR_SYNTAX"], ["1 2", "E_EXPR_SYNTAX"], ["@nope", "E_UNDEFINED_NAME"],
-        ["@x", "E_UNDEFINED_NAME"], ["{1} 2", "E_EXPR_SYNTAX"], ['"a" "b"', "E_EXPR_SYNTAX"], ['"abc', "E_EXPR_SYNTAX"]]) {
-        deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), [code, "W_SET_INVALID_VALUE"], value);
+        ["@x", "E_UNDEFINED_NAME"], ["{1} 2", "E_EXPR_SYNTAX"], ['"a" "b"', "E_EXPR_SYNTAX"], ['"abc', "E_EXPR_INCOMPLETE"], ["", "W_SET_INVALID_VALUE"]]) {
+        deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), [code], value);
     }
     deepStrictEqual(compileScore("@set(my-var=1)").diagnostics.map(d => d.code), ["W_SET_INVALID_NAME"]);
 });
@@ -67,7 +68,9 @@ test("参数不是该类型的字面量时按表达式求值", () => {
     parser.parse();
     deepStrictEqual([parser.variables.x, parser.variables.b, parser.diagnostics], [0.5, true, []]);
     sameAs("1 @br(80) 2", "1 @br(80px) 2");   // 长度参数的纯数字仍是像素字面量
-    deepStrictEqual(compileScore("@set(a=80) @br(@a)").diagnostics.map(d => d.code), ["W_VALUE_TYPE"]);
+    deepStrictEqual(compileScore("@set(a=80) @br(@a)").diagnostics.map(d => d.code), ["E_VALUE_TYPE"]);
+    const longDiag = compileScore('@div(1, "aaaaaaaaaa"\n+ "bbbbbbbbbb"\n+ "cccccccccc")').diagnostics[0];
+    assert(longDiag.code === "E_VALUE_TYPE" && !longDiag.params!.ref.includes("\n") && longDiag.params!.ref.endsWith("…"), longDiag.message);
 });
 
 test("文字参数只在像表达式时求值，语法糖歌词、非标识符 @ 和单独未定义 @名字 保留原文", () => {
@@ -93,6 +96,7 @@ test("表达式中的调用和求值失败", () => {
         const result = compileScore(source);
         deepStrictEqual(result.diagnostics.map(d => d.code), [code], source);
         assert(result.lowering.duration.equals(1, 2), "a failed optional argument falls back to its default");
+        expectDiagnostic(() => compileScore(`@set(strict=true) ${source}`), code);
     }
     expectDiagnostic(() => compileScore("@meter(@nope, 4)"), "E_UNDEFINED_NAME");
 });

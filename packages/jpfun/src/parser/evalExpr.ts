@@ -109,7 +109,7 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
         }
         if (ch === '"') {
             const close = findClosingQuote(source, pos, end);
-            if (close < 0) throw unexpected();
+            if (close < 0) throw Diagnostic.error.ExprIncomplete({ start, end: start + 1 });
             pos = close + 1;
             const text = parseString(source.slice(start, pos));
             if (typeof text === "string") return text;
@@ -132,6 +132,11 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
             if (nameEnd === pos + 1 || nameEnd < end && source[nameEnd] === "(") {
                 const call = readCall(source, pos, end);
                 if (!call) throw unexpected();
+                let named = false;
+                for (const arg of call.args) {
+                    if (arg.nameSpan) named = true;
+                    else if (named) throw Diagnostic.error.PosAfterNamedArg(call.name, arg.span);
+                }
                 if (!call.closeParenSpan) throw Diagnostic.error.UnterminatedCall(call.name, call.span);
                 pos = call.span.end;
                 return skip ? undefined : env.call(call);
