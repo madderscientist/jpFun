@@ -1,7 +1,7 @@
 import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, paramType, paramValue, primaryName, resolveArgType } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import { ParserContext } from "../../parser/parserContext.js";
+import { IDENT_RE, ParserContext } from "../../parser/parserContext.js";
 import type { CallArgumentInfo } from "../../parser/grammarType.js";
 
 class SetFunction extends ASTFunctionNode {
@@ -38,7 +38,7 @@ class SetFunction extends ASTFunctionNode {
         if (dot < 0) {
             if (Object.hasOwn(ParserContext.systemVariables, key)) return [key, ParserContext.systemVariables[key].type];
             // 表达式按词读名字，@my-var 是减法，这样的名字绑定了也读不出来
-            if (/^[a-z_]\w*$/.test(key)) return [key, undefined];
+            if (IDENT_RE.test(key)) return [key, undefined];
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_SET_INVALID_NAME",
                 "自定义变量名 [{key}] 须以字母或下划线开头，只含字母、数字和下划线；将被忽略",

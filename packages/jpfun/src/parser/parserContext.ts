@@ -4,7 +4,7 @@ import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../render/text.js";
 import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo, type CallInfo } from "./grammarType.js";
 import { isNonLineWhitespace } from "./preprocess.js";
 import { callArgName, readCall, trimRange } from "./parse-utils/call-utils.js";
-import { findClosingQuote, parseString } from "./parse-utils/string-utils.js";
+import { findClosingQuote, isQuotedString, parseString } from "./parse-utils/string-utils.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
@@ -13,6 +13,10 @@ import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionA
 
 // bool 字面量 严格要求小写
 export const BOOL_RE = /^(true|false)$/;
+/** 单段标识符（自定义变量名、形参名） */
+export const IDENT_RE = /^[A-Za-z_]\w*$/;
+/** string 参数中触发求值的 `@标识符` 前缀（可带 `.段`） */
+export const VAR_REF_PREFIX_RE = /^@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/;
 
 export const DEFAULT_FONT_SIZE = 18;
 export const DEFAULT_NUMBER_WEIGHT = 700;
@@ -493,15 +497,18 @@ export class ParserContext {
                 break;
             }
             case "string": {
-                // 以 " 开头且不止一个字符串，或以 @名字 开头时求值；单独的 @名字 未定义时仍是文字，兼容 @text(@foo)
-                const name = /^@[\w.]+/.exec(text)?.[0];
-                const expr = text[0] === '"' ? findClosingQuote(this.source, r.start, r.end) !== r.end - 1
-                    : name !== undefined && (name.length < text.length || this.getVariable(name.slice(1)) !== undefined);
-                if (!expr) return this.parseText(r);
+                // 以成对引号开头且后面还有内容，或以合法 @标识符 开头时求值；孤立引号、单独未定义 @名字 仍是文字
+                if (text[0] === '"') {
+                    const close = findClosingQuote(this.source, r.start, r.end);
+                    if (close < 0 || close === r.end - 1) return this.parseText(r);
+                    break;
+                }
+                const name = VAR_REF_PREFIX_RE.exec(text)?.[0];
+                if (!name || (name.length === text.length && this.getVariable(name.slice(1)) === undefined)) return this.parseText(r);
                 break;
             }
             case "content":
-                // 整段 @名字 且已定义时读取，类型检查与展开见下；未定义时按乐谱解析（M0）
+                // 整段 @名字 且已定义时读取，类型检查与展开见下；未定义时按乐谱解析
                 value = text[0] === "@" ? this.getVariable(text.slice(1)) : undefined;
                 if (value === undefined) return this.parseContent(r, required);
                 break;
@@ -544,7 +551,7 @@ export class ParserContext {
         s.span.start += r.start;
         s.span.end += r.start;
         this.diagnostics.push(s);
-        return text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
+        return isQuotedString(text) ? text.slice(1, -1) : text;
     }
 
     /** 表达式中的调用（evalExpr 的环境）：内置函数和内容变量产生的是乐谱而不是值 */

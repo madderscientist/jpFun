@@ -12,9 +12,14 @@ export function findClosingQuote(source: string, quotePos: number, end: number):
     } return -1;
 }
 
-/** 剥掉成对的双引号（若有）并解码编码/定界级转义（`\"`、`\\`、`\uXXXX`）；其余 `\X` 原样保留给具体函数解析 */
+/** 区间 `[start, end)` 是否恰好是单个完整的引号字符串 */
+export function isQuotedString(source: string, start = 0, end = source.length): boolean {
+    return source[start] === '"' && findClosingQuote(source, start, end) === end - 1;
+}
+
+/** 剥掉成对的双引号（仅当整段是单个引号字符串）并解码编码/定界级转义（`\"`、`\\`、`\uXXXX`）；其余 `\X` 原样保留给具体函数解析 */
 export function parseString(source: string): string | Diagnostic {
-    const quoted = source.length >= 2 && source.startsWith('"') && source.endsWith('"');
+    const quoted = isQuotedString(source);
     const raw = quoted ? source.slice(1, -1) : source;
     let diagnostic: Diagnostic | undefined;
     // 连同不完整转义一起匹配以便诊断；替换结果不会被再次扫描

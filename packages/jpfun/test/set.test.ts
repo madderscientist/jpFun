@@ -70,12 +70,20 @@ test("参数不是该类型的字面量时按表达式求值", () => {
     deepStrictEqual(compileScore("@set(a=80) @br(@a)").diagnostics.map(d => d.code), ["W_VALUE_TYPE"]);
 });
 
-test("文字参数只在像表达式时求值，歌词和 @名字 单独出现时保留原文", () => {
+test("文字参数只在像表达式时求值，语法糖歌词、非标识符 @ 和单独未定义 @名字 保留原文", () => {
     sameAs("@text(a+b)", '@text("a+b")');
+    sameAs('@text("abc)', String.raw`@text("\"abc")`);
+    sameAs('@text(")', String.raw`@text("\"")`);
     deepStrictEqual(compileValid("@page(barNumbering=(1)) 1").layout.pages[0].config.barNumbering, "(1)");
     sameAs("@text(@foo)", '@text("@foo")');
+    sameAs("@text(@1 abc)", '@text("@1 abc")');
     sameAs('@set(hold="x")\nN: 1 2\nL: @hold 二', "N: 1 2\nL: @hold 二");
-    sameAs('@set(hold="x") @voice({1 2}, , @hold)', "@voice({1 2}, , @hold)");
+    sameAs('@set(hold="x")\nN: 1 2\nL: @hold + "x"', 'N: 1 2\nL: @hold + "x"');
+    sameAs('@voice({1 2}, "主唱", "1"+"3")', '@voice({1 2}, "主唱", "13")');
+    sameAs(String.raw`@voice({1 2}, "主唱", "1\"+\"3")`, String.raw`N(主唱): 1 2` + "\n" + String.raw`L: "1\"+\"3"`);
+    sameAs('@set(hold="x") @voice({1 2}, , @hold, 副歌="1"+"3")', '@voice({1 2}, , "x", 副歌="13")');
+    sameAs('@set(hold="x") @voice({1 2}, , @ 你好)', '@voice({1 2}, , "@ 你好")');
+    sameAs('@set(hold="x") @voice({1 2}, , @@hold)', '@voice({1 2}, , "@@hold")');
     expectDiagnostic(() => compileScore('@text(@foo + "x")'), "E_UNDEFINED_NAME");  // 必选参数求值失败直接抛出
 });
 
