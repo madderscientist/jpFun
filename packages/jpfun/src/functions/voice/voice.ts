@@ -5,7 +5,7 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import { type CallArgumentInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { findRightParen, trimRange } from "../../parser/parse-utils/call-utils.js";
-import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { findClosingQuote, isQuotedString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -51,6 +51,7 @@ L: la la la
 ~~~
 换行结束当前行，行末加 \`\\\` 可续行；\`L:\` 中可直接使用逗号。`,
         allowExtraArgs: true,
+        extraArgType: "string" as const,
         args: [
             {
                 type: "content" as const,
@@ -108,19 +109,12 @@ L: la la la
         // 字符串收集
         const from = skipSpaces(source, pos, end);
         if (from >= end) return null;    // 没有内容了 不去糖
-        let lyric: SourceSpan;
-        // 双引号才是字符串，单引号不是
-        if (source[from] === '"') {
-            // 未闭合就不去糖，词法层每次击键都跑，不能抛
-            const close = findClosingQuote(source, from, end);
-            if (close < 0) return null;
-            lyric = { start: from, end: close + 1 };
-        } else {
-            // 没有引号的 以换行符为界切分 预处理已经跳过了转义的换行符了
-            let close = from;
-            while (close < end && source[close] !== "\n") close++;
-            lyric = { start: from, end: close };
-        }
+        // 整条歌词恰为单个配对引号字符串（可跨行，闭引号后同行仅空白）时按引号截断，否则按整行读到 \n
+        const close = source[from] === '"' ? findClosingQuote(source, from, end) : -1;
+        const after = close >= 0 ? skipSpaces(source, close + 1, end) : -1;
+        let lyricEnd = close >= 0 && (after >= end || source[after] === "\n") ? close + 1 : from;
+        if (lyricEnd === from) while (lyricEnd < end && source[lyricEnd] !== "\n") lyricEnd++;
+        const lyric: SourceSpan = { start: from, end: lyricEnd };
         const node: GrammarSugarNode = {
             kind: "sugar",
             data: { lyric, name },
@@ -270,7 +264,7 @@ L: la la la
     lyricTokenSpan(row: number, index: number): SourceSpan | undefined {
         this.cachedLyricSpans ??= this.lyricSources.map(({ source, lyric, span }) => {
             const { start, end } = trimRange(source, span.start, span.end);
-            const quoted = end - start >= 2 && source[start] === '"' && source[end - 1] === '"';
+            const quoted = isQuotedString(source, start, end);
             const base = start + (quoted ? 1 : 0), raw = source.slice(base, end - (quoted ? 1 : 0));
             const offsets: number[] = [];
             let c = 0;
@@ -343,18 +337,23 @@ L: la la la
         args.delete("lyricrowgap");
 
         this.lyrics = [];
-        // 剩下的都是歌词：文字，不求值；参数表的键已转小写，歌词行名要从源码取回原始大小写
-        for (const [key, { nameSpan, valueSpan }] of args as Map<string | number, CallArgumentInfo>) {
-            const name = nameSpan ? ctx.source.slice(nameSpan.start, nameSpan.end) : key;
-            const lyric = ctx.parseText(valueSpan);
+        for (const [key, value] of args) {
+            if (typeof value === "string") {
+                this.addLyric(key, value, ctx.callNode?.args[key as number]?.valueSpan ?? null, ctx);
+                continue;
+            }
+            const arg = value as CallArgumentInfo;
+            // 参数表的键已转小写，歌词行名要从源码取回原始大小写
+            const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
+            const lyric = ctx.parseArgWithType(arg.valueSpan, "string");
             if (lyric === null) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
                     "@voice 的歌词参数值解析失败, 参数[{key}]将被忽略",
-                    valueSpan,
+                    arg.valueSpan,
                     { key: name },
                 ));
-            } else this.addLyric(name, lyric, valueSpan, ctx);
+            } else this.addLyric(name, lyric as string, arg.valueSpan, ctx);
         }
     }
 
