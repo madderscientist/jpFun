@@ -1,6 +1,6 @@
 {
   "name": "@jpfun/editor-tools",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Host-independent editor utilities for jpFun",
   "type": "module",
   "main": "./dist/index.js",
@@ -31,7 +31,7 @@
   "peerDependencies": { "jpfun": "workspace:^" },
   "devDependencies": {
     "jpfun": "workspace:*",
-    "tsx": "^4.23.13",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "keywords": [

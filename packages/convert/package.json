@@ -33,7 +33,7 @@
     "@types/node": "^26.6.11",
     "@xmldom/xmldom": "^0.9.12",
     "esbuild": "^0.28.2",
-    "tsx": "^4.23.13",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "keywords": [
