@@ -69,12 +69,13 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
             const op = LEVELS[level].find(op => pos + op.length <= end && source.startsWith(op, pos));
             if (!op) return left;
             pos += op.length;
-            // || 遇 true、&& 遇 false 时结果已定，跳过右侧，left 即结果
-            const lazy = !skip && (op === "||" && left === true || op === "&&" && left === false);
+            // || 遇 true、&& 遇 false 时结果已定，跳过右侧；左侧不是布尔时也跳过右侧，再报错
+            const lazy = !skip && (op === "||" || op === "&&") && left !== (op === "&&");
             if (lazy) skip++;
             const right = binary(level + 1);
             if (lazy) skip--;
-            else if (!skip) left = operate(op, left, right, { start, end: pos }, env);
+            if (lazy && typeof left !== "boolean") throw Diagnostic.error.OperandType(op, typeOf(left), { start, end: pos });
+            if (!lazy && !skip) left = operate(op, left, right, { start, end: pos }, env);
         }
     };
 
@@ -150,11 +151,10 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
         // 与 M0 的推断一致：先按数字，再按长度
         const value = Number(word);
         if (Number.isFinite(value)) return value;
+        if (!Number.isNaN(value)) throw Diagnostic.error.InvalidResult({ start, end: pos });
         const length = parseLength(word);
-        if (!(length instanceof Diagnostic)) return length;
-        length.span.start += start;
-        length.span.end += start;
-        throw length;
+        if (length instanceof Diagnostic) throw Diagnostic.error.InvalidLength(word, { start, end: pos });
+        return length;
     };
 
     // 必须消费整个区间，如 `1 2` 剩下的 2 报错

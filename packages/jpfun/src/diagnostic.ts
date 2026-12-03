@@ -169,6 +169,12 @@ const errors = {
             "E_INVALID_RESULT",
             "运算结果不是有限数（除以零或溢出）", span
         ),
+    InvalidLength: (value: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_INVALID_LENGTH",
+            '无效的长度值: "{value}"；单位仅支持 px 和 em', span,
+            { value }
+        ),
     BreakInsideEvent: (span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_BREAK_INSIDE_EVENT",

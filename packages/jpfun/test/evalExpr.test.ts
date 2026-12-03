@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual, throws } from "node:assert";
 
-import type { Diagnostic } from "../src/diagnostic.js";
+import { ErrorDiagnostic, type Diagnostic } from "../src/diagnostic.js";
 import { evalExpr } from "../src/parser/evalExpr.js";
 import type { CallInfo } from "../src/parser/grammarType.js";
 import type { LengthValue } from "../src/parser/types.js";
@@ -31,10 +31,10 @@ function equal(cases: [string, unknown][]) {
     for (const [source, value] of cases) deepStrictEqual(ev(source), value, source);
 }
 
-/** 求值失败：核对诊断代码与出错区间的原文 */
+/** 求值失败：核对均为 ErrorDiagnostic、诊断代码与出错区间的原文 */
 function fails(source: string, code: string, at: string) {
     throws(() => ev(source), (e: Diagnostic) => {
-        deepStrictEqual([e.code, source.slice(e.span.start, e.span.end)], [code, at], source);
+        deepStrictEqual([e instanceof ErrorDiagnostic, e.code, source.slice(e.span.start, e.span.end)], [true, code, at], source);
         return true;
     });
 }
@@ -67,6 +67,9 @@ test("短路：被跳过的一侧照常检查语法，但不读名字、不调�
         deepStrictEqual(ev(source, env), value, source);
     deepStrictEqual(env.calls, []);
     fails("1 || true", "E_OPERAND_TYPE", "1 || true");
+    fails("1 && @nope", "E_OPERAND_TYPE", "1 && @nope");
+    throws(() => ev("1 || @f()", env), (e: Diagnostic) => e instanceof ErrorDiagnostic && e.code === "E_OPERAND_TYPE");
+    deepStrictEqual(env.calls, []);
     fails("true && 1", "E_OPERAND_TYPE", "true && 1");
     fails("false && (1 +)", "E_EXPR_INCOMPLETE", ")");
     fails("false && @f(1", "E_UNTERMINATED_CALL", "@f(1");
@@ -128,7 +131,7 @@ test("错误：诊断代码与区间", () => {
     fails("1 / 0", "E_INVALID_RESULT", "1 / 0");
     fails("1em / 0px", "E_INVALID_RESULT", "1em / 0px");
     fails("1e308 * 10", "E_INVALID_RESULT", "1e308 * 10");
-    fails("1e999", "W_INVALID_LENGTH", "1e999");
-    fails("1e3px", "W_INVALID_LENGTH", "1e3px");
-    fails("2 + 1pt", "W_INVALID_LENGTH_UNIT", "pt");
+    fails("1e999", "E_INVALID_RESULT", "1e999");
+    fails("1e3px", "E_INVALID_LENGTH", "1e3px");
+    fails("2 + 1pt", "E_INVALID_LENGTH", "1pt");
 });
