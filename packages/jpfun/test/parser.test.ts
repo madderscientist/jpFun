@@ -103,6 +103,10 @@ test("readCall locates first top-level equals, resets at commas and preserves em
         [[null, ""], ["a", "b=c"], [null, '"k=v"'], [null, "@g(k=v)"], [null, "{k=v,(}"], [null, "=x=y"], ["key", '"a=b"']],
     );
     deepStrictEqual(call.closeParenSpan, undefined);
+    // 比较运算符中的 = 不分隔参数名，且不越过 end
+    const compare = "@f(a==1, b!=2, c<=3, d>=4, k=1==1)";
+    deepStrictEqual(readCall(compare, 0, compare.length)!.args.map(arg => arg.nameSpan && compare.slice(arg.nameSpan.start, arg.nameSpan.end)), [undefined, undefined, undefined, undefined, "k"]);
+    deepStrictEqual(readCall("@f(a==1)", 0, 5)!.args[0].nameSpan, { start: 3, end: 4 });
     for (const empty of ["@f()", "@f( )", "@f(", "@f( "]) {
         deepStrictEqual(readCall(empty, 0, empty.length)?.args, [], empty);
     }

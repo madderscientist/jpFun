@@ -18,7 +18,7 @@ const CALL_NAME_CHAR_RE = /[A-Za-z0-9_./-]/;
  *   - 正确处理字符串字面量（支持转义）
  *   - 支持嵌套小括号 `(...)`，但被大括号 `{...}` 包裹的小括号不会影响外层匹配
  *   - 忽略大括号内的小括号深度变化
- * - 在顶层小括号内以逗号分割参数，同时记录每个参数的首个顶层 `=` 及其在 `source` 中的起始/结束位置
+ * - 在顶层小括号内以逗号分割参数，同时记录每个参数的首个顶层 `=`（不含 `==` `!=` `<=` `>=`）及其在 `source` 中的起始/结束位置
  * - 若找到匹配右括号，记录 closeParenSpan；否则在 end 处结束，让上层决定诊断/恢复策略
  */
 export function readCall(source: string, atPos: number, end: number): CallInfo | null {
@@ -86,7 +86,9 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
             lastCommaPos = i + 1;
             equals = -1;
         } else if (ch === "=" && equals === -1 && parenDepth === 1 && braceDepth === 0) {
-            equals = i;
+            // == != <= >= 是比较运算符，不是参数名的分隔
+            if (i + 1 < end && source[i + 1] === "=") i++;
+            else if (!"!<>".includes(source[i - 1])) equals = i;
         }
     }
 
