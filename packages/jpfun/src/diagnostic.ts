@@ -141,6 +141,34 @@ const errors = {
             "展开内容变量时嵌套超过 {max} 层，可能是内容引用了自己", span,
             { max }
         ),
+    ExprSyntax: (token: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_EXPR_SYNTAX",
+            '表达式中不能出现 "{token}"；文字请加引号', span,
+            { token }
+        ),
+    ExprIncomplete: (span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_EXPR_INCOMPLETE",
+            "表达式不完整：缺少操作数或右括号", span
+        ),
+    UndefinedName: (name: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_UNDEFINED_NAME",
+            "@{name} 未定义；变量请先 @set，文字请加引号", span,
+            { name }
+        ),
+    OperandType: (op: string, types: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_OPERAND_TYPE",
+            "{op} 不能用于 {types}", span,
+            { op, types }
+        ),
+    InvalidResult: (span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_INVALID_RESULT",
+            "运算结果不是有限数（除以零或溢出）", span
+        ),
     BreakInsideEvent: (span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_BREAK_INSIDE_EVENT",

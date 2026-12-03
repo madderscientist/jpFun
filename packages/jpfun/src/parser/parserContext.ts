@@ -8,6 +8,7 @@ import { findClosingQuote, parseString } from "./parse-utils/string-utils.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
+import { typeOf } from "./evalExpr.js";
 import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgDef, FunctionArgs, ASTLabelNode, paramType, paramValue, ASTTextNode, primaryName, resolveArgDef, resolveArgType } from "../functions/ASTtypes.js";
 
 // bool 字面量 严格要求小写
@@ -478,7 +479,7 @@ export class ParserContext {
         const value = this.source[r.start] === "@" ? this.getVariable(this.source.slice(r.start + 1, r.end)) : undefined;
         if (value !== undefined) {
             if (!type) return value;
-            const t = value.unit ? "length" : value.end ? "content" : typeof value;
+            const t = typeOf(value);
             if (t !== type) {
                 this.diagnostics.push(Diagnostic.warning.ValueType(this.source.slice(r.start, r.end), t, type, r));
                 return null;
