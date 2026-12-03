@@ -153,7 +153,7 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
         if (Number.isFinite(value)) return value;
         if (!Number.isNaN(value)) throw Diagnostic.error.InvalidResult({ start, end: pos });
         const length = parseLength(word);
-        if (length instanceof Diagnostic) throw Diagnostic.error.InvalidLength(word, { start, end: pos });
+        if (!length) throw Diagnostic.error.InvalidLength(word, { start, end: pos });
         return length;
     };
 

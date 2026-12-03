@@ -129,6 +129,12 @@ const errors = {
             "@{name} 不是函数，不能调用；读取请在参数中写 @{name}", span,
             { name }
         ),
+    ValueType: (ref: string, actual: string, expected: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_VALUE_TYPE",
+            "{ref} 的类型是 {actual}，此处需要 {expected}", span,
+            { ref, actual, expected }
+        ),
     UnknownLabel: (labelName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_UNKNOWN_LABEL",
@@ -174,6 +180,12 @@ const errors = {
             "E_INVALID_LENGTH",
             '无效的长度值: "{value}"；单位仅支持 px 和 em', span,
             { value }
+        ),
+    NoValue: (functionName: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_NO_VALUE",
+            "@{fn}(...) 没有值，不能用在表达式中", span,
+            { fn: functionName }
         ),
     BreakInsideEvent: (span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -223,30 +235,6 @@ const warnings = {
             "W_UNKNOWN_ARG",
             "函数 @{fn} 没有名为 {arg} 的参数；该参数将被忽略", span,
             { fn: functionName, arg: formatArg(argumentName) }
-        ),
-    InvalidNumber: (value: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_NUMBER",
-            '无效的数字: "{value}"；将使用默认值(若存在)', span,
-            { value }
-        ),
-    InvalidBoolean: (value: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_BOOL",
-            '无效的布尔值: "{value}": 应为 \'true\' 或 \'false\'；将使用默认值(若存在)', span,
-            { value }
-        ),
-    InvalidLength: (value: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_LENGTH",
-            '无效的长度值: "{value}"；请提供有效的长度值，例如 "10px" 或 "2em"；将使用默认值(若存在)', span,
-            { value }
-        ),
-    InvalidLengthUnit: (unit: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_LENGTH_UNIT",
-            '无效的长度单位: "{unit}"；仅支持 "px" 和 "em"；请检查函数参数或变量定义；将使用默认值(若存在)', span,
-            { unit }
         ),
     InvalidContent: (span: SourceSpan) =>
         new WarningDiagnostic(
