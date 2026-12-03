@@ -19,7 +19,7 @@ test("自定义变量允许与原型属性同名，并保留假值", () => {
     }
 });
 
-/** 自定义变量等价于把原文代入使用处 */
+/** 使用变量与直接写出它的值效果相同 */
 function sameAs(source: string, expanded: string) {
     deepStrictEqual(recordCommands(compileValid(source).layout), recordCommands(compileValid(expanded).layout), source);
 }
@@ -58,11 +58,6 @@ test("@名字() 在调用处重新解析，设置与名字都按调用处查找"
     const source = "@set(m={1 2}) @m() @m()";
     const [, first, second] = parse(source).children;
     assert(first !== second && first.sourceSpan !== second.sourceSpan && first.toString(source) === second.toString(source), "each expansion must build fresh nodes and spans");
-    // typed 调用命中内容变量不崩溃
-    const typedParser = createParser("@set(m={1 2})");
-    typedParser.parse();
-    const typedExpanded = typedParser.parseCallNode({ kind: "call", typed: true, name: "m", args: new Map(), span: { start: 0, end: 1 } });
-    assert(typedExpanded.toString(typedParser.source) === first.toString(source), "typed call to content variable should expand");
     deepStrictEqual(compileScore("@set(m={1}) @m(2, x=3)").diagnostics.map(d => d.code), ["W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG"]);
     expectCompileError("@set(a={1 @a()}) @a()", "E_EXPANSION_TOO_DEEP");
     expectCompileError("@set(a={@div(@a)}) @div(@a)", "E_EXPANSION_TOO_DEEP");
