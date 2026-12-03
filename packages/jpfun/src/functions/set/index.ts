@@ -1,4 +1,4 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, paramType, primaryName, resolveArgType } from "../ASTtypes.js";
+import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, paramType, paramValue, primaryName, resolveArgType } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext } from "../../parser/parserContext.js";
@@ -16,14 +16,14 @@ class SetFunction extends ASTFunctionNode {
 接受命名参数，可一次设置多项：
 - **系统选项**：如 \`fontsize=20\` 将字号设为 20px，\`strict=true\` 开启严格模式
 - **函数默认参数**：按 \`函数主名.参数名=值\` 书写，例如 \`note.octave=5\`、\`note.color=#f00\`；显式传参优先
-- **自定义变量**：其余名字记下值的原文，如 \`@set(gap=2em, motif={1 2 3})\`。值只能是数字、长度、布尔、\`"文字"\`、\`{乐谱}\` 或已定义的 \`@名字\`，其他写法（如 \`#f00\`）须加引号。参数整段写 \`@gap\` 时读取，也能读系统选项和函数参数的当前值（如 \`@fontsize\`、\`@note.octave\`），类型必须与参数一致（如长度参数只接受 \`2em\` 这样的长度）；值为 \`{…}\` 的可写 \`@motif()\` 在调用处展开为乐谱，其他变量不能调用。名字不能与内置函数相同
+- **自定义变量**：其余名字定义变量，如 \`@set(gap=2em, motif={1 2 3})\`。值的写法决定类型：数字、长度、布尔、\`"文字"\`、\`{乐谱}\`，或已定义的 \`@名字\`（复制它当时的值）；其他写法（如 \`#f00\`）须加引号。参数整段写 \`@gap\` 时读取，也能读系统选项和函数参数的当前值（如 \`@fontsize\`、\`@note.octave\`），类型必须与参数一致，不做转换。\`{…}\` 变量用 \`@motif()\` 或整段传给内容参数展开，每次都在展开处重新解析；其他变量不能调用。名字不能与内置函数（含别名）相同
 
 设置从当前位置起生效，限于当前作用域及其子作用域；离开内容块后恢复外层设置。它按源码作用域解析，与演奏时间无关。`,
         allowExtraArgs: true,
         args: []
     };
 
-    /** 值的类型由目标参数决定：`函数名.参数名` 查该函数的声明，无点号的是内置变量或自定义变量（无类型） */
+    /** 值的类型由目标参数决定：`函数名.参数名` 查该函数的声明，无点号的是系统变量；自定义变量返回 undefined，按写法推断 */
     private static resolveTarget(ctx: ParserContext, key: string, nameSpan: SourceSpan): [string, paramType | undefined] | null {
         const dot = key.lastIndexOf(".");
         if (dot < 0 && ctx.functions.has(key)) {
@@ -59,7 +59,8 @@ class SetFunction extends ASTFunctionNode {
         return [`${primaryName(def)}.${argName}`.toLowerCase(), type];
     }
 
-    args: FunctionArgs = new Map();
+    /** 内容变量的值是未展开的原文区间 */
+    args = new Map<string, paramValue | SourceSpan>();
 
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
@@ -95,7 +96,7 @@ class SetFunction extends ASTFunctionNode {
         return `@set(${Array.from(this.args, ([key, value]) => {
             const text = typeof value === "string" ? quoteSourceString(value)
                 : value && typeof value === "object" && "unit" in value ? `${value.value}${value.unit}`
-                : value && typeof value === "object" && "start" in value && "end" in value ? source.slice(value.start as number, value.end as number)
+                : value && typeof value === "object" && "end" in value ? source.slice(value.start, value.end)
                 : value;
             return `${key}=${text}`;
         }).join(", ")})`;

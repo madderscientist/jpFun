@@ -70,8 +70,6 @@ export class ParserContext {
     labelableNodes: (ASTFunctionNode | null)[];
     /** 本层开始时 labelableNodes 的长度：本层的标签只能绑定其后登记的承载者 */
     private readonly labelFloor: number;
-    /** 当前调用开始时 labelableNodes 的长度，避免同次调用中先解析的 content 参数污染后续 label 查找 */
-    private labelCutoff?: number;
 
     /** 当前正在实例化的显式函数调用节点，供构造函数按需读取原始参数区间 */
     callNode?: GrammarCallNodeRaw;
@@ -411,7 +409,8 @@ export class ParserContext {
             const value = this.getVariable(name);
             // 只有内容变量（原文区间）能调用：在调用处重新解析，每次得到全新的节点
             if (value?.end) {
-                if (!callNode.typed) for (const [i, arg] of callNode.args.entries()) {
+                // 语法糖只产生内置函数名，走到这里的一定是普通调用
+                for (const [i, arg] of (callNode as GrammarCallNodeRaw).args.entries()) {
                     this.diagnostics.push(arg.nameSpan
                         ? Diagnostic.warning.UnknownArg(callNode.name, this.source.slice(arg.nameSpan.start, arg.nameSpan.end), arg.span)
                         : Diagnostic.warning.TooManyPosArgs(callNode.name, 0, i + 1, arg.valueSpan));
@@ -433,33 +432,29 @@ export class ParserContext {
         // 用实际传参查询定义
         if (!callNode.typed) {
             const args: FunctionArgs = new Map();
-            const prevCutoff = this.labelCutoff;
-            this.labelCutoff = this.labelableNodes.length;
-            try {
-                for (let i = 0; i < callNode.args.length; i++) {
-                    const arg: CallArgumentInfo = callNode.args[i];
-                    const name = callArgName(this.source, arg);
-                    const type = resolveArgType(def, name, i);
-                    const key = name ?? i;
-                    if (type === void 0) {
-                        if (!def.allowExtraArgs) {
-                            this.diagnostics.push(name ?
-                                Diagnostic.warning.UnknownArg(
-                                    callNode.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span
-                                ) :
-                                Diagnostic.warning.TooManyPosArgs(
-                                    callNode.name, defArgs.filter(arg => !arg.namedOnly).length, i + 1, arg.valueSpan
-                                )
-                            );
-                        } else args.set(key, arg);
-                        continue;
-                    }
-                    const required = resolveArgDef(def, name, i)?.default === null;
-                    const value = this.parseArgWithType(arg.valueSpan, type, undefined, required);
-                    if (value !== null) args.set(key, value);
+            // 标签参数只找本次调用之前登记的承载者，不被先解析的内容参数污染
+            const labelCutoff = this.labelableNodes.length;
+            for (let i = 0; i < callNode.args.length; i++) {
+                const arg: CallArgumentInfo = callNode.args[i];
+                const name = callArgName(this.source, arg);
+                const type = resolveArgType(def, name, i);
+                const key = name ?? i;
+                if (type === void 0) {
+                    if (!def.allowExtraArgs) {
+                        this.diagnostics.push(name ?
+                            Diagnostic.warning.UnknownArg(
+                                callNode.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span
+                            ) :
+                            Diagnostic.warning.TooManyPosArgs(
+                                callNode.name, defArgs.filter(arg => !arg.namedOnly).length, i + 1, arg.valueSpan
+                            )
+                        );
+                    } else args.set(key, arg);
+                    continue;
                 }
-            } finally {
-                this.labelCutoff = prevCutoff;
+                const required = resolveArgDef(def, name, i)?.default === null;
+                const value = this.parseArgWithType(arg.valueSpan, type, labelCutoff, required);
+                if (value !== null) args.set(key, value);
             }
             this.callNode = callNode;
             return new callFNClass(callNode.span, args, this, null);
@@ -471,10 +466,12 @@ export class ParserContext {
 
     /**
      * 根据参数类型解析参数值；type 省略时按字面量自动推断（内容块返回未展开的原文区间）
-     * funcStart 供直接调用方按源码起点截断标签查找；调用路径自动按调用前 labelableNodes 长度截断
+     * labelCutoff 是标签查找的上界（labelableNodes 的下标），省略时查全部已登记的承载者
      * required 的 content 解析失败时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
      */
-    parseArgWithType(span: SourceSpan, type?: paramType, funcStart?: number, required = false): paramValue | null {
+    parseArgWithType(span: SourceSpan, type: paramType, labelCutoff?: number, required?: boolean): paramValue | null;
+    parseArgWithType(span: SourceSpan, type?: paramType): paramValue | SourceSpan | null;
+    parseArgWithType(span: SourceSpan, type?: paramType, labelCutoff?: number, required = false): paramValue | SourceSpan | null {
         const r = trimRange(this.source, span.start, span.end);
         if (r.start >= r.end) return null; // 纯空白参数视为未提供
         // 整个参数是 `@名字` 时读取变量：有目标类型时严格校验，无目标类型时原样返回
@@ -490,7 +487,7 @@ export class ParserContext {
         }
         if (!type) {
             const ch = this.source[r.start];
-            if (ch === "{") return readBrace(this.source, r.start, r.end) === r.end - 1 ? r as any : null;
+            if (ch === "{") return readBrace(this.source, r.start, r.end) === r.end - 1 ? r : null;
             const raw = this.source.slice(r.start, r.end);
             type = ch === '"' ? (findClosingQuote(this.source, r.start, r.end) === r.end - 1 ? "string" : undefined)
                 : BOOL_RE.test(raw) ? "boolean"
@@ -519,17 +516,15 @@ export class ParserContext {
                 }
             case "content":
                 return this.parseContent(r, required);
-            case "label": {
-                const cutoff = funcStart === undefined ? (this.labelCutoff ?? this.labelableNodes.length) : this.labelableNodes.length;
-                for (let i = cutoff - 1; i >= 0; i--) {
+            case "label":
+                // 从后向前查找以支持标签覆盖
+                for (let i = (labelCutoff ?? this.labelableNodes.length) - 1; i >= 0; i--) {
                     const node = this.labelableNodes[i];
                     if (!node) continue;    // 边界标记不参与按名查找
-                    if (funcStart !== undefined && node.sourceSpan.start >= funcStart) continue;
                     if (node.label == text) return node;   // 标签需要严格匹配
                 }
                 // 没找到标签，报错
                 throw Diagnostic.error.UnknownLabel(text, r);
-            }
             case "length":
                 const l = parseLength(text);
                 if (l instanceof Diagnostic) {
