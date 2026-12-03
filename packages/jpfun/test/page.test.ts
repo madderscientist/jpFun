@@ -143,7 +143,7 @@ test("默认页面与配置归一化", () => {
     }
     const infiniteFill = compileScore(`@page(fillRatio=Infinity) 1`);
     assert(infiniteFill.layout.pages[0].config.fillRatio === DEFAULT_PAGE_CONFIG.fillRatio
-        && infiniteFill.diagnostics.some(item => item.code === "W_INVALID_NUMBER"),
+        && infiniteFill.diagnostics.some(item => item.code === "E_EXPR_SYNTAX"),
         "page declarations must diagnose non-finite numbers and use the default");
 });
 
@@ -522,7 +522,7 @@ test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () 
     expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
     assert(compileValid("{1 @page(justify=false) 2}").layout.pages.length === 2, "ordinary blocks support page");
     deepStrictEqual(compileScore("@pb() @pagebreak()").diagnostics.map(d => d.code), ["W_UNKNOWN_FUNCTION", "W_UNKNOWN_FUNCTION"]);
-    for (const [source, code] of [["1 @page(justify=invalid) 2", "W_INVALID_BOOL"], ["1 @page(once=invalid) 2", "W_INVALID_BOOL"]]) {
+    for (const [source, code] of [["1 @page(justify=invalid) 2", "E_EXPR_SYNTAX"], ["1 @page(once=invalid) 2", "E_EXPR_SYNTAX"]]) {
         assert(compileScore(source).diagnostics.some(item => item.code === code), source);
     }
 });

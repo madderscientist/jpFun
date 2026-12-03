@@ -12,13 +12,13 @@ import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
 import { assert, createParser, expectDiagnostic, parse } from "./helpers.js";
 
 test("numeric arguments reject infinities and overflowing lengths", () => {
-    for (const value of ["Infinity", "-Infinity", "1e309"]) {
+    for (const [value, code] of [["Infinity", "E_EXPR_SYNTAX"], ["-Infinity", "E_EXPR_SYNTAX"], ["1e309", "E_INVALID_RESULT"]]) {
         const result = compileScore(`@div(1, ${value})`);
-        assert(result.diagnostics.some(item => item.code === "W_INVALID_NUMBER"), "non-finite numbers must be diagnosed");
+        assert(result.diagnostics.some(item => item.code === code), "non-finite numbers must be diagnosed");
         assert(result.lowering.duration.equals(1, 2), "invalid count must fall back to one division");
     }
     const result = compileScore(`@set(fontsize=${"9".repeat(309)}px) 1`);
-    assert(result.diagnostics.some(item => item.code === "W_INVALID_LENGTH"), "overflowing length must be diagnosed");
+    assert(result.diagnostics.some(item => item.code === "E_INVALID_LENGTH"), "overflowing length must be diagnosed");
     assert(result.layout.objects.every(node => Number.isFinite(node.box.w) && Number.isFinite(node.box.x)), "fallback geometry must be finite");
     for (const source of ["@div(1, 1024)", "@dot(1, 1024)", "@dot(@dot(1, 800), 800)"]) {
         throws(() => compileScore(source), RangeError, "finite counts must not hang when fraction arithmetic overflows");
@@ -63,7 +63,7 @@ test("CRLF 行尾注释不吞掉 CR 之后的源码跨度", () => {
     deepStrictEqual(result.maskedSource, `1${" ".repeat(source.indexOf("\n") - 1)}\n@div(1, nope)`);
     const { syntax } = analyzeScoreSyntax(source);
     deepStrictEqual(syntax.calls[0].span.start, source.indexOf("@div"));
-    const diagnostic = compileScore(source).diagnostics.find(item => item.code === "W_INVALID_NUMBER")!;
+    const diagnostic = compileScore(source).diagnostics.find(item => item.code === "E_EXPR_SYNTAX")!;
     deepStrictEqual(diagnostic.span, { start: source.indexOf("nope"), end: source.indexOf("nope") + 4 });
 });
 

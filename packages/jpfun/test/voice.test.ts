@@ -297,7 +297,7 @@ test("歌词间距参数不占位置、覆盖同名歌词行，函数式行名�
     strictEqual(node.lyricGap, 18);
 
     const invalid = compileScore(`@voice({1 2}, , "一 二", lyricGap=啊 啊)`);
-    assert(invalid.diagnostics.some(item => item.code === "W_INVALID_LENGTH"), "a lyric named like the parameter must warn");
+    assert(invalid.diagnostics.some(item => item.code === "E_EXPR_SYNTAX"), "a lyric named like the parameter must warn");
     strictEqual((invalid.ast.content[0] as VoiceFunction).lyrics.length, 1);
 
     const source = `@set(voice.lyricGap=1em, voice.lyricRowGap=-2px)\nN: 1 2\nL: 一 二\nL(Male): 三 四`;

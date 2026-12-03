@@ -1,14 +1,14 @@
 import { deSugarAtomFunction, LengthValue, SourceSpan } from "./types.js";
 import { Diagnostic } from "../diagnostic.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../render/text.js";
-import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo } from "./grammarType.js";
+import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo, type CallInfo } from "./grammarType.js";
 import { isNonLineWhitespace } from "./preprocess.js";
 import { callArgName, readCall, trimRange } from "./parse-utils/call-utils.js";
 import { findClosingQuote, parseString } from "./parse-utils/string-utils.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
-import { typeOf } from "./evalExpr.js";
+import { evalExpr, typeOf } from "./evalExpr.js";
 import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgDef, FunctionArgs, ASTLabelNode, paramType, paramValue, ASTTextNode, primaryName, resolveArgDef, resolveArgType } from "../functions/ASTtypes.js";
 
 // bool 字面量 严格要求小写
@@ -466,57 +466,45 @@ export class ParserContext {
     }
 
     /**
-     * 根据参数类型解析参数值；type 省略时按字面量自动推断（内容块返回未展开的原文区间）
+     * 根据参数类型解析参数值：先按该类型的字面量解析，不是字面量时按表达式求值，结果类型须与参数一致（规范 §6）
+     * type 省略时（any）直接求值，内容值返回未展开的原文区间
      * labelCutoff 是标签查找的上界（labelableNodes 的下标），省略时查全部已登记的承载者
-     * required 的 content 解析失败时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
+     * required 的参数解析失败或类型不符时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
      */
     parseArgWithType(span: SourceSpan, type: paramType, labelCutoff?: number, required?: boolean): paramValue | null;
     parseArgWithType(span: SourceSpan, type?: paramType): paramValue | SourceSpan | null;
     parseArgWithType(span: SourceSpan, type?: paramType, labelCutoff?: number, required = false): paramValue | SourceSpan | null {
         const r = trimRange(this.source, span.start, span.end);
         if (r.start >= r.end) return null; // 纯空白参数视为未提供
-        // 整个参数是 `@名字` 时读取变量：有目标类型时严格校验，无目标类型时原样返回
-        const value = this.source[r.start] === "@" ? this.getVariable(this.source.slice(r.start + 1, r.end)) : undefined;
-        if (value !== undefined) {
-            if (!type) return value;
-            const t = typeOf(value);
-            if (t !== type) {
-                this.diagnostics.push(Diagnostic.warning.ValueType(this.source.slice(r.start, r.end), t, type, r));
-                return null;
-            }
-            return t === "content" ? this.parseContent(value, required, r) : value;
-        }
-        if (!type) {
-            const ch = this.source[r.start];
-            if (ch === "{") return readBrace(this.source, r.start, r.end) === r.end - 1 ? r : null;
-            const raw = this.source.slice(r.start, r.end);
-            type = ch === '"' ? (findClosingQuote(this.source, r.start, r.end) === r.end - 1 ? "string" : undefined)
-                : BOOL_RE.test(raw) ? "boolean"
-                : Number.isFinite(Number(raw)) ? "number"
-                : parseLength(raw) instanceof Diagnostic ? undefined : "length";
-            if (!type) return null;
-        }
-        const start = r.start, end = r.end;
-        // 类型匹配
-        const text = (type === "content") ? '' : this.source.slice(start, end);
+        const text = this.source.slice(r.start, r.end);
+        let value: any;
         switch (type) {
-            case "number":
+            case "number": {
                 const num = Number(text);
-                if (!Number.isFinite(num)) {    // NaN or Infinity 的判断
-                    this.diagnostics.push(
-                        Diagnostic.warning.InvalidNumber(text, r)
-                    ); return null;
-                } return num;
+                if (Number.isFinite(num)) return num;
+                break;
+            }
             case "boolean":
-                if (BOOL_RE.test(text)) {
-                    return text === "true";
-                } else {
-                    this.diagnostics.push(
-                        Diagnostic.warning.InvalidBoolean(text, r)
-                    ); return null;
-                }
+                if (BOOL_RE.test(text)) return text === "true";
+                break;
+            case "length": {
+                const length = parseLength(text);
+                if (length) return length;
+                break;
+            }
+            case "string": {
+                // 以 " 开头且不止一个字符串，或以 @名字 开头时求值；单独的 @名字 未定义时仍是文字，兼容 @text(@foo)
+                const name = /^@[\w.]+/.exec(text)?.[0];
+                const expr = text[0] === '"' ? findClosingQuote(this.source, r.start, r.end) !== r.end - 1
+                    : name !== undefined && (name.length < text.length || this.getVariable(name.slice(1)) !== undefined);
+                if (!expr) return this.parseText(r);
+                break;
+            }
             case "content":
-                return this.parseContent(r, required);
+                // 整段 @名字 且已定义时读取，类型检查与展开见下；未定义时按乐谱解析（M0）
+                value = text[0] === "@" ? this.getVariable(text.slice(1)) : undefined;
+                if (value === undefined) return this.parseContent(r, required);
+                break;
             case "label":
                 // 从后向前查找以支持标签覆盖
                 for (let i = (labelCutoff ?? this.labelableNodes.length) - 1; i >= 0; i--) {
@@ -526,23 +514,44 @@ export class ParserContext {
                 }
                 // 没找到标签，报错
                 throw Diagnostic.error.UnknownLabel(text, r);
-            case "length":
-                const l = parseLength(text);
-                if (l instanceof Diagnostic) {
-                    l.span.start += start;
-                    l.span.end += start;
-                    this.diagnostics.push(l);
-                    return null;
-                } return l;
-            case "string":
-                const s = parseString(text);
-                if (s instanceof Diagnostic) {
-                    s.span.start += start;
-                    s.span.end += start;
-                    this.diagnostics.push(s);
-                    return text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
-                } return s;
         }
+        // 不是该类型的字面量：按表达式求值
+        if (value === undefined) {
+            try {
+                value = evalExpr(this.source, r, this);
+            } catch (e) {
+                if (required || !(e instanceof Diagnostic)) throw e;
+                this.diagnostics.push(e);
+                return null;
+            }
+        }
+        const t = typeOf(value);
+        if (type && t !== type) {
+            if (required) throw Diagnostic.error.ValueType(text, t, type, r);
+            this.diagnostics.push(Diagnostic.warning.ValueType(text, t, type, r));
+            return null;
+        }
+        return type && t === "content" ? this.parseContent(value, required, r) : value;
+    }
+
+    /** 文字字面量，不求值：去掉成对的引号并解码转义，非法转义时警告并保留原文；纯空白返回 null */
+    parseText(span: SourceSpan): string | null {
+        const r = trimRange(this.source, span.start, span.end);
+        if (r.start >= r.end) return null;
+        const text = this.source.slice(r.start, r.end);
+        const s = parseString(text);
+        if (!(s instanceof Diagnostic)) return s;
+        s.span.start += r.start;
+        s.span.end += r.start;
+        this.diagnostics.push(s);
+        return text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
+    }
+
+    /** 表达式中的调用（evalExpr 的环境）：内置函数和内容变量产生的是乐谱而不是值 */
+    call(info: CallInfo): never {
+        const name = info.name.toLowerCase(), value = this.getVariable(name);
+        if (this.functions.has(name) || value?.end) throw Diagnostic.error.NoValue(info.name, info.span);
+        throw Diagnostic.error[value === undefined ? "UnknownFunction" : "NotAFunction"](info.name, info.span);
     }
 
     length2px(length: LengthValue): number {

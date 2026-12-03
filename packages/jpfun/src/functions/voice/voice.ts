@@ -51,7 +51,6 @@ L: la la la
 ~~~
 换行结束当前行，行末加 \`\\\` 可续行；\`L:\` 中可直接使用逗号。`,
         allowExtraArgs: true,
-        extraArgType: "string" as const,
         args: [
             {
                 type: "content" as const,
@@ -138,7 +137,7 @@ L: la la la
     /** `N:` / `L:` 的关系去糖；V 声明分组时直接调用并传入 members 收集成员 */
     static deSugarLine(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number, members?: VoiceFunction[]) {
         const n = nodes[at++] as GrammarSugarNode;
-        const parseStr = (span: SourceSpan) => (ctx.parseArgWithType(span, "string") as string | null) ?? "";
+        const parseStr = (span: SourceSpan) => ctx.parseText(span) ?? "";
         if (n.data?.lyric !== void 0) {
             // 歌词 需要找到最近的voice节点并添加歌词
             let voiceNode: VoiceFunction | null = null;
@@ -344,23 +343,18 @@ L: la la la
         args.delete("lyricrowgap");
 
         this.lyrics = [];
-        for (const [key, value] of args) {
-            if (typeof value === "string") {
-                this.addLyric(key, value, ctx.callNode?.args[key as number]?.valueSpan ?? null, ctx);
-                continue;
-            }
-            const arg = value as CallArgumentInfo;
-            // 参数表的键已转小写，歌词行名要从源码取回原始大小写
-            const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
-            const v = ctx.parseArgWithType(arg.valueSpan, "string");
-            if (v === null) {
+        // 剩下的都是歌词：文字，不求值；参数表的键已转小写，歌词行名要从源码取回原始大小写
+        for (const [key, { nameSpan, valueSpan }] of args as Map<string | number, CallArgumentInfo>) {
+            const name = nameSpan ? ctx.source.slice(nameSpan.start, nameSpan.end) : key;
+            const lyric = ctx.parseText(valueSpan);
+            if (lyric === null) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
                     "@voice 的歌词参数值解析失败, 参数[{key}]将被忽略",
-                    arg.valueSpan,
+                    valueSpan,
                     { key: name },
                 ));
-            } else this.addLyric(name, v as string, arg.valueSpan, ctx);
+            } else this.addLyric(name, lyric, valueSpan, ctx);
         }
     }
 

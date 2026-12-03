@@ -109,7 +109,7 @@ test("volta ignores unknown named args and uses numeric extra-arg diagnostics", 
     const compiled = compileScore('1@a 2@b @volta(a,b,1,2,3,font="Explicit")');
     deepEqual(compiled.diagnostics, []);
     deepEqual(recordCommands(compiled.layout), recordCommands(compileScore('1@a 2@b @volta(a,b,1,2,3)').layout));
-    deepEqual(compileScore('1@a 2@b @volta(a,b,1,2,"Custom")').diagnostics.map(item => item.code), ["W_INVALID_NUMBER"]);
+    deepEqual(compileScore('1@a 2@b @volta(a,b,1,2,"Custom")').diagnostics.map(item => item.code), ["W_VALUE_TYPE"]);
 });
 
 test("ottava captures scoped numberfont and measures the same italic label it paints", () => {

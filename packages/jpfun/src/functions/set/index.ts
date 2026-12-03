@@ -16,14 +16,15 @@ class SetFunction extends ASTFunctionNode {
 接受命名参数，可一次设置多项：
 - **系统选项**：如 \`fontsize=20\` 将字号设为 20px，\`strict=true\` 开启严格模式
 - **函数默认参数**：按 \`函数主名.参数名=值\` 书写，例如 \`note.octave=5\`、\`note.color=#f00\`；显式传参优先
-- **自定义变量**：其余名字定义变量，如 \`@set(gap=2em, motif={1 2 3})\`。值的写法决定类型：数字、长度、布尔、\`"文字"\`、\`{乐谱}\`，或已定义的 \`@名字\`（复制它当时的值）；其他写法（如 \`#f00\`）须加引号。参数整段写 \`@gap\` 时读取，也能读系统选项和函数参数的当前值（如 \`@fontsize\`、\`@note.octave\`），类型必须与参数一致，不做转换。\`{…}\` 变量用 \`@motif()\` 或整段传给内容参数展开，每次都在展开处重新解析；其他变量不能调用。名字不能与内置函数（含别名）相同
+- **自定义变量**：其余名字定义变量，如 \`@set(gap=2em, motif={1 2 3}, n=@gap / 1em)\`。值是表达式，结果决定类型：数字、长度、布尔、\`"文字"\`、\`{乐谱}\`；\`@名字\` 复制它当时的值；文字须加引号（如 \`"#f00"\`）。参数中写 \`@gap\` 读取，也能读系统选项和函数参数的当前值（如 \`@fontsize\`、\`@note.octave\`），类型必须与参数一致，不做转换。\`{…}\` 变量用 \`@motif()\` 或整段传给内容参数展开，每次都在展开处重新解析；其他变量不能调用。名字须是字母、数字和下划线（不以数字开头），不能与内置函数（含别名）相同
+- **表达式**：参数不是该类型的字面量时按表达式求值，支持 \`+ - * /\`、比较、\`&& || !\` 和括号，如 \`@set(note.octave=@note.octave + 1)\`、\`@text("第" + @n + "段")\`
 
 设置从当前位置起生效，限于当前作用域及其子作用域；离开内容块后恢复外层设置。它按源码作用域解析，与演奏时间无关。`,
         allowExtraArgs: true,
         args: []
     };
 
-    /** 值的类型由目标参数决定：`函数名.参数名` 查该函数的声明，无点号的是系统变量；自定义变量返回 undefined，按写法推断 */
+    /** 值的类型由目标参数决定：`函数名.参数名` 查该函数的声明，无点号的是系统变量；自定义变量返回 undefined，按表达式求值 */
     private static resolveTarget(ctx: ParserContext, key: string, nameSpan: SourceSpan): [string, paramType | undefined] | null {
         const dot = key.lastIndexOf(".");
         if (dot < 0 && ctx.functions.has(key)) {
@@ -34,7 +35,17 @@ class SetFunction extends ASTFunctionNode {
                 { key },
             )); return null;
         }
-        if (dot < 0) return [key, Object.hasOwn(ParserContext.systemVariables, key) ? ParserContext.systemVariables[key].type : undefined];
+        if (dot < 0) {
+            if (Object.hasOwn(ParserContext.systemVariables, key)) return [key, ParserContext.systemVariables[key].type];
+            // 表达式按词读名字，@my-var 是减法，这样的名字绑定了也读不出来
+            if (/^[a-z_]\w*$/.test(key)) return [key, undefined];
+            ctx.diagnostics.push(new WarningDiagnostic(
+                "W_SET_INVALID_NAME",
+                "自定义变量名 [{key}] 须以字母或下划线开头，只含字母、数字和下划线；将被忽略",
+                nameSpan,
+                { key },
+            )); return null;
+        }
 
         const argName = key.slice(dot + 1);
         const def = ctx.functions.get(key.slice(0, dot))?.prototype.def;
@@ -81,8 +92,7 @@ class SetFunction extends ASTFunctionNode {
             if (v === null) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_SET_INVALID_VALUE",
-                    type ? "函数 @set 的参数值解析失败, 参数[{key}]将被忽略"
-                        : '自定义变量[{key}]的值须为数字、长度、布尔、"文字"、{内容}或已定义的 @名字，文字请加引号；将被忽略',
+                    "函数 @set 的参数值解析失败, 参数[{key}]将被忽略",
                     arg.valueSpan,
                     { key },
                 )); continue;

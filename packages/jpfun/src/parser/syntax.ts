@@ -1,4 +1,3 @@
-import { Diagnostic } from "../diagnostic.js";
 import { resolveArgType, type paramType } from "../functions/ASTtypes.js";
 import type { CallInfo, GrammarNode, SyntaxAnalysis, SyntaxToken, SyntaxTokenKind } from "./grammarType.js";
 import { callArgName } from "./parse-utils/call-utils.js";
@@ -12,7 +11,7 @@ function classifySyntaxValue(type: paramType | undefined, text: string): SyntaxT
     if (BOOL_RE.test(text)) return "boolean";
     if (text.startsWith('"')) return "string";
     if (!isNaN(Number(text))) return "number";
-    if (!(parseLength(text) instanceof Diagnostic)) return "length";
+    if (parseLength(text)) return "length";
     return undefined;
 }
 

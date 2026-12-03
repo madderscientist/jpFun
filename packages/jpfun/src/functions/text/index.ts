@@ -73,8 +73,8 @@ class TextFunction extends ASTFunctionNode {
     private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
         const node = nodes[at] as GrammarSugarNode;
         // 之所以不在 deSugarAtom 里直接解码返回 typed call，是因为字符串转义可能产生诊断（如非法 \u 转义）：
-        // 第一轮 deSugarAtom 没有 ctx（抛异常则会中断词法扫描），放到第二轮才能复用 parseArgWithType 记录警告并回退原文
-        ctx.pushNode(new TextFunction(node.span, new Map([[0, ctx.parseArgWithType(node.span, "string")!]]), ctx, null));
+        // 第一轮 deSugarAtom 没有 ctx（抛异常则会中断词法扫描），放到第二轮才能复用 parseText 记录警告并回退原文
+        ctx.pushNode(new TextFunction(node.span, new Map([[0, ctx.parseText(node.span)!]]), ctx, null));
         return at + 1;
     }
 

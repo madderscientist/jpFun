@@ -32,23 +32,61 @@ test("整参数 @名字 读取变量，类型须与参数一致，未定义的�
     for (const source of ['@set(o="5") @set(note.octave=@o)', "@set(a=1) @set(fontsize=@a)", "@set(a=1) @set(font=@a)"]) {
         deepStrictEqual(compileScore(source).diagnostics.map(d => d.code), ["W_VALUE_TYPE", "W_SET_INVALID_VALUE"], source);
     }
+    // 必填参数类型不符直接抛出，不被缺参错误掩盖
+    for (const source of ["@set(a=1) @text(@a)", "@set(m={1}) @text(@m)", "@set(a=1) @box(@a)"]) {
+        expectDiagnostic(() => compileScore(source), "E_VALUE_TYPE");
+    }
 });
 
 test("@名字 也读系统选项和函数参数的当前值，@set 复制的是当时的值", () => {
-    sameAs("@br(@fontsize)", "@br(18px)");
-    sameAs("@set(a=@fontsize) @set(fontsize=30px) @br(@a) @br(@fontsize)", "@set(fontsize=30px) @br(18px) @br(30px)");
+    sameAs("1 @br(@fontsize) 2", "1 @br(18px) 2");
+    sameAs("@set(a=@fontsize) @set(fontsize=30px) 1 @br(@a) 2 @br(@fontsize) 3", "@set(fontsize=30px) 1 @br(18px) 2 @br(30px) 3");
     sameAs("@set(o=@note.octave, c=@N.color) @set(note.octave=@o, note.color=@c) C", "@set(note.octave=4, note.color=\"#000\") C");
     sameAs("@set(n.octave=5) @set(note.octave=@note.octave) @set(o=@n.octave) @set(note.octave=@o) C", "@set(note.octave=5) C");
     deepStrictEqual(compileScore("@set(note.color=@note.octave)").diagnostics.map(d => d.code), ["W_VALUE_TYPE", "W_SET_INVALID_VALUE"]);
 });
 
-test("自定义变量的类型由写法决定，其他写法须加引号", () => {
+test("自定义变量的值是表达式，结果决定类型，文字须加引号", () => {
     const valid = '@set(a=1, b=-1.5, c=2em, d=true, e="x, y", f={1 2}, g=@c, empty="", blank={}, fontsize=20px)';
     compileValid(valid);
     deepStrictEqual(parse(valid).children[0].toString(valid), valid.replace("@c", "2em"));
-    for (const value of ["#f00", "C", "1/2", "1 2", "@nope", "@x", "{1} 2", '"a" "b"', '"abc']) {
-        deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), ["W_SET_INVALID_VALUE"], value);
+    for (const [value, code] of [["#f00", "E_EXPR_SYNTAX"], ["C", "E_EXPR_SYNTAX"], ["1 2", "E_EXPR_SYNTAX"], ["@nope", "E_UNDEFINED_NAME"],
+        ["@x", "E_UNDEFINED_NAME"], ["{1} 2", "E_EXPR_SYNTAX"], ['"a" "b"', "E_EXPR_SYNTAX"], ['"abc', "E_EXPR_SYNTAX"]]) {
+        deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), [code, "W_SET_INVALID_VALUE"], value);
     }
+    deepStrictEqual(compileScore("@set(my-var=1)").diagnostics.map(d => d.code), ["W_SET_INVALID_NAME"]);
+});
+
+test("参数不是该类型的字面量时按表达式求值", () => {
+    sameAs("@set(cnt=2) @div(1, @cnt)", "@div(1, 2)");
+    sameAs("@set(note.octave=@note.octave + 1) C", "@set(note.octave=5) C");
+    sameAs('@set(cnt=2) @text("第" + @cnt + "段")', '@text("第2段")');
+    sameAs("1 @br(1em + 2px) 2", "1 @br(20px) 2");
+    sameAs("@set(w=2em) 1 @br(@w / 2) 2", "1 @br(1em) 2");
+    const parser = createParser("@set(x=1/2, b=1 == 1)");
+    parser.parse();
+    deepStrictEqual([parser.variables.x, parser.variables.b, parser.diagnostics], [0.5, true, []]);
+    sameAs("1 @br(80) 2", "1 @br(80px) 2");   // 长度参数的纯数字仍是像素字面量
+    deepStrictEqual(compileScore("@set(a=80) @br(@a)").diagnostics.map(d => d.code), ["W_VALUE_TYPE"]);
+});
+
+test("文字参数只在像表达式时求值，歌词和 @名字 单独出现时保留原文", () => {
+    sameAs("@text(a+b)", '@text("a+b")');
+    deepStrictEqual(compileValid("@page(barNumbering=(1)) 1").layout.pages[0].config.barNumbering, "(1)");
+    sameAs("@text(@foo)", '@text("@foo")');
+    sameAs('@set(hold="x")\nN: 1 2\nL: @hold 二', "N: 1 2\nL: @hold 二");
+    sameAs('@set(hold="x") @voice({1 2}, , @hold)', "@voice({1 2}, , @hold)");
+    expectDiagnostic(() => compileScore('@text(@foo + "x")'), "E_UNDEFINED_NAME");  // 必选参数求值失败直接抛出
+});
+
+test("表达式中的调用和求值失败", () => {
+    for (const [source, code] of [["@div(1, @note())", "E_NO_VALUE"], ["@set(m={1}) @div(1, @m())", "E_NO_VALUE"],
+        ["@set(cnt=2) @div(1, @cnt())", "E_NOT_A_FUNCTION"], ["@div(1, @zz())", "E_UNKNOWN_FUNCTION"], ["@div(1, @nope + 1)", "E_UNDEFINED_NAME"]]) {
+        const result = compileScore(source);
+        deepStrictEqual(result.diagnostics.map(d => d.code), [code], source);
+        assert(result.lowering.duration.equals(1, 2), "a failed optional argument falls back to its default");
+    }
+    expectDiagnostic(() => compileScore("@meter(@nope, 4)"), "E_UNDEFINED_NAME");
 });
 
 test("@名字() 在调用处重新解析，设置与名字都按调用处查找", () => {

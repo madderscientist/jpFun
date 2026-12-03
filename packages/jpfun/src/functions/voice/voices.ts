@@ -191,9 +191,7 @@ N(女低): 1 2 3
                 throw new ErrorDiagnostic("E_VOICES_GROUP_EMPTY", "V 声部分组必须至少包含一条 N: 声部声明", marker.span);
             }
             if (marker.data.kind === "brace" || marker.data.kind === "bracket") {
-                const name = marker.data.name
-                    ? (ctx.parseArgWithType(marker.data.name, "string") as string | null) ?? ""
-                    : "";
+                const name = marker.data.name ? ctx.parseText(marker.data.name) ?? "" : "";
                 connections.push({
                     kind: marker.data.kind,
                     from,
