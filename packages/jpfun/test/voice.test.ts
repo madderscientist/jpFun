@@ -698,3 +698,16 @@ test("L: 仅整段为单个引号字符串时剥引号，行内多段引号或�
     deepStrictEqual(lyricTexts('N: 1 2\nL: "abc 2'), ['"abc', "2"]);
 });
 
+test("歌词词元的源码区间：字面量逐字定位，表达式求值的歌词指向整个参数", () => {
+    const spansOf = (source: string, count: number) => {
+        const voice = compileValid(source).ast.content.at(-1) as VoiceFunction;
+        return Array.from({ length: count }, (_, i) => {
+            const span = voice.lyricTokenSpan(0, i)!;
+            return source.slice(span.start, span.end);
+        });
+    };
+    deepStrictEqual(spansOf(String.raw`@voice({1 2}, , "一 \u4e8c")`, 2), ["一", String.raw`\u4e8c`]);
+    deepStrictEqual(spansOf('@set(h="ab cd ef") @voice({1 2 3}, , @h)', 3), ["@h", "@h", "@h"]);
+    deepStrictEqual(spansOf('@voice({1 2}, , "1 "+"3")', 2), ['"1 "+"3"', '"1 "+"3"']);
+});
+

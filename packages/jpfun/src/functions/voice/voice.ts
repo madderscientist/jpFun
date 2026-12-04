@@ -5,7 +5,7 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import { type CallArgumentInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { findRightParen, trimRange } from "../../parser/parse-utils/call-utils.js";
-import { findClosingQuote, isQuotedString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -41,7 +41,7 @@ export class VoiceFunction extends ASTFunctionNode {
 ~~~
 - **额外参数**：每项为一行歌词；命名参数同时给出歌词行名，位置参数表示无行名。省略声部名但仍需歌词时，保留空位，如 \`@voice({1 2 3}, , ha ha ha)\`。
 
-歌词可用引号包裹；调用 \`@voice\` 时歌词若含逗号须加引号。英文用空格或连字符 \`-\` 分词，用 \`@\` 留空；\`{你好}\` 合为一个音符槽，末尾加 \`@\`（如 \`{a@@}\`）可左对齐并覆盖多个音符槽。名称与歌词均支持 \`*斜体*\`、\`**粗体**\`、\`_下划线_\`、\`^上标^\`（可跨多个音符，如 \`*春眠不觉晓*\`）。
+歌词可用引号包裹；调用 \`@voice\` 时歌词是普通文字参数，可以写表达式，若含逗号或以 \`@英文词\` 开头（会被当作变量）须加引号，如 \`"@Hold me"\`。英文用空格或连字符 \`-\` 分词，用 \`@\` 留空；\`{你好}\` 合为一个音符槽，末尾加 \`@\`（如 \`{a@@}\`）可左对齐并覆盖多个音符槽。名称与歌词均支持 \`*斜体*\`、\`**粗体**\`、\`_下划线_\`、\`^上标^\`（可跨多个音符，如 \`*春眠不觉晓*\`）。
 
 **简写**：\`N\` 声明音符行，\`L\` 声明歌词行，括号内的名称可省略：
 ~~~jpfun
@@ -266,6 +266,9 @@ L: la la la
             const { start, end } = trimRange(source, span.start, span.end);
             const quoted = isQuotedString(source, start, end);
             const base = start + (quoted ? 1 : 0), raw = source.slice(base, end - (quoted ? 1 : 0));
+            // 表达式求值得到的歌词（如 @h、"1"+"3"）与原文不对应，无法逐字映射：每个词元都指向整个参数
+            const literal = parseString(source.slice(start, end));
+            if (lyric !== (typeof literal === "string" ? literal : raw)) return parseLyric(lyric).map(() => ({ start, end }));
             const offsets: number[] = [];
             let c = 0;
             if (lyric !== raw || !raw.includes("\\u")) {
