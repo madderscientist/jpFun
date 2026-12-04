@@ -61,14 +61,14 @@ static override def = {
 - `resolveArgDef(def, name, index)` 按名称或零基位置索引返回参数声明，名称匹配忽略大小写。
 - `resolveArgType(def, name, index)` 返回声明类型，额外位置参数按 `extraArgType` 处理。
 
-AST 解析、语法着色和编辑器提示都使用这份类型信息。`content` 参数递归解析，其他参数按对应类型读取；允许的动态参数以 `CallArgumentInfo` 保留源码区间，交给构造函数处理，例如 `@set` 的设置项。
+AST 解析、语法着色和编辑器提示都使用这份类型信息。`content` 参数递归解析，其他参数按对应类型读取；`any` 不检查类型（自定义变量和用户函数的形参）。允许的动态参数以 `CallArgumentInfo` 保留源码区间，交给构造函数处理，例如 `@set` 的设置项。
 
 ### 一次调用如何变成节点
 
 以 `@div(1, n=2.8)` 为例：
 
 1. `readCall` 提取函数名和参数区间。
-2. `parseCallNode` 查询声明，调用 `parseArgWithType`：将 `1` 递归解析为音符节点，将 `2.8` 转为数字。
+2. `parseCallNode` 查询声明，由 `resolveArgs` 匹配实参并调用 `parseArgWithType`：将 `1` 递归解析为音符节点，将 `2.8` 转为数字。多余的位置参数和未知的命名参数在这里给出警告。
 3. 解析器把 `FunctionArgs` 映射 `{ 0 → 音符节点, "n" → 2.8 }`、调用区间和上下文交给构造函数。
 4. 构造函数用 `getArgValue(args, ctx)` 取齐固定参数，完成自身校验并设置子节点的 `parent`。此例将 `n` 修正为 `2`，同时记录 `W_DIV_INVALID_N`。
 
@@ -79,6 +79,65 @@ AST 解析、语法着色和编辑器提示都使用这份类型信息。`conten
 内容参数和 `{...}` 各自创建子 `ParserContext`。子上下文复制变量表、增加 `scopeDepth`，并独立保存待构建的 AST；函数注册表、诊断和标签候选表由父子上下文共享。这样，局部设置沿嵌套作用域继承，标签和诊断则在整个文档中收集。
 
 子上下文创建时记下标签候选表的当前长度（`labelFloor`），本层的标签只绑定此后登记的承载者，不越过所在层的开头向前绑定。外层的后缀标签使用外层的下限，仍可落到刚结束的内层，如 `{2 3}@m`。按名引用标签不受此限制。`N:`、`H.*:` 等自建子上下文的语法糖同样适用；层活动期间不得删除其下限之前的候选。
+
+`label` 参数按名查找时，只看本次调用开始前已登记的承载者：`resolveArgs` 先记下候选表长度，作为 `labelCutoff` 传给 `parseArgWithType`，从这里向前找最近的同名标签。这样，同一次调用中先解析的内容参数不会影响标签查找；按登记顺序而不按源码位置截断，展开内容变量时也能找到调用处之前的标签。
+
+### 变量
+
+`@set` 把变量写入作用域的 `variables`，系统变量、`函数主名.参数名` 和不带点号的自定义变量共用这张表，作用域规则相同。自定义变量的名字须是标识符（字母、数字、下划线，不以数字开头，`__proto__` 除外），否则记录 `W_SET_INVALID_NAME`；也不能与内置函数或别名相同。`函数.参数` 由 `ASTtypes.ts` 的 `resolveSetting` 解析，`@set` 写入与 `getVariable` 读取共用：别名换成主名，内容和标签参数不能作默认值，不是设置，`@set` 记录 `W_SET_UNKNOWN_TARGET`。
+
+- **存储**：自定义变量以 `any` 类型调用 `parseArgWithType`，直接按表达式求值并存入结果；内容变量存未展开的内容值。
+- **读取**：表达式中的 `@名字` 由 `evalExpr.ts` 的 `getVariable` 取值。它也能读取系统变量和 `函数.参数` 的当前值（未设置时取声明的默认值）；`fontsize` 以 px 数值存储，读出时还原为长度。读不到时报 `E_UNDEFINED_NAME`。
+- **展开**：内容变量写 `@名字()`，或整段传给 `content` 参数时展开。`expand` 在展开处新建子上下文，重新解析原文，因此每次都得到全新的节点，并使用展开处的设置和变量。对数据变量调用 `@名字()` 记录 `W_NOT_A_FUNCTION`（严格模式下为 `E_NOT_A_FUNCTION`）。
+
+**内容值**是乐谱原文片段的数组 `ContentValue = ContentPart[]`，`typeOf` 凭 `Array.isArray` 判为 `content`。片段来自两处：`{…}` 字面量（不含花括号）和表达式中对节点函数的调用（见下节，整段调用原文）。`+` 只在两侧都是内容值时有定义，结果是片段相连。`expand` 在同一个子上下文中依次解析各片段，节点连续累积，作用域相通，如同原文拼接；结果包成一个位于展开处的 `ASTBraceNode`。失败时与 `parseContent` 一样交给 `skipArg`，后者撤销参数内登记的标签承载者。
+
+片段还记下创建处的形参：`ParserContext.params` 是所在函数调用的形参名（含外层，子上下文继承），`bind` 写入；创建片段时把这些形参的当前值存进 `ContentPart.params`，展开时先代入，解析完该片段再恢复，不影响后续片段。于是形参在调用时就确定了，其他名字和设置仍在展开处查找。
+
+**值与参数值**：`Value`（数、字符串、布尔、长度、内容值、函数值）是表达式的结果，变量、形参、参数默认值和片段记下的形参都是它。`paramValue = Value | ASTNodeBase` 是解析后的参数，多出的节点只来自 `content` 与 `label` 参数，因此只有节点函数会拿到节点。`variables` 仍是 `Record<string, any>`：节点函数按各自设置的类型读取，只在写入的边界（`setVariable`、`bind`）标注 `Value`。
+
+### 参数表达式
+
+求值全部在 `evalExpr.ts` 中：表达式 `evalExpr(ctx, span)`、名字 `getVariable`、调用和用户函数。`ParserContext` 只有两个入口：参数不是字面量时调用 `evalArg`，乐谱中调用的不是节点函数时调用 `callInScore`（见下节）。
+
+`parseArgWithType` 先按参数类型解析字面量，不是字面量时交给 `evalArg` 求值。
+
+| 参数类型 | 何时求值 |
+| --- | --- |
+| `number` / `boolean` / `length` | 不是该类型的字面量时。因此 `80` 仍是 80px 长度 |
+| `string` | 以配对的 `"` 开头且后面还有内容，或以 `@标识符`（可带 `.段`）开头时；单独一个未定义的 `@名字` 和未闭合的引号仍是文字，兼容 `@text(@foo)`。其他写法照旧按字符串解析 |
+| `content` | 以 `@标识符`（可带 `.段`）开头且其后不是 `(` 时，如 `@a + @b`；乐谱开头的 `@名字` 只能是没有目标的标签，不会冲突。单独一个未定义的 `@名字`、以调用开头（`@note(1) 2`）和其他写法按乐谱解析 |
+| `label` | 不求值，按名查找 |
+| `any` | 总是求值，不查类型；内容值不展开 |
+
+`evalArg` 用 `typeOf` 判断结果的类型，必须与参数类型一致，否则为 `E_VALUE_TYPE`；内容参数得到内容值时 `expand`。求值失败时 `evalExpr` 抛出它的诊断。两种失败的处理与 `parseContent` 相同（`skipArg`）：非严格模式下，可选参数记录诊断并忽略该参数；必填参数或 `strict=true` 时直接抛出，因为返回 `null` 只会换来掩盖原因的 `E_MISSING_REQUIRED_ARG`。超出执行预算的诊断总是抛出。调用方（如 `@set`、`@voice`）只在没有具体诊断时（值为空）才补报自己的警告。
+
+语法糖产生的文字（正文 `"…"`、`L:` 歌词、`N(…):` / `L(…):` / `V{…}:` / `V[…]:` 中的名称）永不求值，由函数代码直接调用 `parseText`：去掉成对的引号并解码转义，不读变量。显式 `@voice(...)` 的歌词则是普通的 `string` 额外参数（`extraArgType: "string"`），照常求值。求值得到的歌词与原文不对应，`lyricTokenSpan` 无法逐字定位，每个词元的源码区间都指向整个参数。
+
+表达式中的 `@名(...)` 交给 `invoke`，见下节。
+
+### 函数值与调用
+
+`@fn`、`@if` 是**值函数**：普通对象 `ValueFunction { def, evaluate(ctx, call) }`，不是节点类。`evaluate` 自己解析原始参数并返回值，不构造节点，也不经过 `resolveArgs`。`@fn` 要读形参名的原文，`@if` 只对命中的分支求值，所以都自己处理参数。值函数与节点函数（`ASTFunctionClass`）同表登记，表的成员类型是 `BuiltinFunction`，共用名字查找与 `def`（补全、悬停、文档）。两类以 `"evaluate" in fn` 区分，不依赖具体函数：值函数没有 `deSugarAtom`、`layoutDecorationHandler`，收集语法糖和排版处理器时跳过。
+
+`@fn(body, a, b=1)` 返回 `FunctionValue { body, args, span }`：`body` 是函数体的原文区间；`args` 是形参，类型都是 `any`，没有默认值的为 `null`；`span` 供 `@set` 的 `toString` 输出原文。`typeOf` 把它判为 `function`。默认值在定义时求值。`resolveArgs` 只读参数声明（`ArgsDef`），所以函数值本身就能当定义用，内容变量则传 `{ args: [] }`。
+
+调用用户函数时，`bind`：
+
+1. 在调用处 `resolveArgs(fn, call)`，实参照常求值，多参、未知参给出警告；
+2. 用与 `getArgValue` 相同的 `argValues` 按声明取值，缺参报 `E_MISSING_REQUIRED_ARG`；
+3. 由 `enter` 新建子上下文，`withParams` 写入形参，并把形参名追加到子上下文的 `params`，函数体在其中 `evalExpr`。函数体中的名字和设置因此都按调用处查找（动态作用域），递归直接按名调用；函数体得到的内容值记下形参。
+
+**调用都有值**，两种语境共用 `invoke`：值函数返回 `evaluate` 的结果，用户函数返回函数体的值，内容变量返回它此刻的内容（与 `@m` 相同）；节点函数产生乐谱，在表达式中的值是这次调用的原文片段（惰性，放置时才解析，参数错误也到那时才报）。两种语境只在不能调用的名字上不同：表达式中未知名字报 `E_UNKNOWN_FUNCTION`、数据变量报 `E_NOT_A_FUNCTION`；乐谱中给出同名警告（严格模式下报错）后跳过。语言里没有“无值”：`@if` 的三个参数都必填。
+
+| 调用位置 | 入口 | 节点函数 | 其他 |
+| --- | --- | --- | --- |
+| 乐谱 | `parseCallNode` | 直接构造节点，不绕道内容值 | `callInScore`：放置 `invoke` 的值 |
+| 表达式 | `evalExpr` | 调用原文 | `invoke` 的值 |
+
+`callInScore` 放置值：内容值在调用处 `expand`；其他值警告 `W_UNUSED_VALUE`，跳过的调用也一样，返回无定义的占位 `ASTFunctionNode`，与未知函数相同，对标签透明。
+
+**执行预算**：调用用户函数和展开内容值都经过 `enter`。`scopeDepth` 达到 128 时抛出 `E_EXPANSION_TOO_DEEP`。根上下文共享的计数由 `spend` 累加：调用计 1，展开与拼接内容值按片段数计（拼接能让片段数逐次翻倍，只数调用拦不住），超过 10 万时抛出 `E_BUDGET_EXCEEDED`。两者在任何参数中都不降级为警告，直接终止编译。深度上限受 JS 调用栈限制：表达式递归每层约 4.5 KB 栈，128 层约需 550 KB。
 
 解析阶段保存节点结构和参数值，后续的 Lowering、布局与绘制分别处理时间关系和视觉结果。
 

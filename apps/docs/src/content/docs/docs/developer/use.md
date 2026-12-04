@@ -87,7 +87,7 @@ const compiled = compileScore(source, {
 });
 ```
 
-`variables` 直接传给根 `ParserContext`，覆盖系统默认值；`fontsize` 使用 px 数值，也可以传入自定义变量。
+`variables` 直接传给根 `ParserContext`，覆盖系统默认值；`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或 `{ value, unit }` 长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
 
 - `rowGap` 强制设置每行轨道之间的间距；缺省时按该行最大字号推导。
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。

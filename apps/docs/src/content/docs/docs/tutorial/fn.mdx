@@ -1,0 +1,87 @@
+---
+title: 自定义函数与条件
+description: 用 fn 定义带参数的函数，用 if 按条件选择，二者配合可以递归
+sidebar:
+  order: 14
+---
+
+import ScoreExample from "../../../../components/ScoreExample.astro";
+
+[变量与表达式](../variable/)一章的乐谱变量只能原样展开。`@fn` 定义带参数的函数，`@if` 按条件选择，二者配合可以递归，写出循环和任意的计算。
+
+## 定义和调用函数
+`@fn(函数体, 形参…, 形参=默认值…)` 得到一个函数，用 `@set` 起名后写 `@名字(实参…)` 调用：
+
+export const fnExample = `@set(motif = @fn({ @set(note.octave=@oct) 1 2 3 - }, oct=0))
+@motif() | @motif(1) | @motif(oct=-1) |`;
+
+<ScoreExample title="带参数的乐谱" source={fnExample} />
+
+- **函数体**在每次调用时才计算。写成 `{…}` 就是一段乐谱，在调用处展开。
+- **形参**直接写名字；`形参=默认值` 在没有传入时使用，默认值在定义时就已算好。
+- **实参**可以按位置传，也可以按名字传，如 `@motif(oct=-1)`。缺少没有默认值的形参会报错，多余的实参被忽略并给出警告。
+- 函数体里用 `@形参` 读取实参，体内的 `@set` 只在本次调用内有效。
+
+形参名的规则与[变量名](../variable/#定义变量)相同，也不能与系统变量（如 `fontsize`）或其他形参同名。
+
+## 计算出一个值
+函数体不写花括号时是一个表达式，调用的结果就是它的值，可以用在参数里：
+
+export const valueExample = `@set(half = @fn(@w / 2, w))
+@set(title = @fn("第" + @k + "乐章", k))
+@text(@title(2), size=@half(3em))`;
+
+<ScoreExample title="返回值的函数" source={valueExample} />
+
+在乐谱里调用这样的函数时，得到乐谱会展开，得到数字、文字等其他值则没有用处，会给出警告。反过来，在参数里调用 `{…}` 体的函数，得到的是这段乐谱本身，不会展开。
+
+## 按条件选择
+`@if(条件, 是, 否)` 的三个参数都必须写，条件须是 `true` 或 `false`，只计算命中的一支：
+
+export const ifExample = `@set(chorus=true)
+@text(@if(@chorus, "副歌", "主歌"))
+@if(@chorus, {5 5 6 -}, {3 2 1 -}) |
+@if(!@chorus, {1 1 1 -}, {})`;
+
+<ScoreExample title="条件分支" source={ifExample} />
+
+- 在乐谱里，命中的一支得到乐谱时就地展开；某一支不需要输出时写 `{}`，如上例最后一行。
+- 在参数里，结果原样使用。
+- 两支都是表达式：乐谱可以写 `{…}`、`@motif`，也可以写 `@note(1)`、`@motif()` 这样的调用，但不能直接写 `1 2 3`。
+
+## 递归
+函数可以按名字调用自己，用 `@if` 决定何时停止，就能实现循环：
+
+export const recursionExample = `@set(rise = @fn({ @note("" + @i) @if(@i < @to, { @rise(@i + 1, @to) }, {}) }, i, to=7))
+@set(fact = @fn(@if(@k < 2, 1, @k * @fact(@k - 1)), k))
+@rise(1) |
+@text("5! = " + @fact(5))`;
+
+<ScoreExample title="递归" source={recursionExample} />
+
+`@note` 的音名是文字参数，类型不会自动转换，所以数字要先拼成文字：`"" + @i`。
+
+也可以用 `+` 把乐谱一段段拼起来，整个递归都在表达式里完成，不必层层嵌套花括号，能递归得更深：
+
+export const concatExample = `@set(seq = @fn(@if(@k > 0, @seq(@k - 1) + @note("" + @k), {}), k))
+@seq(7)`;
+
+<ScoreExample title="拼接乐谱" source={concatExample} />
+
+函数本身也是值，可以作为实参传给另一个函数，在函数体中用 `@形参(…)` 调用：
+
+export const passExample = `@set(twice = @fn({ @f(@x) @f(@x) }, f, x))
+@set(red = @fn({ @note(@k, color=red) }, k))
+@twice(@red, "3") @twice(@red, "5")`;
+
+<ScoreExample title="把函数传给函数" source={passExample} />
+
+## 名字在调用处查找
+函数体和乐谱变量一样在调用处计算：体内用到的变量和设置都按调用处查找，而不是定义处。所以在花括号里改过的设置会作用于此处调用的函数，函数也能读到调用处定义的变量。
+
+形参例外：函数体里得到的乐谱会记下这次调用的形参。即使在参数里调用、存进变量，之后到别处展开，读到的仍是这次的实参。例如上面的 `red` 定义后，`@set(a=@red("1"), b=@red("2"))` 再写 `@b() @a()`，得到红色的 2 和 1。上例的 `seq` 也是这样，每段 `@note("" + @k)` 各自记着自己那一层的 `k`。
+
+## 限制
+- 调用函数和展开乐谱各算一层嵌套，最多 128 层。乐谱里层层展开的递归每层要两层（函数体、分支），约可递归 60 次；在表达式里递归、用 `+` 拼接的约 120 次。
+- 计算量合计最多 10 万步：每次调用算 1 步，展开或用 `+` 拼接乐谱时，每段乐谱各算 1 步（拼接得到的乐谱有几段算几步）。
+- 超出这两项限制时报错并停止编译，防止编辑器卡死。
