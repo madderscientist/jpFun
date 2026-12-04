@@ -1,5 +1,5 @@
 ﻿import type { SourceSpan, LengthValue, deSugarAtomFunction } from "../parser/types.js";
-import type { CallArgumentInfo } from "../parser/grammarType.js";
+import type { CallArgumentInfo, CallInfo } from "../parser/grammarType.js";
 import type { ParserContext } from "../parser/parserContext.js";
 import { Diagnostic } from "../diagnostic.js";
 import type { Fraction } from "../fraction.js";
@@ -10,8 +10,29 @@ import type { Track } from "../lowering/track.js";
 import type { LayoutDecorationHandler } from "../layout/types.js";
 
 export type { SourceSpan, ParserContext, LengthValue };
-export type paramType = "string" | "number" | "boolean" | "length" | "content" | "label";
-export type paramValue = string | number | boolean | LengthValue | ASTBraceNode | ASTNodeBase;
+/** any 不检查类型：内容值保持未展开，用于自定义变量和用户函数的形参 */
+export type paramType = "string" | "number" | "boolean" | "length" | "content" | "label" | "any";
+/** 值：表达式的结果，变量、形参与参数默认值都存它；见 evalExpr.ts */
+export type Value = string | number | boolean | LengthValue | ContentValue | FunctionValue;
+/** 节点函数收到的实参：内容与标签参数已是节点，其余是值 */
+export type paramValue = Value | ASTNodeBase;
+
+/** 内容值，即惰性的乐谱：放置时依次解析这些原文片段，`+` 拼接片段 */
+export type ContentValue = ContentPart[];
+/** 一段乐谱原文，记下创建处所在函数调用的形参：形参在调用时确定，放置时先代入 */
+export interface ContentPart extends SourceSpan {
+    params?: Record<string, Value>;
+}
+
+/** 用户函数，即 `@fn` 的值：在调用处对函数体求值；本身就是参数声明，实参匹配与内置函数相同 */
+export interface FunctionValue {
+    /** 函数体的原文区间 */
+    body: SourceSpan;
+    /** 形参，类型都是 any，没有默认值的为 null */
+    args: FunctionArgDef[];
+    /** `@fn(...)` 的原文区间 */
+    span: SourceSpan;
+}
 
 /** 固化到 Temporal.addon 的函数语义统一使用 `@主函数名` */
 export function functionAddonKey<const Name extends string>(name: Name): `@${Name}` {
@@ -117,20 +138,23 @@ export interface FunctionArgDef {
     description?: string;
     type: paramType;// 参数类型
     /** 参数默认值 null表示必填 否则报错 */
-    default: paramValue | null;
+    default: Value | null;
 }
 
 export interface FunctionDef {
     name: string | string[]; // 函数名或别名列表
     description: string; // 函数描述
     details: string; // 使用示例和其他介绍
-    allowExtraArgs: boolean; // 是否允许传入定义中未声明的额外参数；类型未知时保留 SourceSpan 交给函数自己解析
+    allowExtraArgs: boolean; // 是否允许传入定义中未声明的额外参数；类型未知时保留整条 CallArgumentInfo 交给函数自己解析
     extraArgType?: paramType; // 额外位置参数的统一类型；命名参数不套用该默认值
     args: FunctionArgDef[]; // 参数定义列表
 }
 
+/** 实参匹配只看参数声明：内置函数的定义、用户函数的值（FunctionValue）都满足 */
+export type ArgsDef = Pick<FunctionDef, "args"> & Partial<Pick<FunctionDef, "allowExtraArgs" | "extraArgType">>;
+
 /** 按名称或位置查找参数，位置查找跳过仅命名参数 */
-export function resolveArgDef(def: FunctionDef, name: string | undefined, index: number): FunctionArgDef | undefined {
+export function resolveArgDef(def: ArgsDef, name: string | undefined, index: number): FunctionArgDef | undefined {
     if (name) {
         const key = name.toLowerCase();
         return def.args.find(arg => arg.name?.toLowerCase() === key);
@@ -142,7 +166,7 @@ export function resolveArgDef(def: FunctionDef, name: string | undefined, index:
 }
 
 /** 参数名 -> 类型的规则：命名参数只认 def.args，位置参数可回落到 extraArgType */
-export function resolveArgType(def: FunctionDef, name: string | undefined, index: number): paramType | undefined {
+export function resolveArgType(def: ArgsDef, name: string | undefined, index: number): paramType | undefined {
     return resolveArgDef(def, name, index)?.type
         ?? (!name && def.allowExtraArgs ? def.extraArgType : undefined);
 }
@@ -152,12 +176,43 @@ export function primaryName(def: FunctionDef): string {
     return Array.isArray(def.name) ? def.name[0] : def.name;
 }
 
+/**
+ * `函数.参数`（小写）指向的设置：返回主名形式的变量名与参数声明，`@set` 写入与 `@函数.参数` 读取共用
+ * 不是设置时为 undefined：没有这个函数或参数，或是内容、标签参数（不能作默认值）
+ */
+export function resolveSetting(functions: Map<string, BuiltinFunction>, name: string): [string, FunctionArgDef] | undefined {
+    const dot = name.lastIndexOf(".");
+    const def = dot > 0 ? functions.get(name.slice(0, dot))?.def : undefined;
+    if (!def) return undefined;
+    const argName = name.slice(dot + 1), arg = resolveArgDef(def, argName, -1);
+    if (!arg || arg.type === "content" || arg.type === "label") return undefined;
+    return [`${primaryName(def)}.${argName}`.toLowerCase(), arg];
+}
+
+/**
+ * 按声明顺序取实参：名字、位置（编号独立于仅命名参数）、`函数.参数` 的设置、声明的默认值依次回落，必填参数缺少时报错
+ * 节点函数的 getArgValue 与用户函数的调用共用；fn 是设置的前缀，也用于报错
+ */
+export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): paramValue[] {
+    let position = 0;
+    return def.args.map((argDef, declaredIndex) => {
+        const index = argDef.namedOnly ? undefined : position++;
+        const name = argDef.name?.toLowerCase();
+        const value = (name ? args.get(name) : undefined)
+            ?? (index === undefined ? undefined : args.get(index))
+            ?? (name ? ctx.variables[`${fn}.${name}`.toLowerCase()] : undefined)
+            ?? argDef.default;
+        if (value === null) throw Diagnostic.error.MissingArg(fn, argDef.name || (index ?? declaredIndex), span);
+        return value;
+    });
+}
+
 // 类型未知的额外参数（未声明的命名参数，或没有 extraArgType 的位置参数）保留整条 CallArgumentInfo：
 // 这些参数由函数自己解析并报诊断，所以名字和值的 span 都得给
 export type FunctionArgs = Map<string | number, paramValue | CallArgumentInfo>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
 
 // 所有函数节点的基类，提供通用的参数提取方法和标签功能
-// 非正常函数则实例化该函数 特征是getDef为undefined
+// 不构造节点的调用（未知名字、乐谱中被忽略的值）实例化本类作占位，def 为 undefined
 export class ASTFunctionNode extends ASTNodeBase {
     /**
      * 不实现 = 对标签透明，绑定继续向前找；返回 null = 边界，绑定到此为止；返回节点 = 标签承载者
@@ -178,24 +233,11 @@ export class ASTFunctionNode extends ASTNodeBase {
     }
 
     // 原子去糖，默认没有，子类只需要定义 static deSugarAtom 即可；需要关系去糖时在产出的 sugar 节点上挂 relation
-    static deSugarAtom: deSugarAtomFunction = () => null;
+    declare static deSugarAtom?: deSugarAtomFunction;
 
-    // 按声明顺序取值，位置编号独立于仅命名参数
     getArgValue(args: FunctionArgs, ctx: ParserContext): paramValue[] {
         const def = this.def;
-        if (!def) return [];
-        const prefix = primaryName(def);
-        let position = 0;
-        return def.args.map((argDef, declaredIndex) => {
-            const index = argDef.namedOnly ? undefined : position++;
-            const name = argDef.name?.toLowerCase();
-            const value = (name ? args.get(name) : undefined)
-                ?? (index === undefined ? undefined : args.get(index))
-                ?? (name ? ctx.variables[`${prefix}.${name}`.toLowerCase()] : undefined)
-                ?? argDef.default;
-            if (value === null) throw Diagnostic.error.MissingArg(prefix, argDef.name || (index ?? declaredIndex), this.sourceSpan);
-            return value;
-        });
+        return def ? argValues(def, args, ctx, primaryName(def), this.sourceSpan) : [];
     }
 
     override toString(source: string): string {
@@ -235,6 +277,15 @@ export type ASTFunctionClass = (new (
     ctx: ParserContext,
     parent: ASTNodeBase | null
 ) => ASTFunctionNode) & Pick<typeof ASTFunctionNode,
-    "prototype" | "def" | "deSugarAtom"
-    | "layoutDecorationHandler"
+    "prototype" | "def" | "deSugarAtom" | "layoutDecorationHandler"
 >;
+
+/** 值函数：不构造节点，返回值；可以自己解析原始参数，如 `@if` 只对命中的一支求值。求值见 evalExpr.ts */
+export interface ValueFunction {
+    def: FunctionDef;
+    /** 返回调用的值；乐谱中调用时，内容值就地展开，其他值被忽略 */
+    evaluate(ctx: ParserContext, call: CallInfo): Value;
+}
+
+/** 内置函数，即函数表的成员：节点函数与值函数同表登记，共用名字与 def；用 `"evaluate" in fn` 区分 */
+export type BuiltinFunction = ASTFunctionClass | ValueFunction;

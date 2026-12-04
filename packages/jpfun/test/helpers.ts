@@ -102,6 +102,11 @@ export function recordCommands(result: DocumentLayoutResult) {
         command.kind !== "begin-group" && command.kind !== "end-group");
 }
 
+/** 两段源码画出的谱面相同，且都没有诊断 */
+export function sameAs(source: string, expanded: string) {
+    deepStrictEqual(recordCommands(compileValid(source).layout), recordCommands(compileValid(expanded).layout), source);
+}
+
 export function commandsOfKind<K extends DrawCommand["kind"]>(
     source: string,
     kind: K,

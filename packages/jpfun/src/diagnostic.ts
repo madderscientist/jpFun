@@ -148,8 +148,20 @@ const errors = {
     ExpansionTooDeep: (max: number, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_EXPANSION_TOO_DEEP",
-            "展开内容变量时嵌套超过 {max} 层，可能是内容引用了自己", span,
+            "调用函数或展开乐谱时嵌套超过 {max} 层，可能是递归没有终止", span,
             { max }
+        ),
+    BudgetExceeded: (max: number, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_BUDGET_EXCEEDED",
+            "调用函数、展开与拼接乐谱共超过 {max} 步，可能是递归没有终止或乐谱层层翻倍", span,
+            { max }
+        ),
+    FnParam: (name: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_FN_PARAM",
+            "形参名 [{name}] 无效：须以字母或下划线开头，只含字母、数字和下划线，且不能与内置函数、系统变量或其他形参同名", span,
+            { name: briefRef(name) }
         ),
     ExprSyntax: (token: string, span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -184,12 +196,6 @@ const errors = {
             "E_INVALID_LENGTH",
             '无效的长度值: "{value}"；单位仅支持 px 和 em', span,
             { value }
-        ),
-    NoValue: (functionName: string, span: SourceSpan) =>
-        new ErrorDiagnostic(
-            "E_NO_VALUE",
-            "@{fn}(...) 没有值，不能用在表达式中", span,
-            { fn: functionName }
         ),
     BreakInsideEvent: (span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -233,6 +239,12 @@ const warnings = {
             "W_UNKNOWN_ARG",
             "函数 @{fn} 没有名为 {arg} 的参数；该参数将被忽略", span,
             { fn: functionName, arg: formatArg(argumentName) }
+        ),
+    UnusedValue: (type: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_UNUSED_VALUE",
+            "调用得到 {type} 类型的值，乐谱中只能放 content；该值将被忽略", span,
+            { type }
         ),
     UnmatchedBrace: (span: SourceSpan) =>
         new WarningDiagnostic(

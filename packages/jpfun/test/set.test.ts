@@ -4,7 +4,7 @@ import { deepStrictEqual } from "node:assert";
 import { ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type FunctionDef, type paramValue } from "../src/functions/ASTtypes.js";
 import { ParserContext } from "../src/parser/parserContext.js";
 import { compileScore } from "../src/pipeline.js";
-import { assert, commandsOfKind, compileValid, createParser, expectCompileError, expectDiagnostic, layoutOf, nearly, parse, recordCommands } from "./helpers.js";
+import { assert, commandsOfKind, compileValid, createParser, expectCompileError, expectDiagnostic, layoutOf, nearly, parse, recordCommands, sameAs } from "./helpers.js";
 
 test("自定义变量允许与原型属性同名，并保留假值", () => {
     const source = '@set(constructor="Custom", tostring=false)';
@@ -18,11 +18,6 @@ test("自定义变量允许与原型属性同名，并保留假值", () => {
         }
     }
 });
-
-/** 使用变量与直接写出它的值效果相同 */
-function sameAs(source: string, expanded: string) {
-    deepStrictEqual(recordCommands(compileValid(source).layout), recordCommands(compileValid(expanded).layout), source);
-}
 
 test("整参数 @名字 读取变量，类型须与参数一致，未定义的保持原样", () => {
     sameAs('@set(o=5, c="#f00") @set(note.octave=@o, note.color=@c) 1', "@set(note.octave=5, note.color=#f00) 1");
@@ -45,6 +40,8 @@ test("@名字 也读系统选项和函数参数的当前值，@set 复制的是�
     sameAs("@set(o=@note.octave, c=@N.color) @set(note.octave=@o, note.color=@c) C", "@set(note.octave=4, note.color=\"#000\") C");
     sameAs("@set(n.octave=5) @set(note.octave=@note.octave) @set(o=@n.octave) @set(note.octave=@o) C", "@set(note.octave=5) C");
     deepStrictEqual(compileScore("@set(note.color=@note.octave)").diagnostics.map(d => d.code), ["E_VALUE_TYPE"]);
+    // 内容与标签参数不是设置，与 @set 一致，读不到
+    expectDiagnostic(() => compileScore('@text("" + @head.left)'), "E_UNDEFINED_NAME");
 });
 
 test("自定义变量的值是表达式，结果决定类型，文字须加引号", () => {
@@ -55,7 +52,7 @@ test("自定义变量的值是表达式，结果决定类型，文字须加引�
         ["@x", "E_UNDEFINED_NAME"], ["{1} 2", "E_EXPR_SYNTAX"], ['"a" "b"', "E_EXPR_SYNTAX"], ['"abc', "E_EXPR_INCOMPLETE"], ["", "W_SET_INVALID_VALUE"]]) {
         deepStrictEqual(compileScore(`@set(x=${value})`).diagnostics.map(d => d.code), [code], value);
     }
-    deepStrictEqual(compileScore("@set(my-var=1)").diagnostics.map(d => d.code), ["W_SET_INVALID_NAME"]);
+    for (const name of ["my-var", "__proto__"]) deepStrictEqual(compileScore(`@set(${name}=1)`).diagnostics.map(d => d.code), ["W_SET_INVALID_NAME"], name);
 });
 
 test("参数不是该类型的字面量时按表达式求值", () => {
@@ -91,7 +88,7 @@ test("文字参数只在像表达式时求值，语法糖歌词、非标识符 @
 });
 
 test("表达式中的调用和求值失败", () => {
-    for (const [source, code] of [["@div(1, @note())", "E_NO_VALUE"], ["@set(m={1}) @div(1, @m())", "E_NO_VALUE"],
+    for (const [source, code] of [["@div(1, @note())", "E_VALUE_TYPE"], ["@set(m={1}) @div(1, @m())", "E_VALUE_TYPE"],
         ["@set(cnt=2) @div(1, @cnt())", "E_NOT_A_FUNCTION"], ["@div(1, @zz())", "E_UNKNOWN_FUNCTION"], ["@div(1, @nope + 1)", "E_UNDEFINED_NAME"]]) {
         const result = compileScore(source);
         deepStrictEqual(result.diagnostics.map(d => d.code), [code], source);
@@ -185,7 +182,7 @@ test("bool 默认值不会被当成非空字符串", () => {
 
 test("目标参数不存在时报警而不是静默无效", () => {
     for (const target of [
-        "text.sizee",
+        "text.sizee", "head.left", "dyn.from",
         "note.weight", "n.weight", "meter.weight", "rest.weight",
         ...["note", "n", "key", "meter", "tuplet", "head", "symbol", "volta", "voice", "v", "voices", "vs"].map(name => `${name}.font`),
     ]) {

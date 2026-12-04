@@ -1,24 +1,23 @@
+/**
+ * 元编程的求值：表达式、名字、调用都在这里
+ * 解析器的入口只有两个：参数不是字面量时 evalArg，乐谱中调用的不是节点函数时 callInScore
+ */
 import { Diagnostic } from "../diagnostic.js";
 import type { CallInfo } from "./grammarType.js";
-import type { LengthValue, SourceSpan } from "./types.js";
+import type { SourceSpan } from "./types.js";
+import type { ParserContext } from "./parserContext.js";
+import { argValues, ASTBraceNode, ASTFunctionNode, resolveSetting, type ASTNodeBase, type ContentPart, type ContentValue, type FunctionValue, type paramType, type paramValue, type Value } from "../functions/ASTtypes.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
-import { readCall } from "./parse-utils/call-utils.js";
+import { checkCall, readCall } from "./parse-utils/call-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
 import { findClosingQuote, parseString } from "./parse-utils/string-utils.js";
 
-/** 表达式的求值环境，成员与 ParserContext 同名，可直接传入 */
-export interface ExprEnv {
-    /** 只记录、不中断求值的警告 */
-    diagnostics: Diagnostic[];
-    /** 读不到为 undefined */
-    getVariable(name: string): any;
-    length2px(length: LengthValue): number;
-    call(info: CallInfo): any;
-}
+/** 单段标识符（自定义变量名、形参名）；__proto__ 是 JS 对象的原型访问器，写入变量表会静默失效 */
+export const IDENT_RE = /^(?!__proto__$)[A-Za-z_]\w*$/;
 
-/** 值的类型：长度为 length，内容（原文区间）为 content，其余同 typeof */
+/** 值的类型：内容值（片段数组）为 content，长度为 length，用户函数为 function，其余同 typeof */
 export function typeOf(value: any): string {
-    return value?.unit ? "length" : value?.end ? "content" : typeof value;
+    return Array.isArray(value) ? "content" : value?.unit ? "length" : value?.body ? "function" : typeof value;
 }
 
 // 二元运算符，优先级从低到高；同级中较长的写在前面
@@ -35,9 +34,9 @@ const OPS: Record<string, (x: any, y: any) => any> = {
 };
 const TEXT_TYPES = ["string", "number", "boolean", "length"];
 
-/** 求 source 在 span 内的表达式，出错时抛出诊断 */
-export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
-    const end = span.end;
+/** 求 span 内的表达式，出错时抛出诊断 */
+export function evalExpr(ctx: ParserContext, span: SourceSpan): any {
+    const source = ctx.source, end = span.end;
     let pos = span.start;
     /** 大于 0 时处于被短路的一侧：照常检查语法和字面量，但不读名字、不调用、不检查类型 */
     let skip = 0;
@@ -75,7 +74,7 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
             const right = binary(level + 1);
             if (lazy) skip--;
             if (lazy && typeof left !== "boolean") throw Diagnostic.error.OperandType(op, typeOf(left), { start, end: pos });
-            if (!lazy && !skip) left = operate(op, left, right, { start, end: pos }, env);
+            if (!lazy && !skip) left = operate(op, left, right, { start, end: pos }, ctx);
         }
     };
 
@@ -116,15 +115,14 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
             // 非法 \u 只警告，保留原文继续求值，与 string 参数一致
             text.span.start += start;
             text.span.end += start;
-            env.diagnostics.push(text);
+            ctx.diagnostics.push(text);
             return source.slice(start + 1, close);
         }
         if (ch === "{") {
             const close = readBrace(source, pos, end);
             if (close < 0) throw Diagnostic.error.ExprIncomplete({ start, end: start + 1 });
             pos = close + 1;
-            // 内容值是含花括号的原文区间，与 M0 存法一致
-            return { start, end: pos };
+            return quote(ctx, start + 1, close);
         }
         if (ch === "@") {
             // 名字紧跟 ( 是调用；符号别名（如 @-）只能是调用
@@ -132,19 +130,14 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
             if (nameEnd === pos + 1 || nameEnd < end && source[nameEnd] === "(") {
                 const call = readCall(source, pos, end);
                 if (!call) throw unexpected();
-                let named = false;
-                for (const arg of call.args) {
-                    if (arg.nameSpan) named = true;
-                    else if (named) throw Diagnostic.error.PosAfterNamedArg(call.name, arg.span);
-                }
-                if (!call.closeParenSpan) throw Diagnostic.error.UnterminatedCall(call.name, call.span);
+                checkCall(call);
                 pos = call.span.end;
-                return skip ? undefined : env.call(call);
+                return skip ? undefined : invoke(ctx, call, false);
             }
             pos = nameEnd;
             if (skip) return undefined;
             const name = source.slice(start + 1, pos);
-            const value = env.getVariable(name);
+            const value = getVariable(ctx, name);
             if (value === undefined) throw Diagnostic.error.UndefinedName(name, { start, end: pos });
             return value;
         }
@@ -170,7 +163,7 @@ export function evalExpr(source: string, span: SourceSpan, env: ExprEnv): any {
 }
 
 /** 二元运算，每行一条类型规则；长度同单位时保留单位，否则换算成 px */
-function operate(op: string, a: any, b: any, span: SourceSpan, env: ExprEnv): any {
+function operate(op: string, a: any, b: any, span: SourceSpan, ctx: ParserContext): any {
     const ta = typeOf(a), tb = typeOf(b), f = OPS[op];
     const logic = op === "&&" || op === "||", equal = op === "==" || op === "!=";
     // 数值结果须是有限数（排除除以零、溢出），布尔结果原样返回
@@ -183,11 +176,15 @@ function operate(op: string, a: any, b: any, span: SourceSpan, env: ExprEnv): an
     if (ta === "number" && tb === "number" && !logic) return finite(f(a, b));
     if (ta === "length" && tb === "length" && !logic && op !== "*") {
         const same = a.unit === b.unit;
-        const x = same ? a.value : env.length2px(a), y = same ? b.value : env.length2px(b);
+        const x = same ? a.value : ctx.length2px(a), y = same ? b.value : ctx.length2px(b);
         return op === "+" || op === "-" ? { value: finite(f(x, y)), unit: same ? a.unit : "px" } : finite(f(x, y));
     }
     if (ta === "length" && tb === "number" && (op === "*" || op === "/")) return { value: finite(f(a.value, b)), unit: a.unit };
     if (ta === "number" && tb === "length" && op === "*") return { value: finite(a * b.value), unit: b.unit };
+    if (ta === "content" && tb === "content" && op === "+") {
+        ctx.spend(span, a.length + b.length);
+        return a.concat(b);
+    }
     if (op === "+" && (ta === "string" || tb === "string") && TEXT_TYPES.includes(ta) && TEXT_TYPES.includes(tb)) return toText(a) + toText(b);
     throw Diagnostic.error.OperandType(op, `${ta}, ${tb}`, span);
 }
@@ -195,4 +192,105 @@ function operate(op: string, a: any, b: any, span: SourceSpan, env: ExprEnv): an
 /** + 拼接时转为文字：长度写成数值加单位，如 2em */
 function toText(value: any): string {
     return value.unit ? value.value + value.unit : String(value);
+}
+
+/** `@名字` 读到的值：自定义变量、系统选项，或 `函数.参数` 当前的默认值；读不到为 undefined */
+export function getVariable(ctx: ParserContext, name: string): any {
+    name = name.toLowerCase();
+    const setting = resolveSetting(ctx.functions, name);
+    if (setting) name = setting[0];
+    const value = Object.hasOwn(ctx.variables, name) ? ctx.variables[name] : setting?.[1].default;
+    // 字号以 px 数字存储，读出时还原成声明的长度类型
+    return name === "fontsize" && typeof value === "number" ? { value, unit: "px" } : value ?? undefined;
+}
+
+/**
+ * 参数不是该类型的字面量时（parseArgWithType 的回落）：按表达式求值，结果类型须与参数一致（规范 §6）
+ * any 不查类型，内容值保持未展开；内容参数得到内容值时就地展开
+ */
+export function evalArg(ctx: ParserContext, span: SourceSpan, type: paramType, required: boolean): paramValue | null {
+    let value: any;
+    try {
+        value = evalExpr(ctx, span);
+    } catch (e) {
+        return ctx.skipArg(e, required);
+    }
+    if (type === "any") return value;
+    const t = typeOf(value);
+    if (t !== type) return ctx.skipArg(Diagnostic.error.ValueType(ctx.source.slice(span.start, span.end), t, type, span), required);
+    return t === "content" ? expand(ctx, value, span, required) : value;
+}
+
+/** 乐谱中不构造节点的调用：放置调用的值，内容值就地展开，其他值警告后忽略 */
+export function callInScore(ctx: ParserContext, call: CallInfo): ASTNodeBase {
+    const value = invoke(ctx, call, true);
+    if (Array.isArray(value)) return expand(ctx, value, call.span, true)!;
+    if (value !== undefined) ctx.diagnostics.push(Diagnostic.warning.UnusedValue(typeOf(value), call.span));
+    return new ASTFunctionNode(call.span, null);    // 保留位置，对标签透明
+}
+
+/**
+ * 调用的值：值函数、用户函数求值，内容变量是它的内容；节点函数产生乐谱，值是这次调用的原文，放置时才解析
+ * 不能调用的名字在表达式中报错，在乐谱中警告（严格模式报错）后跳过，返回 undefined
+ */
+function invoke(ctx: ParserContext, call: CallInfo, inScore: boolean): any {
+    const name = call.name.toLowerCase(), fn = ctx.functions.get(name);
+    if (fn) return "evaluate" in fn ? fn.evaluate(ctx, call) : quote(ctx, call.span.start, call.span.end);
+    const value = getVariable(ctx, name);
+    if (value?.body) return evalExpr(bind(ctx, value, call), value.body);
+    if (Array.isArray(value)) {
+        ctx.resolveArgs({ args: [] }, call);  // 内容变量没有参数，传参只得到警告
+        return value;
+    }
+    const kind = value === undefined ? "UnknownFunction" : "NotAFunction";
+    if (!inScore || ctx.variables.strict) throw Diagnostic.error[kind](call.name, call.span);
+    ctx.diagnostics.push(Diagnostic.warning[kind](call.name, call.span));
+}
+
+/** 调用用户函数：实参在调用处求值，作为形参进入新的子上下文，函数体在其中求值；其他名字与设置按调用处查找 */
+function bind(ctx: ParserContext, fn: FunctionValue, call: CallInfo): ParserContext {
+    const values = argValues(fn, ctx.resolveArgs(fn, call), ctx, call.name, call.span);
+    // 形参都是 any 类型，实参不展开
+    const params = Object.fromEntries(fn.args.map((arg, i) => [arg.name!, values[i] as Value]));
+    return withParams(ctx.enter(call.span), params);
+}
+
+/** 写入形参：其值对子上下文可见，并由其中创建的内容值记下 */
+function withParams(sub: ParserContext, params: Record<string, Value>): ParserContext {
+    const names = Object.keys(params);
+    if (!names.length) return sub;
+    Object.assign(sub.variables, params);
+    sub.params = (sub.params ?? []).concat(names);
+    return sub;
+}
+
+/** 一段乐谱原文作为内容值，记下当前形参的值 */
+function quote(ctx: ParserContext, start: number, end: number): ContentValue {
+    const part: ContentPart = { start, end };
+    if (ctx.params) part.params = Object.fromEntries(ctx.params.map(name => [name, ctx.variables[name]]));
+    return [part];
+}
+
+/**
+ * 展开内容值：在新的子上下文中依次解析各片段，作用域相通，如同原文拼接；片段记下的形参只在本片段内有效
+ * 结果包成位于展开处的大括号；失败时按 skipArg 处理
+ */
+function expand(ctx: ParserContext, value: ContentValue, at: SourceSpan, required: boolean): ASTNodeBase | null {
+    const from = ctx.labelableNodes.length;
+    try {
+        const sub = ctx.enter(at, value.length);
+        for (const { start, end, params } of value) {
+            if (!params) {
+                sub.parse(start, end);
+                continue;
+            }
+            const names = sub.params, outer = { ...sub.variables };
+            withParams(sub, params).parse(start, end);
+            for (const name in params) sub.variables[name] = outer[name];
+            sub.params = names;
+        }
+        return new ASTBraceNode({ start: at.start, end: at.end }, sub.nodes, null);
+    } catch (e) {
+        return ctx.skipArg(e, required, from);
+    }
 }
