@@ -3,28 +3,23 @@ import { deepStrictEqual, throws } from "node:assert";
 
 import { ErrorDiagnostic, type Diagnostic } from "../src/diagnostic.js";
 import { evalExpr } from "../src/parser/evalExpr.js";
+import { ParserContext } from "../src/parser/parserContext.js";
+import type { ValueFunction } from "../src/functions/ASTtypes.js";
 import type { CallInfo } from "../src/parser/grammarType.js";
-import type { LengthValue } from "../src/parser/types.js";
 
-const VARIABLES: Record<string, any> = { n: 2, s: "x", b: true, w: { value: 2, unit: "em" }, m: { start: 0, end: 3 }, "note.octave": 4 };
+const VARIABLES: Record<string, any> = { n: 2, s: "x", b: true, w: { value: 2, unit: "em" }, m: [{ start: 0, end: 3 }], "note.octave": 4 };
 
-/** fontsize 按 18；调用返回实参个数 */
-function envOf() {
-    const env = {
-        diagnostics: [] as Diagnostic[],
-        calls: [] as CallInfo[],
-        getVariable: (name: string) => VARIABLES[name.toLowerCase()],
-        length2px: (length: LengthValue) => length.unit === "em" ? length.value * 18 : length.value,
-        call(info: CallInfo) {
-            env.calls.push(info);
-            return info.args.length;
-        },
+/** fontsize 为默认的 18；@f 与 @- 是返回实参个数的值函数，调用记在 calls 里 */
+function contextOf(source: string, calls: CallInfo[] = []) {
+    const stub: ValueFunction = {
+        def: { name: ["f", "-"], description: "", details: "", allowExtraArgs: true, args: [] },
+        evaluate: (_, info) => (calls.push(info), info.args.length),
     };
-    return env;
+    return new ParserContext({ source, variables: VARIABLES, functions: new Map([["f", stub], ["-", stub]]) });
 }
 
-function ev(source: string, env = envOf()) {
-    return evalExpr(source, { start: 0, end: source.length }, env);
+function ev(source: string, calls?: CallInfo[]) {
+    return evalExpr(contextOf(source, calls), { start: 0, end: source.length });
 }
 
 function equal(cases: [string, unknown][]) {
@@ -43,15 +38,15 @@ test("字面量与 M0 的写法一致", () => {
     equal([
         ["+1", 1], [".5", 0.5], ["1.", 1], ["1e3", 1000], ["0x10", 16], ["0b11", 3], ["0o7", 7],
         ["2em", { value: 2, unit: "em" }], ["1.5em", { value: 1.5, unit: "em" }], ["3PX", { value: 3, unit: "px" }], ["-1px", { value: -1, unit: "px" }],
-        ['"a\\"b"', 'a"b'], ["true", true], ["false", false], [" {1 2} ", { start: 1, end: 6 }],
+        ['"a\\"b"', 'a"b'], ["true", true], ["false", false], [" {1 2} ", [{ start: 2, end: 5 }]],
     ]);
 });
 
 test("字符串中非法的 \\u 记警告并保留原文", () => {
-    const env = envOf();
     const source = '"a\\u12" + 1';
-    deepStrictEqual(ev(source, env), "a\\u121");
-    deepStrictEqual(env.diagnostics.map(d => [d.code, source.slice(d.span.start, d.span.end)]), [["W_STRING_INVALID_UNICODE_ESCAPE", "\\u12"]]);
+    const ctx = contextOf(source);
+    deepStrictEqual(evalExpr(ctx, { start: 0, end: source.length }), "a\\u121");
+    deepStrictEqual(ctx.diagnostics.map(d => [d.code, source.slice(d.span.start, d.span.end)]), [["W_STRING_INVALID_UNICODE_ESCAPE", "\\u12"]]);
 });
 
 test("优先级与结合", () => {
@@ -62,14 +57,14 @@ test("优先级与结合", () => {
 });
 
 test("短路：被跳过的一侧照常检查语法，但不读名字、不调用、不检查类型", () => {
-    const env = envOf();
+    const calls: CallInfo[] = [];
     for (const [source, value] of [["false && @nope", false], ["true || @f()", true], ["(false && @nope) || true", true], ['true || @n + 1 > "x"', true]] as const)
-        deepStrictEqual(ev(source, env), value, source);
-    deepStrictEqual(env.calls, []);
+        deepStrictEqual(ev(source, calls), value, source);
+    deepStrictEqual(calls, []);
     fails("1 || true", "E_OPERAND_TYPE", "1 || true");
     fails("1 && @nope", "E_OPERAND_TYPE", "1 && @nope");
-    throws(() => ev("1 || @f()", env), (e: Diagnostic) => e instanceof ErrorDiagnostic && e.code === "E_OPERAND_TYPE");
-    deepStrictEqual(env.calls, []);
+    throws(() => ev("1 || @f()", calls), (e: Diagnostic) => e instanceof ErrorDiagnostic && e.code === "E_OPERAND_TYPE");
+    deepStrictEqual(calls, []);
     fails("true && 1", "E_OPERAND_TYPE", "true && 1");
     fails("false && (1 +)", "E_EXPR_INCOMPLETE", ")");
     fails("false && @f(1", "E_UNTERMINATED_CALL", "@f(1");
@@ -91,16 +86,23 @@ test("+ 的任一侧是文字时拼接", () => {
     ]);
 });
 
-test("@名字 取值，@名字(...) 交给环境调用", () => {
-    equal([["@n", 2], ["@N", 2], ["@note.octave", 4], ["@n-1", 1], ["@n/2", 1], ["@n-(1)", 1], ["@m", { start: 0, end: 3 }], ["@f() + 1", 1]]);
-    const env = envOf();
-    deepStrictEqual(ev("@f(1, 2) + @-(1)", env), 3);
-    deepStrictEqual(env.calls.map(c => c.name), ["f", "-"]);
+test("内容值只能相加：片段依次拼接", () => {
+    equal([["{1} + @m + {}", [{ start: 1, end: 2 }, { start: 0, end: 3 }, { start: 12, end: 12 }]]]);
+    fails("{1} - {2}", "E_OPERAND_TYPE", "{1} - {2}");
+    fails("{1} + 1", "E_OPERAND_TYPE", "{1} + 1");
+    fails("{1} == {1}", "E_OPERAND_TYPE", "{1} == {1}");
+});
+
+test("@名字 取值，@名字(...) 调用", () => {
+    equal([["@n", 2], ["@N", 2], ["@note.octave", 4], ["@n-1", 1], ["@n/2", 1], ["@n-(1)", 1], ["@m", [{ start: 0, end: 3 }]], ["@f() + 1", 1]]);
+    const calls: CallInfo[] = [];
+    deepStrictEqual(ev("@f(1, 2) + @-(1)", calls), 3);
+    deepStrictEqual(calls.map(c => c.name), ["f", "-"]);
 });
 
 test("只读 span 内的文本", () => {
-    deepStrictEqual(evalExpr("x@n(1)", { start: 1, end: 3 }, envOf()), 2);
-    throws(() => evalExpr("1==2", { start: 0, end: 2 }, envOf()), (e: Diagnostic) => e.code === "E_EXPR_SYNTAX" && e.span.start === 1);
+    deepStrictEqual(evalExpr(contextOf("x@n(1)"), { start: 1, end: 3 }), 2);
+    throws(() => evalExpr(contextOf("1==2"), { start: 0, end: 2 }), (e: Diagnostic) => e.code === "E_EXPR_SYNTAX" && e.span.start === 1);
 });
 
 test("错误：诊断代码与区间", () => {

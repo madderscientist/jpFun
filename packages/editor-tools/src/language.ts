@@ -20,7 +20,7 @@ import {
 
 export const functionDefinitions: ReadonlyMap<string, FunctionDef> = new Map(
     defaultFunctions.flatMap(fnClass => {
-        const def = fnClass.prototype.def;
+        const def = fnClass.def;
         if (!def) return [];
         const names = Array.isArray(def.name) ? def.name : [def.name];
         return names.map(name => [name.toLowerCase(), def] as const);

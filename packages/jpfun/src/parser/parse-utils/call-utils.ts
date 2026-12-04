@@ -1,5 +1,6 @@
 import { SourceSpan } from "../types.js";
 import type { CallArgumentInfo, CallInfo } from "../grammarType.js";
+import { Diagnostic } from "../../diagnostic.js";
 import { findClosingQuote } from "./string-utils.js";
 
 // 函数名：允许字母/下划线，以及符号别名（@/ @. @-）
@@ -95,6 +96,21 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
     // 未闭合调用仍保留已有结构；ParserContext 根据 closeParenSpan 生成诊断
     pushArg(end);
     return callInfo(end);
+}
+
+/** 调用的结构错误：位置参数出现在命名参数之后、括号未闭合。传入 collect 时记入其中继续，否则抛出 */
+export function checkCall(call: CallInfo, collect?: Diagnostic[]): void {
+    let named = false;
+    for (const arg of call.args) {
+        if (arg.nameSpan) named = true;
+        else if (named) report(Diagnostic.error.PosAfterNamedArg(call.name, arg.span), collect);
+    }
+    if (!call.closeParenSpan) report(Diagnostic.error.UnterminatedCall(call.name, call.span), collect);
+}
+
+function report(error: Diagnostic, collect?: Diagnostic[]) {
+    if (!collect) throw error;
+    collect.push(error);
 }
 
 /** 实参的小写参数名；位置参数返回 undefined */

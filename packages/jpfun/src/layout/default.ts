@@ -1,6 +1,7 @@
 import {
     functionAddonKey,
-    type ASTFunctionClass,
+    primaryName,
+    type BuiltinFunction,
 } from "../functions/ASTtypes.js";
 import { defaultTextMeasurer } from "../render/text.js";
 import type { TextMeasurer } from "../render/types.js";
@@ -15,7 +16,7 @@ import type {
  * 新增装饰函数只修改自己的类，不修改 layout 引擎
  */
 export function createLayoutPrepareContext(
-    functionClasses: Iterable<ASTFunctionClass>,
+    functionClasses: Iterable<BuiltinFunction>,
     options: {
         textMeasurer?: TextMeasurer;
     } = {},
@@ -24,13 +25,13 @@ export function createLayoutPrepareContext(
     const uniqueClasses = new Set(functionClasses);
 
     for (const functionClass of uniqueClasses) {
+        if ("evaluate" in functionClass) continue;  // 值函数没有排版
         const handler = functionClass.layoutDecorationHandler;
         if (!handler) continue;
 
-        const names = functionClass.def?.name;
-        if (!names) continue;
-        const primaryName = Array.isArray(names) ? names[0] : names;
-        handlers.set(functionAddonKey(primaryName), handler);
+        const def = functionClass.def;
+        if (!def) continue;
+        handlers.set(functionAddonKey(primaryName(def)), handler);
     }
 
     return {

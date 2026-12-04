@@ -1,4 +1,4 @@
-import { ASTBraceNode, type ASTFunctionClass } from "./functions/ASTtypes.js";
+import { ASTBraceNode, type BuiltinFunction } from "./functions/ASTtypes.js";
 import { defaultFunctions } from "./functions/default.js";
 import { createLayoutPrepareContext } from "./layout/default.js";
 import {
@@ -15,7 +15,7 @@ import { collectSyntax } from "./parser/syntax.js";
 import type { TextMeasurer } from "./render/types.js";
 
 export interface LowerScoreOptions {
-    functions?: ASTFunctionClass[];    // 替换默认函数注册表
+    functions?: BuiltinFunction[];    // 替换默认函数注册表
     variables?: Record<string, any>;
 }
 
@@ -78,7 +78,7 @@ export function compileScore(
  */
 export function analyzeScoreSyntax(
     source: string,
-    functions: ASTFunctionClass[] = defaultFunctions,
+    functions: BuiltinFunction[] = defaultFunctions,
 ) {
     const { maskedSource, commentSpans } = preprocessSource(source);
     const parser = new ParserContext({ source: maskedSource });
