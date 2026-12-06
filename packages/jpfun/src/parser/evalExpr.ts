@@ -9,7 +9,7 @@ import type { ParserContext } from "./parserContext.js";
 import { ASTFunctionNode, resolveSetting, type ASTNodeBase, type paramType } from "../functions/ASTtypes.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { checkCall, readCall } from "./parse-utils/call-utils.js";
-import { parseLength } from "./parse-utils/length-utils.js";
+import { formatLength, parseLength } from "./parse-utils/length-utils.js";
 import { findClosingQuote } from "./parse-utils/string-utils.js";
 
 /** 可调用值：内置函数（BuiltinFunction）与 `@fn` 定义的用户函数共用同一求值协议 */
@@ -49,7 +49,7 @@ export const IDENT_RE = /^(?!__proto__$)[A-Za-z_]\w*$/;
 export function typeOf(value: any): ValueType {
     return (typeof value?.evaluate === "function" ? "function"
         : isContentValue(value) ? "content"
-        : value?.unit ? "length"
+        : typeof value?.px === "number" ? "length"
         : typeof value) as ValueType;
 }
 
@@ -121,7 +121,7 @@ export function evalExpr(ctx: ParserContext, span: SourceSpan): any {
         if (skip) return value;
         const type = typeOf(value);
         if (ch === "!" ? type === "boolean" : type === "number" || type === "length")
-            return ch === "!" ? !value : ch === "+" ? value : type === "number" ? -value : { value: -value.value, unit: value.unit };
+            return ch === "!" ? !value : ch === "+" ? value : type === "number" ? -value : { px: -value.px || 0, em: -value.em || 0 };
         throw Diagnostic.error.OperandType(ch, type, { start, end: pos });
     };
 
@@ -189,7 +189,7 @@ export function evalExpr(ctx: ParserContext, span: SourceSpan): any {
     return value;
 }
 
-/** 二元运算，每行一条类型规则；长度同单位时保留单位，否则换算成 px */
+/** 二元运算，每行一条类型规则；长度加减与数乘按 px/em 分量独立运算，比较与相除按当前字号换算 */
 function operate(op: string, a: any, b: any, span: SourceSpan, ctx: ParserContext): any {
     const ta = typeOf(a), tb = typeOf(b), f = OPS[op];
     const logic = op === "&&" || op === "||", equal = op === "==" || op === "!=";
@@ -198,23 +198,24 @@ function operate(op: string, a: any, b: any, span: SourceSpan, ctx: ParserContex
         if (typeof x === "number" && !Number.isFinite(x)) throw Diagnostic.error.InvalidResult(span);
         return x;
     };
+    const norm = (x: number) => finite(x) || 0;
     if (ta === "boolean" && tb === "boolean" && (logic || equal)) return f(a, b);
     if (ta === "string" && tb === "string" && equal) return f(a, b);
     if (ta === "number" && tb === "number" && !logic) return finite(f(a, b));
     if (ta === "length" && tb === "length" && !logic && op !== "*") {
-        const same = a.unit === b.unit;
-        const x = same ? a.value : ctx.length2px(a), y = same ? b.value : ctx.length2px(b);
-        return op === "+" || op === "-" ? { value: finite(f(x, y)), unit: same ? a.unit : "px" } : finite(f(x, y));
+        return op === "+" || op === "-"
+            ? { px: norm(f(a.px, b.px)), em: norm(f(a.em, b.em)) }
+            : finite(f(ctx.length2px(a), ctx.length2px(b)));
     }
-    if (ta === "length" && tb === "number" && (op === "*" || op === "/")) return { value: finite(f(a.value, b)), unit: a.unit };
-    if (ta === "number" && tb === "length" && op === "*") return { value: finite(a * b.value), unit: b.unit };
+    if (ta === "length" && tb === "number" && (op === "*" || op === "/")) return { px: norm(f(a.px, b)), em: norm(f(a.em, b)) };
+    if (ta === "number" && tb === "length" && op === "*") return { px: norm(a * b.px), em: norm(a * b.em) };
     if (op === "+" && (ta === "string" || tb === "string") && TEXT_TYPES.includes(ta) && TEXT_TYPES.includes(tb)) return toText(a) + toText(b);
     throw Diagnostic.error.OperandType(op, `${ta}, ${tb}`, span);
 }
 
-/** + 拼接时转为文字：长度写成数值加单位，如 2em */
+/** + 拼接时转为文字：长度格式化为 px/em 形式 */
 function toText(value: any): string {
-    return value.unit ? value.value + value.unit : String(value);
+    return typeof value?.px === "number" ? formatLength(value) : String(value);
 }
 
 /** `@名字` 读到的值：自定义变量、系统选项，或 `函数.参数` 当前的默认值；读不到为 undefined */
@@ -224,7 +225,7 @@ export function getVariable(ctx: ParserContext, name: string): any {
     if (setting) name = setting[0];
     const value = Object.hasOwn(ctx.variables, name) ? ctx.variables[name] : setting?.[1].default;
     // 字号以 px 数字存储，读出时还原成声明的长度类型
-    return name === "fontsize" && typeof value === "number" ? { value, unit: "px" } : value ?? undefined;
+    return name === "fontsize" && typeof value === "number" ? { px: value, em: 0 } : value ?? undefined;
 }
 
 /**

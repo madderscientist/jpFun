@@ -154,7 +154,7 @@ ${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.descriptio
                 name: "size",
                 description: "记号尺寸",
                 type: "length" as const,
-                default: { value: 0.5, unit: "em" } as LengthValue,
+                default: { px: 0, em: 0.5 },
             },
         ],
     };

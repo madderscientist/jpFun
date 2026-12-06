@@ -30,10 +30,7 @@ class TextFunction extends ASTFunctionNode {
                 name: "size",
                 description: "文本字号",
                 type: "length" as const,
-                default: {
-                    value: 0.8, // 常用于标记，默认小一些
-                    unit: "em",
-                } as LengthValue,
+                default: { px: 0, em: 0.8 }, // 常用于标记，默认小一些
             },
             {
                 name: "lineheight",

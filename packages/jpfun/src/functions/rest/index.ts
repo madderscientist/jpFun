@@ -36,13 +36,13 @@ class RestFunction extends ASTFunctionNode {
                 name: "width",
                 description: "横线的最小宽度",
                 type: "length" as const,
-                default: { value: 3, unit: "em" } as LengthValue
+                default: { px: 0, em: 3 }
             },
             {
                 name: "size",
                 description: "数字字号与笔画尺寸",
                 type: "length" as const,
-                default: { value: 1, unit: "em" } as LengthValue
+                default: { px: 0, em: 1 }
             },
         ],
     };

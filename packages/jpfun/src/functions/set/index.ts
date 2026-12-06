@@ -1,6 +1,7 @@
 import { ASTNodeBase, BuiltinFunction, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, paramType, primaryName, resolveSetting, Value } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { formatLength } from "../../parser/parse-utils/length-utils.js";
 import { ParserContext } from "../../parser/parserContext.js";
 import { IDENT_RE, isContentValue } from "../../parser/evalExpr.js";
 import type { CallArgumentInfo } from "../../parser/grammarType.js";
@@ -101,7 +102,7 @@ class SetFunction extends ASTFunctionNode {
                     : value.span ? source.slice(value.span.start, value.span.end) : raw()
                 : isContentValue(value) ? value.params ? raw() : `{${source.slice(value.start, value.end)}}`
                 : typeof value !== "object" ? value
-                : `${value.value}${value.unit}`;
+                : formatLength(value);
             return `${key}=${text}`;
         }).join(", ")})`;
     }

@@ -63,7 +63,7 @@ class MeterFunction extends ASTFunctionNode {
                 name: "size",
                 description: "拍号字号",
                 type: "length" as const,
-                default: { value: 0.7, unit: "em" } as LengthValue,
+                default: { px: 0, em: 0.7 },
             },
         ],
     };

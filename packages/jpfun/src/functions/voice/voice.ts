@@ -67,14 +67,14 @@ L: la la la
                 name: "lyricGap",
                 namedOnly: true,
                 type: "length" as const,
-                default: { value: 0.4, unit: "em" as const },
+                default: { px: 0, em: 0.4 },
                 description: "旋律下沿到首行歌词的额外间距，首行基线另加歌词字体的基线高度；可为负值",
             },
             {
                 name: "lyricRowGap",
                 namedOnly: true,
                 type: "length" as const,
-                default: { value: 0.25, unit: "em" as const },
+                default: { px: 0, em: 0.25 },
                 description: "相邻歌词行的额外间距，行推进量为歌词字号加该值；可为负值",
             },
             // 之后的位置参数和未声明的命名参数都当作歌词参数

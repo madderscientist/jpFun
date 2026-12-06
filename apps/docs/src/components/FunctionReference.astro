@@ -1,5 +1,5 @@
 ---
-import { defaultFunctions, primaryName, type FunctionArgDef } from "jpfun";
+import { defaultFunctions, formatLength, primaryName, type FunctionArgDef } from "jpfun";
 import { createMarkdownProcessor } from "@astrojs/markdown-remark";
 import { rehypeJpfunSyntax } from "../jpfun-language.mjs";
 
@@ -11,7 +11,7 @@ const argumentDescriptions = await Promise.all(definitions.map(definition => Pro
 )));
 function defaultValue(value: FunctionArgDef["default"]): string {
   if (value === null) return "必填";
-  if (typeof value === "object" && "unit" in value) return `${value.value}${value.unit}`;
+  if (typeof value === "object" && "px" in value) return formatLength(value);
   return JSON.stringify(value);
 }
 ---

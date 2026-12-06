@@ -28,28 +28,19 @@ class BoxFunction extends ASTFunctionNode {
                 name: "padding",
                 description: "内容到框线的内边距，负值向内收缩",
                 type: "length" as const,
-                default: {
-                    value: 0,
-                    unit: "em",
-                } as LengthValue,
+                default: { px: 0, em: 0 },
             },
             {
                 name: "stroke",
                 description: "框线宽度",
                 type: "length" as const,
-                default: {
-                    value: 1,
-                    unit: "px",
-                } as LengthValue,
+                default: { px: 1, em: 0 },
             },
             {
                 name: "width",
                 description: "约束内部排版的宽度，非正值表示随内容自动确定",
                 type: "length" as const,
-                default: {
-                    value: -1,
-                    unit: "px",
-                } as LengthValue,
+                default: { px: -1, em: 0 },
             },
         ],
     };

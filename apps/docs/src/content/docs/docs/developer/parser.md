@@ -5,11 +5,11 @@ sidebar:
   order: 3
 ---
 
-解析器负责识别源码结构、按函数声明读取参数，并将显式调用和语法糖构造成 AST。实现入口是 [ParserContext](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/parserContext.ts)；编辑器的语法分析也复用其中的结构识别过程。
+解析器负责识别源码结构、按函数声明读取参数，并将显式调用和语法糖构造成 AST（语法树）。实现入口是 [ParserContext](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/parserContext.ts)；编辑器的语法分析也复用其中的结构识别过程。
 
 ## 从文本到 AST 的处理流程
 
-`ParserContext.parse()` 分两轮工作：`parseGrammar()` 划分当前层的语法结构，`makeNodes()` 按顺序构建 AST。内容参数和大括号通过子上下文递归解析。
+解析使用 `ParserContext`，通过 `parse()` 方法将源码解析为 AST，分两轮工作：`parseGrammar()` 划分当前层的语法结构，`makeNodes()` 按顺序构建 AST。内容参数和大括号通过子上下文递归解析。
 
 ```mermaid
 flowchart TB
@@ -26,22 +26,36 @@ flowchart TB
   Relation --> AST
 ```
 
-1. **预处理**：等长屏蔽注释、处理续行，并将字符串外的 CRLF 转成 ` \n`。字符串内的 CRLF 保持原样，`lineStarts` 记录原文行首位置，所有 `SourceSpan` 与原文对齐。
-2. **识别结构**：`parseGrammar` 用 `readCall`、`readBrace`、`readLabel` 识别调用、内容块和标签，并尝试语法糖钩子。结果为 `(GrammarNode | number)[]`，其中数字保存剩余字符的源码位置，包括用于划分内容的换行。
-3. **构建节点**：`makeNodes` 依次构造调用、递归解析内容块、绑定标签、处理语法糖关系，并把剩余字符合并成 `ASTTextNode`。
+1. **预处理**：等长屏蔽注释、处理续行，并将字符串外的 CRLF 转成 ` \n`。
+2. **识别结构（第一阶段）**：`parseGrammar` 只认识 jpFun 的几个核心语法：`@func(...)` 表示函数调用、`@label` 表示打标签、`{...}` 表示内容块，完成当前层级的识别，分为一块一块。对于不认识的文本，尝试注册的语法糖识别，并记录为语法糖块。最终结果为 `(GrammarNode | number)[]`，其中数字保存剩余字符的源码位置，包括用于划分内容的换行。
+3. **构建节点（第二阶段）**：`makeNodes` 将识别到的分块依次构造成 AST 节点，包括：依次构造调用、递归解析内容块、绑定标签、处理语法糖关系，并把剩余字符合并成 `ASTTextNode`。
+
+> 之所以分为两个阶段，是为了覆盖语法糖的复杂性：有的语法糖是对前后节点处理的，因此需要先识别结构，再在构建节点阶段处理语法糖关系。详见后文。
 
 ## 函数声明与参数绑定
+
+每个函数节点都是 `ASTFunctionNode` 的派生类实例，包含函数调用的所有信息（比如定义、语法糖怎么解析等），会被注册到引擎中供解析器和编辑器使用。
 
 函数类的静态 `def` 定义调用名、参数类型和默认值。以 [DivFunction](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 为例：
 
 ```ts
 static override def = {
     name: ["div", "/"],
-    allowExtraArgs: false,
     args: [
-        { type: "content" as const, default: null },
-        { name: "n", type: "number" as const, default: 1 },
-        { name: "autobeam", type: "boolean" as const, default: true },
+        {
+            type: "content" as const,
+            default: null
+        },
+        {
+            name: "n",
+            type: "number" as const,
+            default: 1
+        },
+        {
+            name: "autobeam",
+            type: "boolean" as const,
+            default: true
+        },
     ],
 };
 ```
@@ -54,90 +68,96 @@ static override def = {
 | 指定 `name` | 按位置或名称传入 |
 | 指定 `name` 和 `namedOnly: true` | 仅按名称传入 |
 
-位置编号只计算普通参数，`default: null` 表示必填。`allowExtraArgs` 控制额外参数，`extraArgType` 指定额外位置参数的类型。例如 `@tie(a, b, height=0.5em)` 的端点使用额外位置参数，`height` 使用仅命名参数。
+**AST 解析、语法着色和编辑器提示都使用这份类型信息。** 更多信息，请参看 [源码](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 类型定义处的注释。
 
-[ASTtypes.ts](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 提供共享查询：
+### 参数类型解析
 
-- `resolveArgDef(def, name, index)` 按名称或零基位置索引返回参数声明，名称匹配忽略大小写。
-- `resolveArgType(def, name, index)` 返回声明类型，额外位置参数按 `extraArgType` 处理。
+由于函数定义已经规定了每个参数的类型，解析实参时会**带上有色眼镜**——先用既定类型的字面量规则去读实参；如果读不出（或属于 `any` / `function`），就退回当作表达式自底向上求值（表达式的结果类型完全由操作数和运算决定，不受目标参数限制），再核对算出的类型是否符合参数声明，相当于**隧道两头开工，看看能不能接上**。
 
-AST 解析、语法着色和编辑器提示都使用这份类型信息。`content` 参数递归解析，其他参数按对应类型读取；`any` 不检查类型（自定义变量和用户函数的形参）。允许的动态参数以 `CallArgumentInfo` 保留源码区间，交给构造函数处理，例如 `@set` 的设置项。
+这两条路径的分流都在 `parseArgWithType` 中（`raw` 在 `resolveArgs` 直接原样保留，不进入 `parseArgWithType`）：
+
+| `paramType` | 策略 | 不进表达式（直接返回） | 进入 `evalArg → evalExpr` 的条件 |
+| --- | --- | --- | --- |
+| `number` | 试错回落 | `Number.isFinite(Number(text))`（如 `2`、`-0.5`） | 不是合法有限数字字面量（如 `@n`、`1 + 2`、`@fact(5)`、错写 `abc`） |
+| `boolean` | 试错回落 | 严格小写 `true` / `false`（`BOOL_RE`） | 除此之外一切（如 `!@c`、`@k < 2`、错写 `1`） |
+| `length` | 试错回落 | `parseLength(text)` 成功（十进制 + 可选 `px` / `em`，如 `80`、`2em`） | 不是长度字面量（如 `@fontsize * 2`、`@gap + 4px`、错写 `10pt`） |
+| `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @n`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
+| `any` / `function` | 总是求值 | 无字面量快路径 | 一律进入；`any` 不查出口类型 |
+| `content` | 永不求值 | 一律 `ctx.quote(r)`（节点调用时由 `resolveArgs` 直接 `expandContent` 展开，零特例） | 永不进入 |
+| `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本，找不到抛 `E_UNKNOWN_LABEL` | 永不进入 |
+| `raw` | 原样透传 | `resolveArgs` 直接保留 `CallArgumentInfo`（如 `@set` 与额外命名歌词） | 永不进入 |
 
 ### 一次调用如何变成节点
 
-以 `@div(1, n=2.8)` 为例：
+以 `@div({1}, n=2.8)` 为例：
 
-1. `readCall` 提取函数名和参数区间。
-2. `parseCallNode` 查询声明，由 `resolveArgs` 匹配实参并调用 `parseArgWithType`：将 `1` 递归解析为音符节点，将 `2.8` 转为数字。多余的位置参数和未知的命名参数在这里给出警告。
-3. 解析器把 `FunctionArgs` 映射 `{ 0 → 音符节点, "n" → 2.8 }`、调用区间和上下文交给构造函数。
-4. 构造函数用 `getArgValue(args, ctx)` 取齐固定参数，完成自身校验并设置子节点的 `parent`。此例将 `n` 修正为 `2`，同时记录 `W_DIV_INVALID_N`。
+1. 第一阶段被识别到是函数调用，`readCall` 提取函数名和参数区间：
+```ts
+// 节选自 packages/jpfun/src/parser/grammarType.ts
+interface CallInfo {
+    /** 调用名（不包含 `@` 前缀），例如 `note`、`set` */
+    name: string;
+    /** 整个调用表达式在源码中的范围 */
+    span: SourceSpan;
+    /** 调用名在源码中的范围，包含 `@` 前缀 */
+    nameSpan: SourceSpan;
+    /** 左括号 `(` 在源码中的范围 */
+    openParenSpan: SourceSpan;
+    /** 右括号 `)` 在源码中的范围；调用未闭合时不存在 */
+    closeParenSpan?: SourceSpan;
+    /** 按源码顺序排列的调用参数 */
+    args: CallArgumentInfo[];
+}
+```
+2. 第二阶段进行具体调用：`parseCallNode` 转交 `invoke(this, callNode, true)` 命中 `DivFunction`，由 `resolveArgs` 按槽位去重、匹配声明并逐个解析实参（多余的位置参数和未知的命名参数在这里给出警告）：
+   - 第 0 个参数声明为 `content`，因此会新建一个子 `ParserContext`，对参数区间 `{1}` **调用 `ParserContext.parse()`**，把解析结果作为参数值（语法树在此长出子树）；
+   - 命名参数 `n=2.8` 声明为 `number`，直接解析为数字 `2.8`。
+3. 解析器将这一轮得到的 `FunctionArgs` 映射 `{ 0 → NoteNode, "n" → 2.8 }`、调用区间、上下文和可选原始 `CallInfo` 交给 `DivFunction` 构造函数。
+4. 构造函数用 `getArgValue(args, ctx)` 取齐参数，把递归解析出来的 `NoteNode` 保存为自己的子节点并设置 `parent`，同时固定上下文信息、完成自身校验（此例将 `n` 修正为 `2` 并记录 `W_DIV_INVALID_N`）。`getArgValue` 按声明顺序返回值，优先级为：**显式命名值 → 显式位置值 → 作用域中的 `函数主名.参数名` → 声明的默认值**。
 
-`getArgValue` 按声明顺序返回值，优先级为：**显式命名值 → 显式位置值 → 作用域中的 `函数主名.参数名` → 声明默认值**。仅命名参数跳过位置查找；仅位置参数查询位置值和默认值。取值保留 `0`、`false` 和空字符串，必填项缺失时给出诊断。
+## 作用域、变量与表达式求值
 
 ### 子上下文与作用域
 
-内容参数和 `{...}` 各自创建子 `ParserContext`。子上下文复制变量表、增加 `scopeDepth`，并独立保存待构建的 AST；函数注册表、诊断和标签候选表由父子上下文共享。这样，局部设置沿嵌套作用域继承，标签和诊断则在整个文档中收集。
+每一个上下文 `ParserContext` 只负责解析自己这一层。`{...}` 划分的内容块（包括函数参数里要传递的 `{...}`）是语法树的分叉点，树形结构每颗子树对应一个子上下文，从父上下文继承变量和设置。
 
-子上下文创建时记下标签候选表的当前长度（`labelFloor`），本层的标签只绑定此后登记的承载者，不越过所在层的开头向前绑定。外层的后缀标签使用外层的下限，仍可落到刚结束的内层，如 `{2 3}@m`。按名引用标签不受此限制。`N:`、`H.*:` 等自建子上下文的语法糖同样适用；层活动期间不得删除其下限之前的候选。
+子上下文复制变量表、增加 `scopeDepth`，并独立保存自己层级的语法节点；函数注册表、诊断和标签候选表由父子上下文共享。这样，局部设置沿嵌套作用域继承，标签和诊断则在整个文档中收集。
 
-`label` 参数按名查找时，只看本次调用开始前已登记的承载者：`resolveArgs` 先记下候选表长度，作为 `labelCutoff` 传给 `parseArgWithType`，从这里向前找最近的同名标签。这样，同一次调用中先解析的内容参数不会影响标签查找；按登记顺序而不按源码位置截断，展开内容变量时也能找到调用处之前的标签。
+注意，`ParserContext` 只负责语法树的某一层，树形结构的形成依赖这个上下文的使用者，比如 `DivFunction` 构造函数会把子上下文解析出的节点挂到自身的子节点列表。
 
-### 变量
+### 变量与内容值
 
-`@set` 把变量写入作用域的 `variables`，系统变量、`函数主名.参数名` 和不带点号的自定义变量共用这张表，作用域规则相同。自定义变量的名字须是标识符（字母、数字、下划线，不以数字开头，`__proto__` 除外），否则记录 `W_SET_INVALID_NAME`；也不能与内置函数或别名相同。`函数.参数` 由 `ASTtypes.ts` 的 `resolveSetting` 解析，`@set` 写入与 `getVariable` 读取共用：别名换成主名，内容和标签参数不能作默认值，不是设置，`@set` 记录 `W_SET_UNKNOWN_TARGET`。
+系统选项、`函数主名.参数名` 预设与自定义变量共用 `ParserContext.variables` 一张表，随子上下文浅拷贝继承。`ASTtypes.ts` 的 `resolveSetting` 负责把 `函数.参数` 的别名归一为主名，供 `@set` 写入与 `getVariable` 读取共用；`fontsize` 内部以 px 数值存储，读取时还原为长度值。表达式读取 `@名字` 时若 `getVariable` 未命中，会回落查 `ctx.functions`，使内置函数也能作为一等值传递。
 
-- **存储**：自定义变量以 `any` 类型调用 `parseArgWithType`，直接按表达式求值并存入结果；内容变量存未展开的内容值。
-- **读取**：表达式中的 `@名字` 由 `evalExpr.ts` 的 `getVariable` 取值。它也能读取系统变量和 `函数.参数` 的当前值（未设置时取声明的默认值）；`fontsize` 以 px 数值存储，读出时还原为长度。读不到时报 `E_UNDEFINED_NAME`。
-- **展开**：内容变量写 `@名字()`，或整段传给 `content` 参数时展开。`expand` 在展开处新建子上下文，重新解析原文，因此每次都得到全新的节点，并使用展开处的设置和变量。对数据变量调用 `@名字()` 记录 `W_NOT_A_FUNCTION`（严格模式下为 `E_NOT_A_FUNCTION`）。
+**值域与参数契约的分界**：表达式与变量的值域（`ValueMap`、`Value`、`ContentValue`、`Callable`、`isContentValue`）集中在 `evalExpr.ts`；`ASTtypes.ts` 只保留 AST 与函数参数契约（`ParamValueMap extends ValueMap` 另加 `label`、`any`、`raw`），并转导出值类型。节点函数构造器收到的 `FunctionArgs` 为 `Map<string | number, paramValue | ASTNodeBase>`（`content` 槽位已展开为 `ASTNodeBase`）。
 
-**内容值**是乐谱原文片段的数组 `ContentValue = ContentPart[]`，`typeOf` 凭 `Array.isArray` 判为 `content`。片段来自两处：`{…}` 字面量（不含花括号）和表达式中对节点函数的调用（见下节，整段调用原文）。`+` 只在两侧都是内容值时有定义，结果是片段相连。`expand` 在同一个子上下文中依次解析各片段，节点连续累积，作用域相通，如同原文拼接；结果包成一个位于展开处的 `ASTBraceNode`。失败时与 `parseContent` 一样交给 `skipArg`，后者撤销参数内登记的标签承载者。
+**惰性内容值**：`ContentValue = { kind: "content", start, end, params? }` 只保存源码区间，不提前构造 AST 节点；每次放置时经 `expandContent` 在新子上下文中重新解析，因而产出全新节点并动态继承展开处的设置与变量（乐谱中展开包成 `ASTBraceNode`，节点函数的 `content` 槽位在单节点时解包）。
 
-片段还记下创建处的形参：`ParserContext.params` 是所在函数调用的形参名（含外层，子上下文继承），`bind` 写入；创建片段时把这些形参的当前值存进 `ContentPart.params`，展开时先代入，解析完该片段再恢复，不影响后续片段。于是形参在调用时就确定了，其他名字和设置仍在展开处查找。
+为了解决函数形参的生命周期，`ParserContext.params` 维护当前及外层调用的形参名列表（由 `enter(span, params)` 写入）：`ctx.quote` 打包内容值时拍下这些形参的值存入 `params`（经变量调用内置节点函数时也会把此刻选中的节点类一并锁进 `params`），展开时再注入子上下文。由此形成**形参按调用处固化、其余变量与设置按展开处动态查找**的混合作用域。
 
-**值与参数值**：`Value`（数、字符串、布尔、长度、内容值、函数值）是表达式的结果，变量、形参、参数默认值和片段记下的形参都是它。`paramValue = Value | ASTNodeBase` 是解析后的参数，多出的节点只来自 `content` 与 `label` 参数，因此只有节点函数会拿到节点。`variables` 仍是 `Record<string, any>`：节点函数按各自设置的类型读取，只在写入的边界（`setVariable`、`bind`）标注 `Value`。
+### 表达式求值与错误恢复
 
-### 参数表达式
+求值全部收口在 `evalExpr.ts`（值域、`evalExpr`、`getVariable`、`evalArg`、`invoke`）。`ParserContext` 只通过两个窄入口接入：非字面量参数走 `evalArg`，乐谱中的函数调用经 `parseCallNode` 走 `invoke(this, callNode, true)`。
 
-求值全部在 `evalExpr.ts` 中：表达式 `evalExpr(ctx, span)`、名字 `getVariable`、调用和用户函数。`ParserContext` 只有两个入口：参数不是字面量时调用 `evalArg`，乐谱中调用的不是节点函数时调用 `callInScore`（见下节）。
+**统一的错误恢复（`skipArg`）**：`evalArg` 求值/类型校验失败与 `expandContent` 展开失败共用同一套恢复边界——非严格模式下，可选参数记录诊断、回滚本次登记的 `labelableNodes` 并跳过该参数（退回默认值）；必填参数、严格模式和预算错误一律直接抛出，防止被下游缺参错误掩盖真因。
 
-`parseArgWithType` 先按参数类型解析字面量，不是字面量时交给 `evalArg` 求值。
-
-| 参数类型 | 何时求值 |
-| --- | --- |
-| `number` / `boolean` / `length` | 不是该类型的字面量时。因此 `80` 仍是 80px 长度 |
-| `string` | 以配对的 `"` 开头且后面还有内容，或以 `@标识符`（可带 `.段`）开头时；单独一个未定义的 `@名字` 和未闭合的引号仍是文字，兼容 `@text(@foo)`。其他写法照旧按字符串解析 |
-| `content` | 以 `@标识符`（可带 `.段`）开头且其后不是 `(` 时，如 `@a + @b`；乐谱开头的 `@名字` 只能是没有目标的标签，不会冲突。单独一个未定义的 `@名字`、以调用开头（`@note(1) 2`）和其他写法按乐谱解析 |
-| `label` | 不求值，按名查找 |
-| `any` | 总是求值，不查类型；内容值不展开 |
-
-`evalArg` 用 `typeOf` 判断结果的类型，必须与参数类型一致，否则为 `E_VALUE_TYPE`；内容参数得到内容值时 `expand`。求值失败时 `evalExpr` 抛出它的诊断。两种失败的处理与 `parseContent` 相同（`skipArg`）：非严格模式下，可选参数记录诊断并忽略该参数；必填参数或 `strict=true` 时直接抛出，因为返回 `null` 只会换来掩盖原因的 `E_MISSING_REQUIRED_ARG`。超出执行预算的诊断总是抛出。调用方（如 `@set`、`@voice`）只在没有具体诊断时（值为空）才补报自己的警告。
-
-语法糖产生的文字（正文 `"…"`、`L:` 歌词、`N(…):` / `L(…):` / `V{…}:` / `V[…]:` 中的名称）永不求值，由函数代码直接调用 `parseText`：去掉成对的引号并解码转义，不读变量。显式 `@voice(...)` 的歌词则是普通的 `string` 额外参数（`extraArgType: "string"`），照常求值。求值得到的歌词与原文不对应，`lyricTokenSpan` 无法逐字定位，每个词元的源码区间都指向整个参数。
-
-表达式中的 `@名(...)` 交给 `invoke`，见下节。
+**语法糖文字隔离**：正文 `"…"`、`L:` 歌词与 `N(…):` 等简写中的名称不经 `parseArgWithType`，直接调用 `parseText` 解码，永不触发求值；显式 `@voice(...)` 的歌词走常规 `extraArgs: "string"`，照常求值。
 
 ### 函数值与调用
 
-`@fn`、`@if` 是**值函数**：普通对象 `ValueFunction { def, evaluate(ctx, call) }`，不是节点类。`evaluate` 自己解析原始参数并返回值，不构造节点，也不经过 `resolveArgs`。`@fn` 要读形参名的原文，`@if` 只对命中的分支求值，所以都自己处理参数。值函数与节点函数（`ASTFunctionClass`）同表登记，表的成员类型是 `BuiltinFunction`，共用名字查找与 `def`（补全、悬停、文档）。两类以 `"evaluate" in fn` 区分，不依赖具体函数：值函数没有 `deSugarAtom`、`layoutDecorationHandler`，收集语法糖和排版处理器时跳过。
+所有可调用对象统一实现 `Callable { evaluate(ctx, call): Value; span?: SourceSpan }`，由 `typeof value?.evaluate === "function"` 判别，使内置函数与用户函数在求值层完全同构：
 
-`@fn(body, a, b=1)` 返回 `FunctionValue { body, args, span }`：`body` 是函数体的原文区间；`args` 是形参，类型都是 `any`，没有默认值的为 `null`；`span` 供 `@set` 的 `toString` 输出原文。`typeOf` 把它判为 `function`。默认值在定义时求值。`resolveArgs` 只读参数声明（`ArgsDef`），所以函数值本身就能当定义用，内容变量则传 `{ args: [] }`。
+- **内置函数（`BuiltinFunction extends Callable`）**：节点函数类与值函数（`@fn`、`@if`）同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（经 `resolveArgs(def, call, true)` 构造节点）；值函数不提供 `parse`，在乐谱中调用时自动走求值路径展开或忽略。
+- **用户函数（`@fn`）**：在 `fn/index.ts` 内部直接构造闭包 `Callable`，`evalExpr.ts` 不感知其内部结构。调用时在其 `evaluate` 内完成 `resolveArgs` 匹配、`argValues` 取值与 `enter(span, bound)` 建子上下文求值，函数体得到的内容值自动拍下本次形参快照。
 
-调用用户函数时，`bind`：
+乐谱与表达式两种语境共用 `invoke` 单次查表分派：
 
-1. 在调用处 `resolveArgs(fn, call)`，实参照常求值，多参、未知参给出警告；
-2. 用与 `getArgValue` 相同的 `argValues` 按声明取值，缺参报 `E_MISSING_REQUIRED_ARG`；
-3. 由 `enter` 新建子上下文，`withParams` 写入形参，并把形参名追加到子上下文的 `params`，函数体在其中 `evalExpr`。函数体中的名字和设置因此都按调用处查找（动态作用域），递归直接按名调用；函数体得到的内容值记下形参。
-
-**调用都有值**，两种语境共用 `invoke`：值函数返回 `evaluate` 的结果，用户函数返回函数体的值，内容变量返回它此刻的内容（与 `@m` 相同）；节点函数产生乐谱，在表达式中的值是这次调用的原文片段（惰性，放置时才解析，参数错误也到那时才报）。两种语境只在不能调用的名字上不同：表达式中未知名字报 `E_UNKNOWN_FUNCTION`、数据变量报 `E_NOT_A_FUNCTION`；乐谱中给出同名警告（严格模式下报错）后跳过。语言里没有“无值”：`@if` 的三个参数都必填。
-
-| 调用位置 | 入口 | 节点函数 | 其他 |
+| 调用位置 | 入口 | 节点函数（含变量传入） | 其他（值函数 / 用户函数 / 内容变量） |
 | --- | --- | --- | --- |
-| 乐谱 | `parseCallNode` | 直接构造节点，不绕道内容值 | `callInScore`：放置 `invoke` 的值 |
-| 表达式 | `evalExpr` | 调用原文 | `invoke` 的值 |
+| 乐谱 | `parseCallNode` → `invoke(..., true)` | `target.parse` 直接构造节点，不绕道内容值 | 求值后内容经 `expandContent` 展开，非内容值发出 `W_UNUSED_VALUE` 并返回透明占位 `ASTFunctionNode` |
+| 表达式 | `evalExpr` → `invoke(..., false)` | 返回调用原文的惰性 `ContentValue` | 直接返回 `Value` |
 
-`callInScore` 放置值：内容值在调用处 `expand`；其他值警告 `W_UNUSED_VALUE`，跳过的调用也一样，返回无定义的占位 `ASTFunctionNode`，与未知函数相同，对标签透明。
-
-**执行预算**：调用用户函数和展开内容值都经过 `enter`。`scopeDepth` 达到 128 时抛出 `E_EXPANSION_TOO_DEEP`。根上下文共享的计数由 `spend` 累加：调用计 1，展开与拼接内容值按片段数计（拼接能让片段数逐次翻倍，只数调用拦不住），超过 10 万时抛出 `E_BUDGET_EXCEEDED`。两者在任何参数中都不降级为警告，直接终止编译。深度上限受 JS 调用栈限制：表达式递归每层约 4.5 KB 栈，128 层约需 550 KB。
+**执行预算**：所有用户函数调用与内容展开都经过 `enter`，统一检查嵌套深度（`scopeDepth` 上限 128）与根上下文共享的总步数（上限 10 万），超限时不可降级地终止编译。
 
 解析阶段保存节点结构和参数值，后续的 Lowering、布局与绘制分别处理时间关系和视觉结果。
 
@@ -221,3 +241,53 @@ interface SyntaxAnalysis {
 ### 解析结果的生命周期
 
 每次 AST 解析和语法分析各自创建上下文与中间节点。`collectSyntax` 直接引用识别阶段的 span，语法糖构建 AST 时则会调整节点范围；分别调用 `compileScore` 和 `analyzeScoreSyntax`，即可让两类结果各自持有对应的源码区间。
+
+## 总结：完整解析与求值流
+
+把乐谱扫描、语法糖去糖、参数绑定、表达式求值与内容展开拼在一起，整个解析器的完整数据流如下：
+
+```mermaid
+flowchart TD
+    Start(["parse(start, end)"]) --> G["parseGrammar<br/>扫描 call / brace / label / sugar / 字符"]
+    G --> M["makeNodes<br/>逐节点构造 AST"]
+
+    M -->|"brace {…}"| Brace["new ParserContext(this).parse<br/>→ ASTBraceNode"]
+    M -->|"label @a"| Label["绑定到 labelableNodes.at(-1)<br/>→ ASTLabelNode"]
+    M -->|"sugar"| Sugar["node.relation(ctx, …)<br/>中缀/行语法糖 → 直接 new AST节点"]
+    M -->|"call @f(…)"| PCN["parseCallNode → invoke(ctx, call, inScore=true)<br/>单次查 ctx.functions ?? getVariable"]
+
+    subgraph ScoreBoundary ["乐谱落地边界（仅此处将内容实例化为 ASTNodeBase）"]
+        PCN -->|"命中节点函数 target.parse<br/>（含变量传入的内置节点函数）"| NParse["ASTFunctionNode.parse"]
+        NParse -->|"call.typed"| NewNode["new Ctor(span, args, ctx, null)"]
+        NParse -->|"普通调用"| RArgsN["resolveArgs(def, call, expandContent=true)<br/>① 按槽位去重保胜出序 → ② 锁定 labelCutoff 求值与展开"]
+        RArgsN -->|"传可选 call?: CallInfo"| NewNode
+
+        PCN -->|"Callable（@if / @fn / 用户函数）<br/>或内容变量 ContentValue"| EvalS["target.evaluate(ctx, call) 或取 ContentValue"]
+        EvalS -->|"得到 ContentValue"| ExpScore["expandContent(val, span, true, unwrap=false)<br/>→ ASTBraceNode"]
+        EvalS -->|"其他值 / 未知或不可调用"| Unused["W_UNUSED_VALUE / 诊断<br/>→ 占位 ASTFunctionNode"]
+    end
+
+    RArgsN -.->|"content 槽位<br/>直接传 valueSpan, unwrap=true"| Expand["expandContent<br/>enter 检深度与预算并注入 params → sub.parse"]
+    ExpScore -.->|"unwrap=false"| Expand
+    Expand -.->|"递归进入子上下文"| Start
+
+    subgraph ValueLayer ["参数解析层（“有色眼镜”字面量快路径）"]
+        RArgsN -->|"raw"| RawArg["原样保留 CallArgumentInfo"]
+        RArgsN -->|"其他类型"| PAT["parseArgWithType(span, type)"]
+        PAT -->|"number / boolean / length / string 字面量<br/>（裸内置名如 @text(@note) 保留原文）"| LitVal["直接返回基础值"]
+        PAT -->|"label"| FindLbl["按 labelCutoff 查 labelableNodes → ASTFunctionNode"]
+        PAT -->|"content（零特例）"| QuoteLit["ctx.quote(r) → ContentValue"]
+        PAT -->|"非字面量 / any / function"| EArg["evalArg → evalExpr<br/>出口校验 typeOf(val) === type"]
+    end
+
+    subgraph ExprLayer ["表达式求值（evalExpr，产出纯 Value）"]
+        EArg --> Bin["binary → unary → primary<br/>数值 / 长度 / 布尔 / 字符串拼接，含短路"]
+        Bin -->|"数字 / 长度 / 布尔 / 字符串"| PrimVal["基础值"]
+        Bin -->|"{…}"| QuoteB["ctx.quote → ContentValue"]
+        Bin -->|"@名字"| GetVar["getVariable ?? ctx.functions<br/>（支持内置函数作一等值）"]
+        Bin -->|"@名字(…)"| InvE["invoke(ctx, call, inScore=false)"]
+
+        InvE -->|"Callable（内置或 @fn 用户函数）"| CallEval["target.evaluate(ctx, call)<br/>• 节点函数：quote 并在经变量调用时锁定目标类<br/>• @if：惰性 evalExpr 命中分支<br/>• @fn：返回闭包 Callable（内含 resolveArgs + enter）"]
+        InvE -->|"内容变量 ContentValue"| RetCV["resolveArgs 检多参 → 返回 ContentValue"]
+    end
+```

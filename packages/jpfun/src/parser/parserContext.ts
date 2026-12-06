@@ -520,9 +520,7 @@ export class ParserContext {
     }
 
     length2px(length: LengthValue): number {
-        // 不进行错误判断了: 来自 parseArgWithType 的不会出问题
-        if (length.unit === "em") return length.value * this.variables.fontsize;
-        else return length.value;
+        return length.px + length.em * this.variables.fontsize;
     }
 }
 

@@ -25,10 +25,7 @@ class TempoFunction extends ASTFunctionNode {
                 name: "size",
                 description: "速度记号字号",
                 type: "length" as const,
-                default: {
-                    value: 1,
-                    unit: "em",
-                } as LengthValue,
+                default: { px: 0, em: 1 },
             },
         ],
     };

@@ -45,7 +45,7 @@ const FOLD_ARGS = [{
     name: "gap",
     namedOnly: true,
     type: "length" as const,
-    default: { value: 0.12, unit: "em" as const },
+    default: { px: 0, em: 0.12 },
     description: "相邻堆叠成员之间的间距",
 }];
 

@@ -7,7 +7,7 @@ import { ParserContext } from "../src/parser/parserContext.js";
 import type { BuiltinFunction } from "../src/functions/ASTtypes.js";
 import type { CallInfo } from "../src/parser/grammarType.js";
 
-const VARIABLES: Record<string, any> = { n: 2, s: "x", b: true, w: { value: 2, unit: "em" }, m: { kind: "content", start: 0, end: 3 }, "note.octave": 4 };
+const VARIABLES: Record<string, any> = { n: 2, s: "x", b: true, w: { px: 0, em: 2 }, m: { kind: "content", start: 0, end: 3 }, "note.octave": 4 };
 
 /** fontsize 为默认的 18；@f 与 @- 是返回实参个数的值函数，调用记在 calls 里 */
 function contextOf(source: string, calls: CallInfo[] = []) {
@@ -37,7 +37,7 @@ function fails(source: string, code: string, at: string) {
 test("字面量与 M0 的写法一致", () => {
     equal([
         ["+1", 1], [".5", 0.5], ["1.", 1], ["1e3", 1000], ["0x10", 16], ["0b11", 3], ["0o7", 7],
-        ["2em", { value: 2, unit: "em" }], ["1.5em", { value: 1.5, unit: "em" }], ["3PX", { value: 3, unit: "px" }], ["-1px", { value: -1, unit: "px" }],
+        ["2em", { px: 0, em: 2 }], ["1.5em", { px: 0, em: 1.5 }], ["3PX", { px: 3, em: 0 }], ["-1px", { px: -1, em: 0 }],
         ['"a\\"b"', 'a"b'], ["true", true], ["false", false], [" {1 2} ", { kind: "content", start: 2, end: 5 }],
     ]);
 });
@@ -71,17 +71,19 @@ test("短路：被跳过的一侧照常检查语法，但不读名字、不调�
     fails("false && @f(a=1, 2)", "E_POSARG_AFTER_KWARG", "2");
 });
 
-test("长度：同单位保留单位，不同单位换算成 px", () => {
+test("长度：加减与数乘独立保留 px/em 分量，比较与相除按当前字号换算", () => {
     equal([
-        ["1em + 2em", { value: 3, unit: "em" }], ["1em + 2px", { value: 20, unit: "px" }], ["@w - 1px", { value: 35, unit: "px" }],
-        ["2em * 3", { value: 6, unit: "em" }], ["3 * 2px", { value: 6, unit: "px" }], ["3em / 2", { value: 1.5, unit: "em" }], ["-@w", { value: -2, unit: "em" }],
-        ["@w / 1em", 2], ["36px / @w", 1], ["1em == 18px", true], ["1em < 19px", true], ["2em >= 2em", true],
+        ["1em + 2em", { px: 0, em: 3 }], ["1em + 2px", { px: 2, em: 1 }], ["@w - 1px", { px: -1, em: 2 }],
+        ["(1em + 12px) - 12px", { px: 0, em: 1 }], ["(1em + 2px) * 2", { px: 4, em: 2 }],
+        ["2em * 3", { px: 0, em: 6 }], ["3 * 2px", { px: 6, em: 0 }], ["3em / 2", { px: 0, em: 1.5 }], ["-@w", { px: 0, em: -2 }],
+        ["@w / 1em", 2], ["36px / @w", 1], ["1em == 18px", true], ["1em + 2px == 20px", true], ["1em < 19px", true], ["2em >= 2em", true],
     ]);
 });
 
 test("+ 的任一侧是文字时拼接", () => {
     equal([
-        ['"第" + @n + "段"', "第2段"], ['"w=" + 2em', "w=2em"], ['1 + 2 + "x"', "3x"], ['"x" + 1 + 2', "x12"], ["@s + true", "xtrue"],
+        ['"第" + @n + "段"', "第2段"], ['"w=" + 2em', "w=2em"], ['"w=" + (1em + 2px)', "w=1em + 2px"], ['"w=" + (1em - 2px)', "w=1em - 2px"],
+        ['1 + 2 + "x"', "3x"], ['"x" + 1 + 2', "x12"], ["@s + true", "xtrue"],
         ['"a" == "a"', true], ['@s != "x"', false],
     ]);
 });

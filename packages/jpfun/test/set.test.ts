@@ -60,6 +60,9 @@ test("参数不是该类型的字面量时按表达式求值", () => {
     sameAs("@set(note.octave=@note.octave + 1) C", "@set(note.octave=5) C");
     sameAs('@set(cnt=2) @text("第" + @cnt + "段")', '@text("第2段")');
     sameAs("1 @br(1em + 2px) 2", "1 @br(20px) 2");
+    sameAs("@set(fontsize=10px) @set(size=1em+12px) @set(fontsize=12px) @bar(1, length=@size)", "@set(fontsize=12px) @bar(1, length=24px)");
+    const mixed = "@set(a=1em + 12px, b=2em - 3px)";
+    deepStrictEqual(parse(mixed).children[0].toString(mixed), mixed);
     sameAs("@set(w=2em) 1 @br(@w / 2) 2", "1 @br(1em) 2");
     const parser = createParser("@set(x=1/2, b=1 == 1)");
     parser.parse();

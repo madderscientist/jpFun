@@ -74,13 +74,13 @@ class TieFunction extends ASTFunctionNode {
             namedOnly: true,
             description: "弧顶高出较高端点的距离；非正数按跨度自动取值，最高 0.5em，跨行时各段统一为 0.45em",
             type: "length" as const,
-            default: { value: 0, unit: "em" as const },
+            default: { px: 0, em: 0 },
         }, {
             name: "level",
             namedOnly: true,
             description: "同行同轨连续端点高差不超过此值时拉平到最高端点；0.23em 恰为一个八度点，非正数关闭",
             type: "length" as const,
-            default: { value: 0, unit: "em" as const },
+            default: { px: 0, em: 0 },
         }]
     };
 

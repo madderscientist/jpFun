@@ -4,6 +4,7 @@ import {
     ParserContext,
     callArgName,
     defaultFunctions,
+    formatLength,
     primaryName,
     resolveArgDef,
     resolveArgType,
@@ -35,7 +36,7 @@ const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = 
         ...variable,
         // fontsize 在运行时以纯数字 px 存储，文档展示需补回单位
         default: variable.type === "length" && typeof variable.default === "number"
-            ? { value: variable.default, unit: "px" }
+            ? { px: variable.default, em: 0 }
             : variable.default,
     }]),
 );
@@ -96,8 +97,8 @@ export function argumentDoc(def: FunctionDef, argument?: FunctionArgDef, positio
         }
     }
     const value = argument.default;
-    const defaultValue = value !== null && typeof value === "object" && "unit" in value
-        ? `${value.value}${value.unit}` : JSON.stringify(value);
+    const defaultValue = value !== null && typeof value === "object" && "px" in value
+        ? formatLength(value) : JSON.stringify(value);
     const title = argument.namedOnly
         ? `**${argument.name}** · 仅命名参数`
         : `**${position}. ${argument.name ?? "位置参数"}**`;

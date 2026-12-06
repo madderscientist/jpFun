@@ -21,13 +21,13 @@ class BrFunction extends ASTFunctionNode {
                 name: "gap",
                 description: "上一行下沿到下一行主旋律上沿的标准间距；下一行顶部外扩记号优先借用这段间距",
                 type: "length" as const,
-                default: { value: 1, unit: "em" as const },
+                default: { px: 0, em: 1 },
             },
             {
                 name: "minGap",
                 description: "顶部外扩记号借用间距后，与上一行保留的最小间距",
                 type: "length" as const,
-                default: { value: 0.4, unit: "em" as const },
+                default: { px: 0, em: 0.4 },
             },
         ],
     };

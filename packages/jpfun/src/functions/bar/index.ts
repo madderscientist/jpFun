@@ -25,10 +25,7 @@ class BarFunction extends ASTFunctionNode {
                 name: "length",
                 description: "小节线高度",
                 type: "length" as const,
-                default: {
-                    value: 1.25,
-                    unit: "em",
-                } as LengthValue,
+                default: { px: 0, em: 1.25 },
             },
         ]
     };

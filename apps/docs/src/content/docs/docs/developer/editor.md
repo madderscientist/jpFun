@@ -163,7 +163,7 @@ playground 的补全由 [jpfun-language.ts](https://github.com/madderscientist/j
 
 当前参数提示 `parameterDocAt` 用共享的 `resolveArgDef(def, name, index)` 取得完整声明，补全用 `resolveArgType(def, name, index)` 查询类型，均不直接以 `def.args[index]` 推断绑定。`namedOnly: true` 的声明不占位置编号，因此 `@voices` / `@vs` 的位置参数都是 `content`，`@tie` 的位置参数都是 `label`；它们不会被误判成 `connect` 字符串或 `height` 长度。
 
-提示按同一份声明展示类型、必填状态和默认值。普通参数显示位置编号，额外位置参数显示 `extraArgType`；仅命名参数明确标为“仅命名参数”，没有位置序号。当前参数提示、完整函数文档、候选文档和文档站函数参数表遵循同一规则。
+提示按同一份声明展示类型、必填状态和默认值。普通参数显示位置编号，额外位置参数显示 `extraArgs`；仅命名参数明确标为“仅命名参数”，没有位置序号。当前参数提示、完整函数文档、候选文档和文档站函数参数表遵循同一规则。
 
 ### 按光标位置生成候选
 
