@@ -13,10 +13,7 @@ export const IfFunction: BuiltinFunction = {
 @text(@if(@chorus, "副歌", "主歌"))
 ~~~
 写作 \`@if(条件, 是, 否)\`，只接受位置参数，三个都必须写。条件须是布尔值；两支都是表达式，只对命中的一支求值，结果就是 \`@if\` 的值。
-- 在乐谱中，得到的乐谱就地展开；某一支不需要输出时写 \`{}\`。分支可以是 \`{…}\`、\`@motif\`，也可以是 \`@note(1)\`、\`@motif()\` 这样的调用
-- 在参数中，得到的值原样使用
-
-与 \`@fn\` 配合可以写递归，见教程“自定义函数与条件”。`,
+与 \`@fun\` 配合可以写递归。`,
         args: [
             { type: "boolean", default: null, description: "条件" },
             { type: "any", default: null, description: "条件为真时的值" },

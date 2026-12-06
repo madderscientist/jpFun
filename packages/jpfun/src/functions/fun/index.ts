@@ -3,25 +3,23 @@ import { Diagnostic } from "../../diagnostic.js";
 import { evalExpr, IDENT_RE } from "../../parser/evalExpr.js";
 import { ParserContext } from "../../parser/parserContext.js";
 
-export const FnFunction: BuiltinFunction = {
+export const FunFunction: BuiltinFunction = {
     def: {
-        name: ["fn"],
+        name: ["fun"],
         description: "定义函数",
         details: `\
 ~~~jpfun
-@set(fact = @fn(@if(@k < 2, 1, @k * @fact(@k - 1)), k))
-@text("5! = " + @fact(5))
-@set(rise = @fn({ @note("" + @i) @if(@i < @to, { @rise(@i + 1, @to) }, {}) }, i, to=5))
-@rise(1)
+% 默认升高八度
+@set(oct = @fun({ @set(note.octave = @note.octave + @d) @body() }, body, d=1))
+C D E @oct({C D E}) @oct({C D E}, -1)
 ~~~
-写作 \`@fn(函数体, 形参…, 形参=默认值…)\`，得到一个函数值，用 \`@set\` 起名后按名调用，如 \`@fact(5)\`。
-- **函数体**在每次调用时才求值，结果就是调用的值。它是一个表达式：\`{…}\` 是内容值，在乐谱中调用时就地展开
-- **形参**是位置参数，写名字本身；\`形参=默认值\` 的默认值在定义时求值。形参名的规则同 \`@set\` 的自定义变量，且不能与系统变量或其他形参同名
-- **调用**时实参在调用处求值，类型不限；函数体中的名字和设置按调用处查找，函数可以按名调用自己
-- 函数体中得到的乐谱记下本次的形参，存起来到别处展开时仍读到这次的实参
-- 函数值可以传给形参，在函数体中写 \`@f(…)\` 调用`,
+写作 \`@fun(函数体, 形参…, 形参=默认值…)\`，返回函数值，用 \`@set\` 命名后调用。
+- **返回值**：没有 \`return\`，每次调用求值函数体表达式，结果即为返回值；乐谱中调用时，乐谱值就地展开，其他值警告并忽略
+- **形参与作用域**：形参作为额外参数写在函数体后（默认值在定义时求值）；实参在调用处求值，自由变量与设置按调用处查找，返回的乐谱记住本次形参`,
         extraArgs: "raw",
-        args: [],
+        args: [
+            { type: "any", default: null, description: "函数体表达式，每次调用时求值，结果即返回值；`{…}` 是内容值" },
+        ],
     },
 
     evaluate(ctx, call): Callable {
@@ -33,7 +31,7 @@ export const FnFunction: BuiltinFunction = {
             const r = nameSpan ?? valueSpan;
             const name = ctx.source.slice(r.start, r.end).toLowerCase();
             if (!IDENT_RE.test(name) || ctx.functions.has(name) || Object.hasOwn(ParserContext.systemVariables, name)
-                || args.some(arg => arg.name === name)) throw Diagnostic.error.FnParam(name, r);
+                || args.some(arg => arg.name === name)) throw Diagnostic.error.FunParam(name, r);
             // 命名参数是带默认值的形参，默认值在定义时求值
             args.push({ name, type: "any", default: nameSpan ? evalExpr(ctx, valueSpan) : null });
         }

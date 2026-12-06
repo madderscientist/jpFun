@@ -157,9 +157,9 @@ const errors = {
             "调用函数与展开乐谱共超过 {max} 步，可能是递归没有终止", span,
             { max }
         ),
-    FnParam: (name: string, span: SourceSpan) =>
+    FunParam: (name: string, span: SourceSpan) =>
         new ErrorDiagnostic(
-            "E_FN_PARAM",
+            "E_FUN_PARAM",
             "形参名 [{name}] 无效：须以字母或下划线开头，只含字母、数字和下划线，且不能与内置函数、系统变量或其他形参同名", span,
             { name: briefRef(name) }
         ),

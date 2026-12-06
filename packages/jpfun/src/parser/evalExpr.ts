@@ -12,10 +12,10 @@ import { checkCall, readCall } from "./parse-utils/call-utils.js";
 import { formatLength, parseLength } from "./parse-utils/length-utils.js";
 import { findClosingQuote } from "./parse-utils/string-utils.js";
 
-/** 可调用值：内置函数（BuiltinFunction）与 `@fn` 定义的用户函数共用同一求值协议 */
+/** 可调用值：内置函数（BuiltinFunction）与 `@fun` 定义的用户函数共用同一求值协议 */
 export interface Callable {
     evaluate(ctx: ParserContext, call: CallInfo): Value;
-    /** `@fn(...)` 的原文区间，供 `@set` 序列化 */
+    /** `@fun(...)` 的原文区间，供 `@set` 序列化 */
     span?: SourceSpan;
 }
 
@@ -36,7 +36,7 @@ export interface ValueMap {
     boolean: boolean;
     length: LengthValue;
     content: ContentValue;       // 惰性乐谱（原文区间）
-    function: Callable;          // 用户函数（@fn）或内置函数
+    function: Callable;          // 用户函数（@fun）或内置函数
 }
 export type ValueType = keyof ValueMap;
 /** 值：表达式的结果，变量、形参与参数默认值都存它 */

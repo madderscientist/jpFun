@@ -24,7 +24,7 @@ import { ProgramNode } from "./program/index.js";
 import { StackNode } from "./stack/index.js";
 import { SymbolNode } from "./symbol/index.js";
 import { SetNode } from "./set/index.js";
-import { FnFunction } from "./fn/index.js";
+import { FunFunction } from "./fun/index.js";
 import { IfFunction } from "./if/index.js";
 import { TempoNode } from "./tempo/index.js";
 import { TextNode } from "./text/index.js";
@@ -48,6 +48,6 @@ export const defaultFunctions: BuiltinFunction[] = [
     BoxNode, VoltaNode, OttavaNode,
     AdjustNode,   // 手工微调
     SetNode, KeyNode, MeterNode, TempoNode, ProgramNode,    // 设置
-    FnFunction, IfFunction, // 函数与条件
+    FunFunction, IfFunction, // 函数与条件
     TextNode, SymbolNode,
 ];

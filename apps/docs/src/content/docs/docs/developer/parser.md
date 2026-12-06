@@ -147,8 +147,8 @@ interface CallInfo {
 
 所有可调用对象统一实现 `Callable { evaluate(ctx, call): Value; span?: SourceSpan }`，由 `typeof value?.evaluate === "function"` 判别，使内置函数与用户函数在求值层完全同构：
 
-- **内置函数（`BuiltinFunction extends Callable`）**：节点函数类与值函数（`@fn`、`@if`）同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（经 `resolveArgs(def, call, true)` 构造节点）；值函数不提供 `parse`，在乐谱中调用时自动走求值路径展开或忽略。
-- **用户函数（`@fn`）**：在 `fn/index.ts` 内部直接构造闭包 `Callable`，`evalExpr.ts` 不感知其内部结构。调用时在其 `evaluate` 内完成 `resolveArgs` 匹配、`argValues` 取值与 `enter(span, bound)` 建子上下文求值，函数体得到的内容值自动拍下本次形参快照。
+- **内置函数（`BuiltinFunction extends Callable`）**：节点函数类与值函数（`@fun`、`@if`）同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（经 `resolveArgs(def, call, true)` 构造节点）；值函数不提供 `parse`，在乐谱中调用时自动走求值路径展开或忽略。
+- **用户函数（`@fun`）**：在 `fun/index.ts` 内部直接构造闭包 `Callable`，`evalExpr.ts` 不感知其内部结构。调用时在其 `evaluate` 内完成 `resolveArgs` 匹配、`argValues` 取值与 `enter(span, bound)` 建子上下文求值，函数体得到的内容值自动拍下本次形参快照。
 
 乐谱与表达式两种语境共用 `invoke` 单次查表分派：
 
@@ -262,7 +262,7 @@ flowchart TD
         NParse -->|"普通调用"| RArgsN["resolveArgs(def, call, expandContent=true)<br/>① 按槽位去重保胜出序 → ② 锁定 labelCutoff 求值与展开"]
         RArgsN -->|"传可选 call?: CallInfo"| NewNode
 
-        PCN -->|"Callable（@if / @fn / 用户函数）<br/>或内容变量 ContentValue"| EvalS["target.evaluate(ctx, call) 或取 ContentValue"]
+        PCN -->|"Callable（@if / @fun / 用户函数）<br/>或内容变量 ContentValue"| EvalS["target.evaluate(ctx, call) 或取 ContentValue"]
         EvalS -->|"得到 ContentValue"| ExpScore["expandContent(val, span, true, unwrap=false)<br/>→ ASTBraceNode"]
         EvalS -->|"其他值 / 未知或不可调用"| Unused["W_UNUSED_VALUE / 诊断<br/>→ 占位 ASTFunctionNode"]
     end
@@ -287,7 +287,7 @@ flowchart TD
         Bin -->|"@名字"| GetVar["getVariable ?? ctx.functions<br/>（支持内置函数作一等值）"]
         Bin -->|"@名字(…)"| InvE["invoke(ctx, call, inScore=false)"]
 
-        InvE -->|"Callable（内置或 @fn 用户函数）"| CallEval["target.evaluate(ctx, call)<br/>• 节点函数：quote 并在经变量调用时锁定目标类<br/>• @if：惰性 evalExpr 命中分支<br/>• @fn：返回闭包 Callable（内含 resolveArgs + enter）"]
+        InvE -->|"Callable（内置或 @fun 用户函数）"| CallEval["target.evaluate(ctx, call)<br/>• 节点函数：quote 并在经变量调用时锁定目标类<br/>• @if：惰性 evalExpr 命中分支<br/>• @fun：返回闭包 Callable（内含 resolveArgs + enter）"]
         InvE -->|"内容变量 ContentValue"| RetCV["resolveArgs 检多参 → 返回 ContentValue"]
     end
 ```
