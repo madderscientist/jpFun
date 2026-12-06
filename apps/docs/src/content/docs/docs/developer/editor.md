@@ -140,6 +140,7 @@ playground 在执行前确认编译结果未过期，候选源码编译成功后
 | `comment` | `--syntax-comment`（斜体） | `comment` |
 | `string` | `--syntax-string` | `string` |
 | `function` | `--syntax-function`（粗） | `function` |
+| `variable` | `--syntax-variable` | `variable` |
 | `label` | `--syntax-variable` | `label` |
 | `property` | `--syntax-type` | `property` |
 | `number` | `--syntax-number` | `number` |

@@ -137,25 +137,15 @@ export const seqExample = `@set(
 
 下面是一个用递归计算斐波那契数列的例子：
 
-export const fibExample = `@set(
-    fib = @fun(
-        @if(
-            @k < 2,
-            @k,
-            @fib(@k - 1) + @fib(@k - 2)
-        ),
-        k
+export const fibExample = `@set(fib = @fun(
+    @if(
+        @k == 1,
+        "" + @a,
+        @a + ", " + @fib(@k - 1, @b, @a + @b)
     ),
-    seq = @fun(
-        @if(
-            @k == 1,
-            "" + @fib(1),
-            @seq(@k - 1) + ", " + @fib(@k)
-        ),
-        k
-    )
-)
-@text("fib(1..10) = " + @seq(10))`;
+    k, a=1, b=1
+))
+@text("fib(1..10) = " + @fib(10))`;
 
 <ScoreExample title="计算斐波那契数列" source={fibExample} />
 

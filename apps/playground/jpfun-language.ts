@@ -10,6 +10,7 @@ const syntaxClasses: Record<SyntaxTokenKind, string> = {
     comment: "cm-jpfun-comment",
     string: "cm-jpfun-string",
     function: "cm-jpfun-function",
+    variable: "cm-jpfun-label",
     label: "cm-jpfun-label",
     property: "cm-jpfun-property",
     number: "cm-jpfun-number",
@@ -269,9 +270,14 @@ function complete(context: CompletionContext): CompletionResult | null {
                 sortText: item.sortText,
             };
             if (item.kind === "function") {
-                option.info = () => renderFunctionDoc(functionDoc(item.definition!));
+                if (item.definition) option.info = () => renderFunctionDoc(functionDoc(item.definition!));
                 const apply = snippet(`${item.label}(\${})`);
                 option.apply = (view, completion, from, to) => {
+                    // 右侧已有 `(` 时只替换名字，不重复补括号
+                    if (view.state.sliceDoc(to, to + 1) === "(") {
+                        view.dispatch({ ...insertCompletionText(view.state, item.label, from, to), annotations: pickedCompletion.of(completion) });
+                        return;
+                    }
                     apply(view, completion, from, to);
                     // `@set` 没有位置参数，补出括号后直接唤起第一阶段参数补全
                     if (item.label === "@set") startCompletion(view);

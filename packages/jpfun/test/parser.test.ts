@@ -167,6 +167,9 @@ test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越�
         `{1 % a\n 2 {3 % b\n 4} % c\n 5} % 文件末尾注释`,
         `@voices(@voice({1/ 2} % x\n, A))`,
         `@page(width=800px, height= % 未闭合`,
+        `@set(oct = @fun({ @set(note.octave = @note.octave + @d) @body() }, body, d=1)) @text("第" + @n + "段") @if(@c, {1 2}, {3 4})`,
+        `@set(m = {1 2 % 未闭合`,
+        `@fun({@"{"})`,
     ];
     for (const source of samples) {
         const { tokens, calls } = analyzeScoreSyntax(source).syntax;
@@ -185,9 +188,34 @@ test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越�
     }
 });
 
+test("表达式语法着色区分变量、运算符、嵌套调用与乐谱块，且不与标签混淆", () => {
+    const source = `@set(
+    motif = {1/ 2},
+    note.color = #f00,
+    f = @fun({ @note(@k) }, k, d=1em + 2px)
+)
+@text("第" + @n + "段") @if(@c, {5 6}, {})`;
+    const { tokens, calls } = analyzeScoreSyntax(source).syntax;
+    const list = tokens.map(t => [t.kind, source.slice(t.span.start, t.span.end)] as const);
+    const has = (kind: string, text: string) => list.some(([k, s]) => k === kind && s === text);
+    assert(has("atom", "1") && has("operator", "/") && has("atom", "5"), "brace content inside @set/@if must highlight score atoms");
+    assert(has("string", "#f00") && has("string", '"第"') && has("string", '"段"'), "plain setting string and string literals in expr must be string tokens");
+    assert(has("variable", "@k") && has("variable", "@n") && has("variable", "@c"), "expression variables must use variable kind, not label");
+    assert(!list.some(([k]) => k === "label"), "expression @variables must never be emitted as label tokens");
+    assert(has("property", "k") && has("property", "d") && has("length", "1em") && has("operator", "+") && has("length", "2px"),
+        "@fun params and default expressions must highlight properly");
+    deepStrictEqual(calls.map(c => c.name), ["set", "fun", "note", "text", "if"]);
+    // 表达式中 @gap-(@d) 不得把 @gap- 误判为函数调用
+    const minus = analyzeScoreSyntax("@set(gap=2em, d=1em) @br(@gap-(@d))").syntax;
+    deepStrictEqual(minus.calls.map(c => c.name), ["set", "br"]);
+    const minusTokens = minus.tokens.map(t => [t.kind, "@set(gap=2em, d=1em) @br(@gap-(@d))".slice(t.span.start, t.span.end)] as const);
+    assert(minusTokens.some(([k, s]) => k === "variable" && s === "@gap")
+        && minusTokens.some(([k, s]) => k === "operator" && s === "-"), "@gap-(@d) must tokenize as variable minus grouped expr");
+});
+
 test("命名参数与标签保留无歧义的字面量类型", () => {
-    const typedExtras = `@set(fontsize=30) 1@a 2@b @tie(a,b,height=0.5em) @up(1,2)`;
-    assert(hasToken(typedExtras, "number", "30"), "dynamic set values must use unambiguous literal types");
+    const typedExtras = `@set(fontsize=30, count=2) 1@a 2@b @tie(a,b,height=0.5em) @up(1,2)`;
+    assert(hasToken(typedExtras, "length", "30") && hasToken(typedExtras, "number", "2"), "set values must follow setting contract or expression literal types");
     assert(hasToken(typedExtras, "label", "a") && hasToken(typedExtras, "label", "b"), "tie endpoints must use its variadic label contract");
     assert(hasToken(typedExtras, "length", "0.5em"), "unknown named arguments must retain unambiguous literal types");
     assert(tokensOf(typedExtras).filter(([kind]) => kind === "atom").length >= 4, "up variadic content must expose nested atoms");
