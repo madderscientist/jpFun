@@ -34,13 +34,13 @@
 .token-function { font-weight: 600; }
 .token-atom, .token-number, .token-length { color: #90ceb0; }
 .token-string { color: #e5c489; }
-.token-label { color: #e6a6a9; }
+.token-label, .token-variable { color: #e6a6a9; }
 .token-operator, .token-boolean { color: #c6b2ee; }
 [data-theme="light"] :is(.token-comment, .token-punctuation) { color: #65766e; }
 [data-theme="light"] :is(.token-function, .token-property) { color: #225fa2; }
 [data-theme="light"] :is(.token-atom, .token-number, .token-length) { color: #246449; }
 [data-theme="light"] .token-string { color: #8d551b; }
-[data-theme="light"] .token-label { color: #a13952; }
+[data-theme="light"] :is(.token-label, .token-variable) { color: #a13952; }
 [data-theme="light"] :is(.token-operator, .token-boolean) { color: #7953a1; }
 .sl-markdown-content:not(:has(.site-page)) h2 { border-top: 1px solid var(--sl-color-hairline); padding-top: 1.5rem; }
 .sl-markdown-content :is(h1, h2, h3, h4) { letter-spacing: 0; }

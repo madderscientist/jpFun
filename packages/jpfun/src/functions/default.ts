@@ -1,4 +1,4 @@
-import { ASTFunctionClass } from "./ASTtypes.js";
+import { BuiltinFunction } from "./ASTtypes.js";
 import { AdjustNode } from "./adjust/index.js";
 import { ArpeggioNode } from "./arpeggio/index.js";
 import { BarNode } from "./bar/index.js";
@@ -24,6 +24,8 @@ import { ProgramNode } from "./program/index.js";
 import { StackNode } from "./stack/index.js";
 import { SymbolNode } from "./symbol/index.js";
 import { SetNode } from "./set/index.js";
+import { FunFunction } from "./fun/index.js";
+import { IfFunction } from "./if/index.js";
 import { TempoNode } from "./tempo/index.js";
 import { TextNode } from "./text/index.js";
 import { TremoloNode } from "./tremolo/index.js";
@@ -33,7 +35,7 @@ import { TupletNode } from "./tuplet/index.js";
 import { VoiceNode } from "./voice/voice.js";
 import { VoicesNode } from "./voice/voices.js";
 
-export const defaultFunctions: ASTFunctionClass[] = [
+export const defaultFunctions: BuiltinFunction[] = [
     NoteNode, DashNode, RestNode, BarNode,
     DivNode, DotNode, TupletNode, TremoloNode,   // 装饰性
     VoiceNode, VoicesNode,  // 歌词和声部
@@ -46,5 +48,6 @@ export const defaultFunctions: ASTFunctionClass[] = [
     BoxNode, VoltaNode, OttavaNode,
     AdjustNode,   // 手工微调
     SetNode, KeyNode, MeterNode, TempoNode, ProgramNode,    // 设置
+    FunFunction, IfFunction, // 函数与条件
     TextNode, SymbolNode,
 ];

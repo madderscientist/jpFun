@@ -38,8 +38,7 @@ class VoltaFunction extends ASTFunctionNode {
 
 本例第一遍演奏 \`a\` 到 \`b\`，第二遍演奏 \`c\` 到 \`d\`。
 播放区间包含终点事件的完整时值，但不包含其结束时刻的小节线或后续事件。`,
-        allowExtraArgs: true,
-        extraArgType: "number" as const,
+        extraArgs: "number" as const,
         args: [
             {   // 本来设计是函数包裹，但这样实现不了跨行的房子，所以改为关系型
                 name: "from",
@@ -96,7 +95,7 @@ class VoltaFunction extends ASTFunctionNode {
         const [from, to, pass, open] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number, boolean];
         this.open = open;
         this.font = ctx.variables.numberfont;
-        // 第一个遍数走 def.args，其余的落在 extraArgType 里，按位置索引取
+        // 第一个遍数走 def.args，其余的落在 extraArgs 里，按位置索引取
         const passes = new Set([pass]);
         for (let i = 3; args.has(i); i++) passes.add(args.get(i) as number);
         this.from = from;

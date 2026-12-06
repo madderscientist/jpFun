@@ -81,6 +81,10 @@ export abstract class Diagnostic {
 }
 
 const formatArg = (arg: string | number) => typeof arg === "number" ? `[${arg}]` : `"${arg}"`;
+const briefRef = (ref: string) => {
+    const s = ref.replace(/\s+/g, " ");
+    return s.length > 30 ? `${s.slice(0, 29)}…` : s;
+};
 
 // 两个基类区分 Warning 和 Error
 export class ErrorDiagnostic extends Diagnostic {}
@@ -123,11 +127,75 @@ const errors = {
             "未知函数: @{fn}，请检查拼写", span,
             { fn: functionName }
         ),
+    NotAFunction: (name: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_NOT_A_FUNCTION",
+            "@{name} 不是函数，不能调用；读取请在参数中写 @{name}", span,
+            { name }
+        ),
+    ValueType: (ref: string, actual: string, expected: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_VALUE_TYPE",
+            "{ref} 的类型是 {actual}，此处需要 {expected}", span,
+            { ref: briefRef(ref), actual, expected }
+        ),
     UnknownLabel: (labelName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_UNKNOWN_LABEL",
             '未知标签: "{label}"', span,
             { label: labelName }
+        ),
+    ExpansionTooDeep: (max: number, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_EXPANSION_TOO_DEEP",
+            "调用函数或展开乐谱时嵌套超过 {max} 层，可能是递归没有终止", span,
+            { max }
+        ),
+    BudgetExceeded: (max: number, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_BUDGET_EXCEEDED",
+            "调用函数与展开乐谱共超过 {max} 步，可能是递归没有终止", span,
+            { max }
+        ),
+    FunParam: (name: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_FUN_PARAM",
+            "形参名 [{name}] 无效：须以字母或下划线开头，只含字母、数字和下划线，且不能与内置函数、系统变量或其他形参同名", span,
+            { name: briefRef(name) }
+        ),
+    ExprSyntax: (token: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_EXPR_SYNTAX",
+            '"{token}" 处语法无效：可能缺少运算符、文字未加引号，或内部引号未写 \\"', span,
+            { token }
+        ),
+    ExprIncomplete: (span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_EXPR_INCOMPLETE",
+            "表达式不完整：缺少操作数，或括号、引号未闭合", span
+        ),
+    UndefinedName: (name: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_UNDEFINED_NAME",
+            "@{name} 未定义；变量请先 @set，文字请加引号", span,
+            { name }
+        ),
+    OperandType: (op: string, types: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_OPERAND_TYPE",
+            "{op} 不能用于 {types}", span,
+            { op, types }
+        ),
+    InvalidResult: (span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_INVALID_RESULT",
+            "运算结果不是有限数（除以零或溢出）", span
+        ),
+    InvalidLength: (value: string, span: SourceSpan) =>
+        new ErrorDiagnostic(
+            "E_INVALID_LENGTH",
+            '无效的长度值: "{value}"；单位仅支持 px 和 em', span,
+            { value }
         ),
     BreakInsideEvent: (span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -151,8 +219,14 @@ const warnings = {
     UnknownFunction: (functionName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNKNOWN_FUNCTION",
-            "未知函数: @{fn}，将被当作普通文本处理", span,
+            "未知函数: @{fn}，将被忽略", span,
             { fn: functionName }
+        ),
+    NotAFunction: (name: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_NOT_A_FUNCTION",
+            "@{name} 不是函数，将被忽略；读取请在参数中写 @{name}", span,
+            { name }
         ),
     TooManyPosArgs: (functionName: string, expected: number, actual: number, span: SourceSpan) =>
         new WarningDiagnostic(
@@ -166,39 +240,22 @@ const warnings = {
             "函数 @{fn} 没有名为 {arg} 的参数；该参数将被忽略", span,
             { fn: functionName, arg: formatArg(argumentName) }
         ),
-    InvalidNumber: (value: string, span: SourceSpan) =>
+    UnusedValue: (type: string, span: SourceSpan) =>
         new WarningDiagnostic(
-            "W_INVALID_NUMBER",
-            '无效的数字: "{value}"；将使用默认值(若存在)', span,
-            { value }
-        ),
-    InvalidBoolean: (value: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_BOOL",
-            '无效的布尔值: "{value}": 应为 \'true\' 或 \'false\'；将使用默认值(若存在)', span,
-            { value }
-        ),
-    InvalidLength: (value: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_LENGTH",
-            '无效的长度值: "{value}"；请提供有效的长度值，例如 "10px" 或 "2em"；将使用默认值(若存在)', span,
-            { value }
-        ),
-    InvalidLengthUnit: (unit: string, span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_LENGTH_UNIT",
-            '无效的长度单位: "{unit}"；仅支持 "px" 和 "em"；请检查函数参数或变量定义；将使用默认值(若存在)', span,
-            { unit }
-        ),
-    InvalidContent: (span: SourceSpan) =>
-        new WarningDiagnostic(
-            "W_INVALID_CONTENT",
-            "内容解析失败，错误原因见上；将使用默认值(但往往不存在，极有可能导致错误)", span
+            "W_UNUSED_VALUE",
+            "调用得到 {type} 类型的值，乐谱中只能放 content；该值将被忽略", span,
+            { type }
         ),
     UnmatchedBrace: (span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNMATCHED_BRACE",
             "未匹配的大括号: 缺少右大括号'}'；将尝试自动修复", span
+        ),
+    InvalidLabelName: (labelName: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_INVALID_LABEL_NAME",
+            '标签名 "{label}" 不能以 "@" 开头；标签将被忽略', span,
+            { label: labelName }
         ),
     LabelWithoutTarget: (labelName: string, span: SourceSpan) =>
         new WarningDiagnostic(

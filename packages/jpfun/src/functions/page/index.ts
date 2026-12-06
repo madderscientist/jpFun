@@ -1,9 +1,11 @@
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { DEFAULT_PAGE_CONFIG, type PageStart } from "../../layout/page.js";
+import { DEFAULT_TEXT_FONT } from "../../render/text.js";
 import { TemporalNodeBase } from "../temporal.js";
 import type { PageConfig } from "../../layout/types.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { formatLength } from "../../parser/parse-utils/length-utils.js";
 import { PAGE_NUMBER_FONT_SIZE, registerBarNumbers, registerPageNumbers } from "./numbering.js";
 import {
     ASTFunctionNode,
@@ -16,8 +18,7 @@ import {
     type SourceSpan,
 } from "../ASTtypes.js";
 
-const px = (value: number): LengthValue => ({ value, unit: "px" });
-const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
+const px = (value: number): LengthValue => ({ px: value, em: 0 });
 
 class PageFunction extends ASTFunctionNode implements PageStart {
     static override def = {
@@ -32,7 +33,6 @@ class PageFunction extends ASTFunctionNode implements PageStart {
 )
 ~~~
 文档开头的 \`@page\` 开启首页，以后每次调用新开一页。未写的参数取当前作用域的默认值；\`once=true\` 不改写这些默认值。自动续页沿用当前页面设置。行距由 \`@br\` 设置。`,
-        allowExtraArgs: false,
         args: [
             { name: "width", description: "页面宽度，须大于左右页边距之和", type: "length" as const, default: px(DEFAULT_PAGE_CONFIG.width) },
             { name: "height", description: "页面高度，小于等于 0 表示不自动分页、高度随内容增长；宽度为 `794px` 时，A4 对应高度约为 `1123px`", type: "length" as const, default: px(0) },
@@ -51,7 +51,6 @@ class PageFunction extends ASTFunctionNode implements PageStart {
 
     readonly config: Readonly<PageConfig>;
     readonly justify: boolean;
-    private readonly sourceArgs: string[] = [];
 
     constructor(
         sourceSpan: SourceSpan,
@@ -77,15 +76,9 @@ class PageFunction extends ASTFunctionNode implements PageStart {
         this.config = Object.freeze({ width, height, marginTop, marginBottom, marginLeft, marginRight, numbering, barNumbering, numberingFont: font || ctx.variables.font, fillRatio });
         this.justify = justify;
 
-        for (const [i, { name }] of PageFunction.def.args.entries()) {
-            const argName = name.toLowerCase(), key = `page.${argName}`;
-            const supplied = args.has(i) || args.has(argName);
-            if (!supplied && ctx.variables[key] === undefined) continue;
-            const value = values[i];
-            if (supplied && !once) ctx.setVariable(key, value);
-            const text = typeof value === "string" ? quoteSourceString(value)
-                : typeof value === "object" ? `${decimal.format(value.value)}${value.unit}` : value;
-            this.sourceArgs.push(`${name}=${text}`);
+        if (!once) for (const [i, { name }] of PageFunction.def.args.entries()) {
+            const argName = name.toLowerCase();
+            if (args.has(i) || args.has(argName)) ctx.setVariable(`page.${argName}`, values[i]);
         }
     }
 
@@ -99,7 +92,23 @@ class PageFunction extends ASTFunctionNode implements PageStart {
     }
 
     override toString() {
-        return `@page(${this.sourceArgs.join(", ")})`;
+        const c = this.config, d = DEFAULT_PAGE_CONFIG;
+        const parts: string[] = [];
+        const addPx = (name: string, v: number, def: number) => {
+            if (v !== def) parts.push(`${name}=${formatLength({ px: v, em: 0 })}`);
+        };
+        addPx("width", c.width, d.width);
+        if (Number.isFinite(c.height)) parts.push(`height=${formatLength({ px: c.height, em: 0 })}`);
+        addPx("top", c.marginTop, d.marginTop);
+        addPx("bottom", c.marginBottom, d.marginBottom);
+        addPx("left", c.marginLeft, d.marginLeft);
+        addPx("right", c.marginRight, d.marginRight);
+        if (c.numbering !== d.numbering) parts.push(`numbering=${quoteSourceString(c.numbering)}`);
+        if (c.barNumbering !== d.barNumbering) parts.push(`barNumbering=${quoteSourceString(c.barNumbering)}`);
+        if (c.numberingFont !== DEFAULT_TEXT_FONT) parts.push(`font=${quoteSourceString(c.numberingFont)}`);
+        if (c.fillRatio !== d.fillRatio) parts.push(`fillRatio=${c.fillRatio}`);
+        if (!this.justify) parts.push("justify=false");
+        return `@page(${parts.join(", ")})`;
     }
 }
 

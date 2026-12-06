@@ -95,8 +95,7 @@ N(女高): 6 6 5
 L: 啊 啊 啊
 N(女低): 1 2 3
 ~~~`,
-        allowExtraArgs: true,
-        extraArgType: "content" as const,
+        extraArgs: "content" as const,
         args: [
             {
                 name: "connect",
@@ -109,14 +108,14 @@ N(女低): 1 2 3
                 name: "gap",
                 namedOnly: true,
                 type: "length" as const,
-                default: { value: 0.75, unit: "em" as const },
+                default: { px: 0, em: 0.75 },
                 description: "相邻声部主旋律之间的标准间距",
             },
             {
                 name: "minGap",
                 namedOnly: true,
                 type: "length" as const,
-                default: { value: 0.2, unit: "em" as const },
+                default: { px: 0, em: 0.2 },
                 description: "上方记号借用间距后保留的最小间距",
             },
         ],
@@ -191,9 +190,7 @@ N(女低): 1 2 3
                 throw new ErrorDiagnostic("E_VOICES_GROUP_EMPTY", "V 声部分组必须至少包含一条 N: 声部声明", marker.span);
             }
             if (marker.data.kind === "brace" || marker.data.kind === "bracket") {
-                const name = marker.data.name
-                    ? (ctx.parseArgWithType(marker.data.name, "string") as string | null) ?? ""
-                    : "";
+                const name = marker.data.name ? ctx.parseText(marker.data.name) ?? "" : "";
                 connections.push({
                     kind: marker.data.kind,
                     from,

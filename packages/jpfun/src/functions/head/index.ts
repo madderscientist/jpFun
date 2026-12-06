@@ -373,12 +373,11 @@ H.signature: 1=C 4/4
 H.tempo: 94
 ~~~
 \`title\` / \`subtitle\` 居中，分别预设大、小字号；\`author\` 小字号右对齐；\`signature\` 和 \`tempo\` 放在左区。\`H.left:\`、\`H.center:\`、\`H.right:\` 可直接写对应区的零时长内容。以 \`@\` 或 \`{\` 开头的值按 jpFun 解析，其余按字段的文本规则处理。`,
-        allowExtraArgs: false,
         args: [
             { name: "left", description: "左区零时长内容，如调性、拍号与速度记号", type: "content" as const, default: "" },
             { name: "center", description: "中区零时长内容，如标题与副标题", type: "content" as const, default: "" },
             { name: "right", description: "右区零时长内容，如作者与署名", type: "content" as const, default: "" },
-            { name: "gap", description: "每个区内相邻行的垂直间距", type: "length" as const, default: { value: DEFAULT_GAP_PX, unit: "px" as const } },
+            { name: "gap", description: "每个区内相邻行的垂直间距", type: "length" as const, default: { px: DEFAULT_GAP_PX, em: 0 } },
         ],
     };
 
@@ -491,7 +490,7 @@ H.tempo: 94
         const args: FunctionArgs = new Map([[0, text]]);
         const preset = TEXT_PRESET[field as keyof typeof TEXT_PRESET];
         if (preset) {
-            args.set("size", { value: preset[0], unit: "em" });
+            args.set("size", { px: 0, em: preset[0] });
             args.set("align", preset[1]);
         }
         return sugarRow(span, [new TextNode(span, args, ctx, null)]);

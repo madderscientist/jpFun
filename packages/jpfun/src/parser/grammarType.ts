@@ -91,13 +91,14 @@ export type SyntaxTokenKind =
     | "comment"      // 注释
     | "string"       // 字符串字面量
     | "function"     // 函数调用名
+    | "variable"     // 表达式中的 @变量 引用
     | "label"        // 标签
     | "property"     // 命名参数名
     | "number"       // 数字字面量
     | "boolean"      // 布尔字面量
     | "length"       // 带单位的长度值
     | "atom"         // 独立成元素的原子语法糖，例如音符
-    | "operator"     // 操作符形式的语法糖
+    | "operator"     // 操作符形式的语法糖或表达式运算符
     | "punctuation"; // 括号、逗号、等号 等标点
 
 /** 指向原始源码的非重叠着色区间 */

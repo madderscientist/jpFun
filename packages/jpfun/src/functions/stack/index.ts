@@ -55,8 +55,7 @@ class StackFunction extends ASTFunctionNode {
 接受至少两个内容参数，各分支同时开始、保留各自时值，整体时长取最长分支。适合节奏不同的临时多声部。
 
 **简写**：\`{1 2} & {3/ 4/ 5}\`。可继续用 \`&\` 连接更多分支；若要写和弦，请使用 \`up\` / \`down\`。`,
-        allowExtraArgs: true,
-        extraArgType: "content" as const,
+        extraArgs: "content" as const,
         args: [],
     };
 

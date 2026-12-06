@@ -12,13 +12,13 @@ import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
 import { assert, createParser, expectDiagnostic, parse } from "./helpers.js";
 
 test("numeric arguments reject infinities and overflowing lengths", () => {
-    for (const value of ["Infinity", "-Infinity", "1e309"]) {
+    for (const [value, code] of [["Infinity", "E_EXPR_SYNTAX"], ["-Infinity", "E_EXPR_SYNTAX"], ["1e309", "E_INVALID_RESULT"]]) {
         const result = compileScore(`@div(1, ${value})`);
-        assert(result.diagnostics.some(item => item.code === "W_INVALID_NUMBER"), "non-finite numbers must be diagnosed");
+        assert(result.diagnostics.some(item => item.code === code), "non-finite numbers must be diagnosed");
         assert(result.lowering.duration.equals(1, 2), "invalid count must fall back to one division");
     }
     const result = compileScore(`@set(fontsize=${"9".repeat(309)}px) 1`);
-    assert(result.diagnostics.some(item => item.code === "W_INVALID_LENGTH"), "overflowing length must be diagnosed");
+    assert(result.diagnostics.some(item => item.code === "E_INVALID_LENGTH"), "overflowing length must be diagnosed");
     assert(result.layout.objects.every(node => Number.isFinite(node.box.w) && Number.isFinite(node.box.x)), "fallback geometry must be finite");
     for (const source of ["@div(1, 1024)", "@dot(1, 1024)", "@dot(@dot(1, 800), 800)"]) {
         throws(() => compileScore(source), RangeError, "finite counts must not hang when fraction arithmetic overflows");
@@ -63,7 +63,7 @@ test("CRLF 行尾注释不吞掉 CR 之后的源码跨度", () => {
     deepStrictEqual(result.maskedSource, `1${" ".repeat(source.indexOf("\n") - 1)}\n@div(1, nope)`);
     const { syntax } = analyzeScoreSyntax(source);
     deepStrictEqual(syntax.calls[0].span.start, source.indexOf("@div"));
-    const diagnostic = compileScore(source).diagnostics.find(item => item.code === "W_INVALID_NUMBER")!;
+    const diagnostic = compileScore(source).diagnostics.find(item => item.code === "E_EXPR_SYNTAX")!;
     deepStrictEqual(diagnostic.span, { start: source.indexOf("nope"), end: source.indexOf("nope") + 4 });
 });
 
@@ -103,6 +103,10 @@ test("readCall locates first top-level equals, resets at commas and preserves em
         [[null, ""], ["a", "b=c"], [null, '"k=v"'], [null, "@g(k=v)"], [null, "{k=v,(}"], [null, "=x=y"], ["key", '"a=b"']],
     );
     deepStrictEqual(call.closeParenSpan, undefined);
+    // 比较运算符中的 = 不分隔参数名，且不越过 end
+    const compare = "@f(a==1, b!=2, c<=3, d>=4, k=1==1)";
+    deepStrictEqual(readCall(compare, 0, compare.length)!.args.map(arg => arg.nameSpan && compare.slice(arg.nameSpan.start, arg.nameSpan.end)), [undefined, undefined, undefined, undefined, "k"]);
+    deepStrictEqual(readCall("@f(a==1)", 0, 5)!.args[0].nameSpan, { start: 3, end: 4 });
     for (const empty of ["@f()", "@f( )", "@f(", "@f( "]) {
         deepStrictEqual(readCall(empty, 0, empty.length)?.args, [], empty);
     }
@@ -163,6 +167,9 @@ test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越�
         `{1 % a\n 2 {3 % b\n 4} % c\n 5} % 文件末尾注释`,
         `@voices(@voice({1/ 2} % x\n, A))`,
         `@page(width=800px, height= % 未闭合`,
+        `@set(oct = @fun({ @set(note.octave = @note.octave + @d) @body() }, body, d=1)) @text("第" + @n + "段") @if(@c, {1 2}, {3 4})`,
+        `@set(m = {1 2 % 未闭合`,
+        `@fun({@"{"})`,
     ];
     for (const source of samples) {
         const { tokens, calls } = analyzeScoreSyntax(source).syntax;
@@ -181,9 +188,34 @@ test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越�
     }
 });
 
+test("表达式语法着色区分变量、运算符、嵌套调用与乐谱块，且不与标签混淆", () => {
+    const source = `@set(
+    motif = {1/ 2},
+    note.color = #f00,
+    f = @fun({ @note(@k) }, k, d=1em + 2px)
+)
+@text("第" + @n + "段") @if(@c, {5 6}, {})`;
+    const { tokens, calls } = analyzeScoreSyntax(source).syntax;
+    const list = tokens.map(t => [t.kind, source.slice(t.span.start, t.span.end)] as const);
+    const has = (kind: string, text: string) => list.some(([k, s]) => k === kind && s === text);
+    assert(has("atom", "1") && has("operator", "/") && has("atom", "5"), "brace content inside @set/@if must highlight score atoms");
+    assert(has("string", "#f00") && has("string", '"第"') && has("string", '"段"'), "plain setting string and string literals in expr must be string tokens");
+    assert(has("variable", "@k") && has("variable", "@n") && has("variable", "@c"), "expression variables must use variable kind, not label");
+    assert(!list.some(([k]) => k === "label"), "expression @variables must never be emitted as label tokens");
+    assert(has("property", "k") && has("property", "d") && has("length", "1em") && has("operator", "+") && has("length", "2px"),
+        "@fun params and default expressions must highlight properly");
+    deepStrictEqual(calls.map(c => c.name), ["set", "fun", "note", "text", "if"]);
+    // 表达式中 @gap-(@d) 不得把 @gap- 误判为函数调用
+    const minus = analyzeScoreSyntax("@set(gap=2em, d=1em) @br(@gap-(@d))").syntax;
+    deepStrictEqual(minus.calls.map(c => c.name), ["set", "br"]);
+    const minusTokens = minus.tokens.map(t => [t.kind, "@set(gap=2em, d=1em) @br(@gap-(@d))".slice(t.span.start, t.span.end)] as const);
+    assert(minusTokens.some(([k, s]) => k === "variable" && s === "@gap")
+        && minusTokens.some(([k, s]) => k === "operator" && s === "-"), "@gap-(@d) must tokenize as variable minus grouped expr");
+});
+
 test("命名参数与标签保留无歧义的字面量类型", () => {
-    const typedExtras = `@set(fontsize=30) 1@a 2@b @tie(a,b,height=0.5em) @up(1,2)`;
-    assert(hasToken(typedExtras, "number", "30"), "dynamic set values must use unambiguous literal types");
+    const typedExtras = `@set(fontsize=30, count=2) 1@a 2@b @tie(a,b,height=0.5em) @up(1,2)`;
+    assert(hasToken(typedExtras, "length", "30") && hasToken(typedExtras, "number", "2"), "set values must follow setting contract or expression literal types");
     assert(hasToken(typedExtras, "label", "a") && hasToken(typedExtras, "label", "b"), "tie endpoints must use its variadic label contract");
     assert(hasToken(typedExtras, "length", "0.5em"), "unknown named arguments must retain unambiguous literal types");
     assert(tokensOf(typedExtras).filter(([kind]) => kind === "atom").length >= 4, "up variadic content must expose nested atoms");
@@ -223,24 +255,22 @@ test("参数不足的调用在严格与宽容模式下各自处理", () => {
 
     const strictParser = createParser("@tie()");
     strictParser.setVariable("strict", true);
-    expectDiagnostic(() => strictParser.parseArgWithType({ start: 0, end: 6 }, "content"), "E_NOT_ENOUGH_ARGS");
+    expectDiagnostic(() => strictParser.expandContent({ kind: "content", start: 0, end: 6 }, { start: 0, end: 6 }, false, true), "E_NOT_ENOUGH_ARGS");
     assert(strictParser.diagnostics.length === 0, "strict content parsing must not record a recovered diagnostic");
 
     const lenientParser = createParser("@tie()");
     lenientParser.setVariable("strict", false);
-    assert(lenientParser.parseArgWithType({ start: 0, end: 6 }, "content") === null,
+    assert(lenientParser.expandContent({ kind: "content", start: 0, end: 6 }, { start: 0, end: 6 }, false, true) === null,
         "non-strict content parsing must recover with null");
-    assert(lenientParser.diagnostics.some(item => item.code === "E_NOT_ENOUGH_ARGS"),
-        "non-strict content parsing must record the swallowed error");
-    assert(lenientParser.diagnostics.some(item => item.code === "W_INVALID_CONTENT"),
-        "non-strict content parsing must report its fallback");
+    deepStrictEqual(lenientParser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"],
+        "non-strict content parsing must record only the swallowed error");
 });
 
 test("content recovery discards failed inner labels while preserving valid outer labels", () => {
     const parser = createParser("@head(center={1 @tie()}) 2");
     const nodes = parser.parse();
     deepStrictEqual(parser.labelableNodes, [nodes.at(-1)]);
-    deepStrictEqual(parser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS", "W_INVALID_CONTENT"]);
+    deepStrictEqual(parser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"]);
     expectDiagnostic(() => compileScore("@head(center={1 @tie()}) 2 @tie()"), "E_NOT_ENOUGH_ARGS");
     expectDiagnostic(() => compileScore("1 @head(center={@x @tie()}) 2 @tie(x)"), "E_UNKNOWN_LABEL");
 
@@ -259,6 +289,20 @@ test("标签不越过所在层的开头向前绑定", () => {
         assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
     }
     expectDiagnostic(() => compileScore("1 @div({@x}) 2@y @tie(x,y)"), "E_UNKNOWN_LABEL");
+});
+
+test("标签名不能以 @ 开头", () => {
+    for (const source of ["1@@a 2", "1@@ 2", "N: 1@@a 2"]) {
+        const parser = createParser(source);
+        parser.parse();
+        deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME"], source);
+        assert(parser.labelableNodes.every(node => node?.label === undefined), `${source}: the invalid label must not bind`);
+    }
+    expectDiagnostic(() => compileScore("1@@a 2@b @tie(@a, b)"), "E_UNKNOWN_LABEL");
+    // 只限制开头，名字中间的 @ 照常可用
+    const result = compileScore("1@a@b 2@c @tie(a@b, c)");
+    deepStrictEqual(result.diagnostics, []);
+    deepStrictEqual(result.layout.attachments.filter(a => a.kind === "tie").length, 1);
 });
 
 test("外层后缀标签仍落到刚结束的内层，按名查找不受层限制", () => {
@@ -282,7 +326,7 @@ test("必填 content 参数解析失败时抛出真正的内部错误而非缺�
 test("内容解析恢复时不重复记录内部错误", () => {
     const failure = Diagnostic.error.Bug("atom", { start: 4, end: 5 });
     class Fail extends DashNode {
-        static override def: FunctionDef = { name: "fail", description: "", details: "", allowExtraArgs: false, args: [] };
+        static override def: FunctionDef = { name: "fail", description: "", details: "", args: [] };
         static override deSugarAtom(source: string, start: number) {
             if (source[start] === "!") throw failure;
             return null;

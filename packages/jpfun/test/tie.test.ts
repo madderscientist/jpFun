@@ -75,7 +75,7 @@ test("连音线弧高支持自动跨度缩放、显式长度、作用域继承�
     const inheritedSource = "@set(tie.height=2em, tie.level=0.5em) 1@a 2@b @tie(a,b)";
     const inherited = compileValid(inheritedSource);
     strictEqual(inherited.ast.content.at(-1)!.toString(inheritedSource), "@tie(a, b, height=36px, level=9px)");
-    assert(compileScore("1@a 2@b @tie(a,b,height=bad)").diagnostics.some(d => d.code === "W_INVALID_LENGTH"), "invalid length");
+    assert(compileScore("1@a 2@b @tie(a,b,height=bad)").diagnostics.some(d => d.code === "E_EXPR_SYNTAX"), "invalid length");
 });
 
 test("弧顶恰在较高端点上方 height；level 拉平同行同轨连续端点，默认关闭", () => {

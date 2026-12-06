@@ -53,7 +53,6 @@ class ArpeggioFunction extends ASTFunctionNode {
 @arp({1 ^ 3 ^ 5}, direction=up)
 ~~~
 给和弦绘制琶音记号，播放时按方向错开成员起点并保持共同终点。复合成员的内部音符按比例压缩到剩余时值，装饰音在确定后的区间内展开。`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "content",

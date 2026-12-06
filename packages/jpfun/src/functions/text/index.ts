@@ -20,7 +20,6 @@ class TextFunction extends ASTFunctionNode {
 **简写**：直接写双引号文本，如 \`"进入主题"\`；可跨行，双引号须配对。
 
 支持 \`*斜体*\`、\`**粗体**\`、\`_下划线_\`、\`^上标^\`（再次出现即关闭，不关闭则一直生效；写 \`\\*\`、\`\\_\`、\`\\^\` 显示原字符）。支持 \`\\uE050\` 形式的 Unicode 转义；反斜杠写 \`\\\\\`。`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "string" as const,
@@ -31,10 +30,7 @@ class TextFunction extends ASTFunctionNode {
                 name: "size",
                 description: "文本字号",
                 type: "length" as const,
-                default: {
-                    value: 0.8, // 常用于标记，默认小一些
-                    unit: "em",
-                } as LengthValue,
+                default: { px: 0, em: 0.8 }, // 常用于标记，默认小一些
             },
             {
                 name: "lineheight",
@@ -73,8 +69,8 @@ class TextFunction extends ASTFunctionNode {
     private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
         const node = nodes[at] as GrammarSugarNode;
         // 之所以不在 deSugarAtom 里直接解码返回 typed call，是因为字符串转义可能产生诊断（如非法 \u 转义）：
-        // 第一轮 deSugarAtom 没有 ctx（抛异常则会中断词法扫描），放到第二轮才能复用 parseArgWithType 记录警告并回退原文
-        ctx.pushNode(new TextFunction(node.span, new Map([[0, ctx.parseArgWithType(node.span, "string")!]]), ctx, null));
+        // 第一轮 deSugarAtom 没有 ctx（抛异常则会中断词法扫描），放到第二轮才能复用 parseText 记录警告并回退原文
+        ctx.pushNode(new TextFunction(node.span, new Map([[0, ctx.parseText(node.span)!]]), ctx, null));
         return at + 1;
     }
 

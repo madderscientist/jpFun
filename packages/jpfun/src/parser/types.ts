@@ -10,12 +10,12 @@ export interface SourceSpan {
 }
 
 /**
- * 有单位的长度值
+ * 复合长度值：绝对像素与相对字号分量各自独立，使用处按当前 fontsize 合成
  */
 export interface LengthValue {
-    value: number;
-    unit: "em" | "px";
-};
+    px: number;
+    em: number;
+}
 
 /**
  * 原子去糖 只消耗后向的文本 不允许改动ctx

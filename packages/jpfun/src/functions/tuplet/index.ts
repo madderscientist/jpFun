@@ -32,7 +32,6 @@ class TupletFunction extends ASTFunctionNode {
 @tuplet({1/ 2 3}, normal=4)
 ~~~
 本例最短单位为八分音符，原内容占 5 个单位，缩放后占 4 个单位：形成五连音，总时长为一个二分音符`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "content" as const,

@@ -15,7 +15,6 @@ class DashFunction extends ASTFunctionNode {
 1 @dash()
 ~~~
 无参数。添加一根增时线，扩展前方音符或休止符的完整时值；也可简写为 \`1 -\`。每根线的基础时值为一个四分音符，可用减时线或附点调整。装饰音覆盖延长后的完整音符，例如 \`1 ^ $tr -\` 在两拍内持续颤音。`,
-        allowExtraArgs: false,
         args: []
     };
 

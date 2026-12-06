@@ -1,5 +1,6 @@
 import { SourceSpan } from "../types.js";
 import type { CallArgumentInfo, CallInfo } from "../grammarType.js";
+import { Diagnostic } from "../../diagnostic.js";
 import { findClosingQuote } from "./string-utils.js";
 
 // 函数名：允许字母/下划线，以及符号别名（@/ @. @-）
@@ -18,7 +19,7 @@ const CALL_NAME_CHAR_RE = /[A-Za-z0-9_./-]/;
  *   - 正确处理字符串字面量（支持转义）
  *   - 支持嵌套小括号 `(...)`，但被大括号 `{...}` 包裹的小括号不会影响外层匹配
  *   - 忽略大括号内的小括号深度变化
- * - 在顶层小括号内以逗号分割参数，同时记录每个参数的首个顶层 `=` 及其在 `source` 中的起始/结束位置
+ * - 在顶层小括号内以逗号分割参数，同时记录每个参数的首个顶层 `=`（不含 `==` `!=` `<=` `>=`）及其在 `source` 中的起始/结束位置
  * - 若找到匹配右括号，记录 closeParenSpan；否则在 end 处结束，让上层决定诊断/恢复策略
  */
 export function readCall(source: string, atPos: number, end: number): CallInfo | null {
@@ -40,8 +41,10 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
     let lastCommaPos = openPos + 1;
     let equals = -1;
 
-    // 按照 `key = value` 或者 `value` 的模式匹配各个token的span
-    // keepEmpty=true 用于保留 @func(,key=val) 这种情况的空参数
+    /**
+     * 按照 `key = value` 或者 `value` 的模式匹配各个token的span
+     * keepEmpty=true 用于保留 @func(,key=val) 这种情况的空参数；false 用于忽略 @func(value,) 末尾的空参数，或者无参调用
+     */
     const pushArg = (end: number, commaPos?: number, keepEmpty: boolean = false) => {
         const span = trimRange(source, lastCommaPos, end);
         if (!keepEmpty && span.start >= span.end) return;
@@ -86,13 +89,30 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
             lastCommaPos = i + 1;
             equals = -1;
         } else if (ch === "=" && equals === -1 && parenDepth === 1 && braceDepth === 0) {
-            equals = i;
+            // == != <= >= 是比较运算符，不是参数名的分隔
+            if (i + 1 < end && source[i + 1] === "=") i++;
+            else if (!"!<>".includes(source[i - 1])) equals = i;
         }
     }
 
     // 未闭合调用仍保留已有结构；ParserContext 根据 closeParenSpan 生成诊断
     pushArg(end);
     return callInfo(end);
+}
+
+/** 调用的结构错误：位置参数出现在命名参数之后、括号未闭合。传入 collect 时记入其中继续，否则抛出 */
+export function checkCall(call: CallInfo, collect?: Diagnostic[]): void {
+    let named = false;
+    for (const arg of call.args) {
+        if (arg.nameSpan) named = true;
+        else if (named) report(Diagnostic.error.PosAfterNamedArg(call.name, arg.span), collect);
+    }
+    if (!call.closeParenSpan) report(Diagnostic.error.UnterminatedCall(call.name, call.span), collect);
+}
+
+function report(error: Diagnostic, collect?: Diagnostic[]) {
+    if (!collect) throw error;
+    collect.push(error);
 }
 
 /** 实参的小写参数名；位置参数返回 undefined */

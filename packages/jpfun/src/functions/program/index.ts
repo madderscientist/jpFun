@@ -18,7 +18,6 @@ class ProgramFunction extends ASTFunctionNode {
 @program(40) 1 2 3
 ~~~
 切换为小提琴音色。设置将作用于当前音轨的后续音符。`,
-        allowExtraArgs: false,
         args: [{
             name: "program",
             description: "从 0 开始编号的 MIDI 音色，须为 `0..127` 的整数",

@@ -140,6 +140,7 @@ playground 在执行前确认编译结果未过期，候选源码编译成功后
 | `comment` | `--syntax-comment`（斜体） | `comment` |
 | `string` | `--syntax-string` | `string` |
 | `function` | `--syntax-function`（粗） | `function` |
+| `variable` | `--syntax-variable` | `variable` |
 | `label` | `--syntax-variable` | `label` |
 | `property` | `--syntax-type` | `property` |
 | `number` | `--syntax-number` | `number` |
@@ -163,7 +164,7 @@ playground 的补全由 [jpfun-language.ts](https://github.com/madderscientist/j
 
 当前参数提示 `parameterDocAt` 用共享的 `resolveArgDef(def, name, index)` 取得完整声明，补全用 `resolveArgType(def, name, index)` 查询类型，均不直接以 `def.args[index]` 推断绑定。`namedOnly: true` 的声明不占位置编号，因此 `@voices` / `@vs` 的位置参数都是 `content`，`@tie` 的位置参数都是 `label`；它们不会被误判成 `connect` 字符串或 `height` 长度。
 
-提示按同一份声明展示类型、必填状态和默认值。普通参数显示位置编号，额外位置参数显示 `extraArgType`；仅命名参数明确标为“仅命名参数”，没有位置序号。当前参数提示、完整函数文档、候选文档和文档站函数参数表遵循同一规则。
+提示按同一份声明展示类型、必填状态和默认值。普通参数显示位置编号，额外位置参数显示 `extraArgs`；仅命名参数明确标为“仅命名参数”，没有位置序号。当前参数提示、完整函数文档、候选文档和文档站函数参数表遵循同一规则。
 
 ### 按光标位置生成候选
 
@@ -276,7 +277,9 @@ playground 自行控制 CodeMirror 悬浮框的关闭时机：悬浮框优先放
 
 因此，`F2` 按绑定到同一个声明的引用分组。跳转和重命名可共用声明查找逻辑：跳转查找引用绑定的声明，重命名收集绑定到该声明的全部引用。
 
-词法层比较「声明起点 < 该调用的 `span.start`」，核心比较「被标注对象起点 < `funcStart`」。对有效源码，两者等价。只有函数调用位于对象与其标签之间时才可能产生差异，例如 `1 @tie(x) @x`，而该写法会触发 `E_UNKNOWN_LABEL`。
+词法层比较「声明起点 < 该调用的 `span.start`」，核心比较「被标注对象在该调用开始前已登记」（`labelCutoff`）。对有效源码，两者基本等价，例外有两种：
+- 函数调用位于对象与其标签之间，例如 `1 @tie(x) @x`。该写法会触发 `E_UNKNOWN_LABEL`。
+- 内容变量展开时。例如 `@set(m={@tie(a, b)}) 1@a 2@b @m()`，核心按展开处查找标签，词法层不知道展开位置，因此这类引用无法跳转。
 
 ### 分层与降级
 

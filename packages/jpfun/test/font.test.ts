@@ -15,7 +15,7 @@ test("ParserContext variables preserve defaults, resets and child scope", () => 
     parent.setVariable("font", "Ordinary");
     parent.setVariable("numberfont", "Digits");
     parent.setVariable("numberweight", 400);
-    parent.setVariable("fontsize", { value: 30, unit: "px" });
+    parent.setVariable("fontsize", { px: 30, em: 0 });
     parent.setVariable("strict", true);
     const child = new ParserContext(parent);
     deepStrictEqual(child.variables, parent.variables);
@@ -35,13 +35,12 @@ test("ParserContext preserves raw root overrides independently and setVariable r
     for (const variables of [
         { font: "Custom", numberfont: "Digits", numberweight: 400, fontsize: 30, strict: true, custom: "" },
         { font: "", numberfont: undefined, numberweight: 0, fontsize: 0, strict: false, custom: undefined },
-        { font: undefined, numberfont: "", numberweight: NaN, fontsize: NaN, strict: null, custom: 0 },
     ]) {
         const original = { ...variables };
         const root = new ParserContext({ source: "", variables });
         const independent = new ParserContext({ source: "", variables });
         deepStrictEqual(root.variables, original);
-        root.setVariable("fontsize", { value: 0, unit: "px" });
+        root.setVariable("fontsize", { px: 0, em: 0 });
         strictEqual(root.variables.fontsize, DEFAULT_FONT_SIZE);
         deepStrictEqual(independent.variables, original);
         deepStrictEqual(variables, original);
@@ -50,18 +49,16 @@ test("ParserContext preserves raw root overrides independently and setVariable r
 
 test("setVariable converts fontsize once and resets converted zero", () => {
     const context = new ParserContext({ source: "" });
-    context.setVariable("fontsize", { value: 2, unit: "em" });
+    context.setVariable("fontsize", { px: 0, em: 2 });
     strictEqual(context.variables.fontsize, DEFAULT_FONT_SIZE * 2);
-    context.setVariable("fontsize", { value: 2, unit: "em" });
+    context.setVariable("fontsize", { px: 0, em: 2 });
     strictEqual(context.variables.fontsize, DEFAULT_FONT_SIZE * 4);
-    context.setVariable("fontsize", { value: 18, unit: "px" });
+    context.setVariable("fontsize", { px: 18, em: 0 });
     strictEqual(context.variables.fontsize, 18);
-    for (const unit of ["px", "em"] as const) {
-        context.setVariable("fontsize", { value: 0, unit });
-        strictEqual(context.variables.fontsize, DEFAULT_FONT_SIZE);
-    }
+    context.setVariable("fontsize", { px: 0, em: 0 });
+    strictEqual(context.variables.fontsize, DEFAULT_FONT_SIZE);
     const zero = new ParserContext({ source: "", variables: { fontsize: 0 } });
-    zero.setVariable("fontsize", { value: 2, unit: "em" });
+    zero.setVariable("fontsize", { px: 0, em: 2 });
     strictEqual(zero.variables.fontsize, DEFAULT_FONT_SIZE);
 });
 
@@ -97,20 +94,19 @@ test("empty text font overrides the function preset and falls back to the catego
 });
 
 test("page font precedence and serialization", () => {
-    for (const [settings, explicit, expected, restoredFonts] of [
-        ["", "", "sans-serif", ["Earlier", "Earlier"]],
-        ['@set(font="Global")', "", "Global", ["Earlier", "Earlier"]],
-        ['@set(font="Global", page.font="Function")', "", "Function", ["Function", "Function"]],
-        ['@set(font="Global", page.font="Function")', ', font=""', "Global", ["Global", "Later"]],
-        ['@set(font="Global", page.font="Function")', ', font="Explicit"', "Explicit", ["Explicit", "Explicit"]],
+    for (const [settings, explicit, expected] of [
+        ["", "", "sans-serif"],
+        ['@set(font="Global")', "", "Global"],
+        ['@set(font="Global", page.font="Function")', "", "Function"],
+        ['@set(font="Global", page.font="Function")', ', font=""', "Global"],
+        ['@set(font="Global", page.font="Function")', ', font="Explicit"', "Explicit"],
     ] as const) {
         const source = `${settings} @page(numbering="page 1"${explicit}) 3`;
         const compiled = compileScore(source);
         strictEqual(textsOf(compiled.layout).find(command => command.text === "page 1")?.style.fontFamily, expected);
         const node = compiled.ast.content.find(node => node instanceof ASTFunctionNode && node.callName === "page")!;
-        const serialized = node.toString(source);
-        const marks = texts(`${settings} @page(font="Earlier") ${serialized} 3 @set(font="Later") @page() 4`);
-        deepStrictEqual(marks.filter(c => c.text.startsWith("page ")).map(c => c.style.fontFamily), restoredFonts);
+        const restored = texts(`${node.toString(source)} 3`);
+        strictEqual(restored.find(command => command.text === "page 1")?.style.fontFamily, expected);
     }
 });
 

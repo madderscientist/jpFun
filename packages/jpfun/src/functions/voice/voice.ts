@@ -3,9 +3,9 @@ import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic
 import { isLayoutAttachment, type LayoutAttachment, type LayoutBox, type LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import { type CallArgumentInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import { type CallArgumentInfo, type CallInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { findRightParen, trimRange } from "../../parser/parse-utils/call-utils.js";
-import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -41,7 +41,7 @@ export class VoiceFunction extends ASTFunctionNode {
 ~~~
 - **额外参数**：每项为一行歌词；命名参数同时给出歌词行名，位置参数表示无行名。省略声部名但仍需歌词时，保留空位，如 \`@voice({1 2 3}, , ha ha ha)\`。
 
-歌词可用引号包裹；调用 \`@voice\` 时歌词若含逗号须加引号。英文用空格或连字符 \`-\` 分词，用 \`@\` 留空；\`{你好}\` 合为一个音符槽，末尾加 \`@\`（如 \`{a@@}\`）可左对齐并覆盖多个音符槽。名称与歌词均支持 \`*斜体*\`、\`**粗体**\`、\`_下划线_\`、\`^上标^\`（可跨多个音符，如 \`*春眠不觉晓*\`）。
+歌词可用引号包裹；调用 \`@voice\` 时歌词是普通文字参数，可以写表达式，若含逗号或以 \`@英文词\` 开头（会被当作变量）须加引号，如 \`"@Hold me"\`。英文用空格或连字符 \`-\` 分词，用 \`@\` 留空；\`{你好}\` 合为一个音符槽，末尾加 \`@\`（如 \`{a@@}\`）可左对齐并覆盖多个音符槽。名称与歌词均支持 \`*斜体*\`、\`**粗体**\`、\`_下划线_\`、\`^上标^\`（可跨多个音符，如 \`*春眠不觉晓*\`）。
 
 **简写**：\`N\` 声明音符行，\`L\` 声明歌词行，括号内的名称可省略：
 ~~~jpfun
@@ -50,8 +50,7 @@ L(男): ha ha ha
 L: la la la
 ~~~
 换行结束当前行，行末加 \`\\\` 可续行；\`L:\` 中可直接使用逗号。`,
-        allowExtraArgs: true,
-        extraArgType: "string" as const,
+        extraArgs: "string" as const,
         args: [
             {
                 type: "content" as const,
@@ -68,14 +67,14 @@ L: la la la
                 name: "lyricGap",
                 namedOnly: true,
                 type: "length" as const,
-                default: { value: 0.4, unit: "em" as const },
+                default: { px: 0, em: 0.4 },
                 description: "旋律下沿到首行歌词的额外间距，首行基线另加歌词字体的基线高度；可为负值",
             },
             {
                 name: "lyricRowGap",
                 namedOnly: true,
                 type: "length" as const,
-                default: { value: 0.25, unit: "em" as const },
+                default: { px: 0, em: 0.25 },
                 description: "相邻歌词行的额外间距，行推进量为歌词字号加该值；可为负值",
             },
             // 之后的位置参数和未声明的命名参数都当作歌词参数
@@ -109,19 +108,12 @@ L: la la la
         // 字符串收集
         const from = skipSpaces(source, pos, end);
         if (from >= end) return null;    // 没有内容了 不去糖
-        let lyric: SourceSpan;
-        // 双引号才是字符串，单引号不是
-        if (source[from] === '"') {
-            // 未闭合就不去糖，词法层每次击键都跑，不能抛
-            const close = findClosingQuote(source, from, end);
-            if (close < 0) return null;
-            lyric = { start: from, end: close + 1 };
-        } else {
-            // 没有引号的 以换行符为界切分 预处理已经跳过了转义的换行符了
-            let close = from;
-            while (close < end && source[close] !== "\n") close++;
-            lyric = { start: from, end: close };
-        }
+        // 整条歌词恰为单个配对引号字符串（可跨行，闭引号后同行仅空白）时按引号截断，否则按整行读到 \n
+        const close = source[from] === '"' ? findClosingQuote(source, from, end) : -1;
+        const after = close >= 0 ? skipSpaces(source, close + 1, end) : -1;
+        let lyricEnd = close >= 0 && (after >= end || source[after] === "\n") ? close + 1 : from;
+        if (lyricEnd === from) while (lyricEnd < end && source[lyricEnd] !== "\n") lyricEnd++;
+        const lyric: SourceSpan = { start: from, end: lyricEnd };
         const node: GrammarSugarNode = {
             kind: "sugar",
             data: { lyric, name },
@@ -138,7 +130,7 @@ L: la la la
     /** `N:` / `L:` 的关系去糖；V 声明分组时直接调用并传入 members 收集成员 */
     static deSugarLine(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number, members?: VoiceFunction[]) {
         const n = nodes[at++] as GrammarSugarNode;
-        const parseStr = (span: SourceSpan) => (ctx.parseArgWithType(span, "string") as string | null) ?? "";
+        const parseStr = (span: SourceSpan) => ctx.parseText(span) ?? "";
         if (n.data?.lyric !== void 0) {
             // 歌词 需要找到最近的voice节点并添加歌词
             let voiceNode: VoiceFunction | null = null;
@@ -271,8 +263,11 @@ L: la la la
     lyricTokenSpan(row: number, index: number): SourceSpan | undefined {
         this.cachedLyricSpans ??= this.lyricSources.map(({ source, lyric, span }) => {
             const { start, end } = trimRange(source, span.start, span.end);
-            const quoted = end - start >= 2 && source[start] === '"' && source[end - 1] === '"';
+            const quoted = isQuotedString(source, start, end);
             const base = start + (quoted ? 1 : 0), raw = source.slice(base, end - (quoted ? 1 : 0));
+            // 表达式求值得到的歌词（如 @h、"1"+"3"）与原文不对应，无法逐字映射：每个词元都指向整个参数
+            const literal = parseString(source.slice(start, end));
+            if (lyric !== (typeof literal === "string" ? literal : raw)) return parseLyric(lyric).map(() => ({ start, end }));
             const offsets: number[] = [];
             let c = 0;
             if (lyric !== raw || !raw.includes("\\u")) {
@@ -328,7 +323,7 @@ L: la la la
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null, call?: CallInfo) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
         let lyricGap: LengthValue, lyricRowGap: LengthValue;
@@ -346,21 +341,22 @@ L: la la la
         this.lyrics = [];
         for (const [key, value] of args) {
             if (typeof value === "string") {
-                this.addLyric(key, value, ctx.callNode?.args[key as number]?.valueSpan ?? null, ctx);
+                this.addLyric(key, value, call?.args[key as number]?.valueSpan ?? null, ctx);
                 continue;
             }
             const arg = value as CallArgumentInfo;
             // 参数表的键已转小写，歌词行名要从源码取回原始大小写
             const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
-            const v = ctx.parseArgWithType(arg.valueSpan, "string", span.start);
-            if (v === null) {
-                ctx.diagnostics.push(new WarningDiagnostic(
+            const before = ctx.diagnostics.length;
+            const lyric = ctx.parseArgWithType(arg.valueSpan, "string");
+            if (lyric === null) {
+                if (ctx.diagnostics.length === before) ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
                     "@voice 的歌词参数值解析失败, 参数[{key}]将被忽略",
                     arg.valueSpan,
                     { key: name },
                 ));
-            } else this.addLyric(name, v as string, arg.valueSpan, ctx);
+            } else this.addLyric(name, lyric as string, arg.valueSpan, ctx);
         }
     }
 

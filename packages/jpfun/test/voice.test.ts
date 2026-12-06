@@ -297,7 +297,7 @@ test("歌词间距参数不占位置、覆盖同名歌词行，函数式行名�
     strictEqual(node.lyricGap, 18);
 
     const invalid = compileScore(`@voice({1 2}, , "一 二", lyricGap=啊 啊)`);
-    assert(invalid.diagnostics.some(item => item.code === "W_INVALID_LENGTH"), "a lyric named like the parameter must warn");
+    assert(invalid.diagnostics.some(item => item.code === "E_EXPR_SYNTAX"), "a lyric named like the parameter must warn");
     strictEqual((invalid.ast.content[0] as VoiceFunction).lyrics.length, 1);
 
     const source = `@set(voice.lyricGap=1em, voice.lyricRowGap=-2px)\nN: 1 2\nL: 一 二\nL(Male): 三 四`;
@@ -684,5 +684,30 @@ test("歌词跨音符槽 Markdown 包裹、标点悬挂与往返序列化", () =
         assert(plainLayout.objects.every((object, i) => nearly(richLayout.objects[i].box.x, object.box.x)),
             `${lyric}: note positions must match plain lyric`);
     }
+});
+
+test("L: 仅整段为单个引号字符串时剥引号，行内多段引号或孤立引号按整行保留", () => {
+    strictEqual(parseString('"1" "2"'), '"1" "2"');
+    const lyricTexts = (source: string) => attachmentCommands(layoutOf(source).attachments[0])
+        .filter(cmd => cmd.kind === "text")
+        .map(cmd => cmd.text);
+    deepStrictEqual(lyricTexts('N: 1 2\nL: "1" 2'), ['"1"', "2"]);
+    deepStrictEqual(lyricTexts('N: 1 2\nL: "1" "2"').join(""), '"1""2"');
+    deepStrictEqual(lyricTexts('N: 1 2\nL: "一 二" % comment'), ["一", "二"]);
+    deepStrictEqual(lyricTexts('N: 1 2\nL: "一\n二"'), ["一", "二"]);
+    deepStrictEqual(lyricTexts('N: 1 2\nL: "abc 2'), ['"abc', "2"]);
+});
+
+test("歌词词元的源码区间：字面量逐字定位，表达式求值的歌词指向整个参数", () => {
+    const spansOf = (source: string, count: number) => {
+        const voice = compileValid(source).ast.content.at(-1) as VoiceFunction;
+        return Array.from({ length: count }, (_, i) => {
+            const span = voice.lyricTokenSpan(0, i)!;
+            return source.slice(span.start, span.end);
+        });
+    };
+    deepStrictEqual(spansOf(String.raw`@voice({1 2}, , "一 \u4e8c")`, 2), ["一", String.raw`\u4e8c`]);
+    deepStrictEqual(spansOf('@set(h="ab cd ef") @voice({1 2 3}, , @h)', 3), ["@h", "@h", "@h"]);
+    deepStrictEqual(spansOf('@voice({1 2}, , "1 "+"3")', 2), ['"1 "+"3"', '"1 "+"3"']);
 });
 

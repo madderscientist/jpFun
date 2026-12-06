@@ -1,25 +1,30 @@
 import { deSugarAtomFunction, LengthValue, SourceSpan } from "./types.js";
 import { Diagnostic } from "../diagnostic.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../render/text.js";
-import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo } from "./grammarType.js";
+import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo, type CallInfo } from "./grammarType.js";
 import { isNonLineWhitespace } from "./preprocess.js";
-import { callArgName, readCall, trimRange } from "./parse-utils/call-utils.js";
-import { parseString } from "./parse-utils/string-utils.js";
+import { callArgName, checkCall, readCall, trimRange } from "./parse-utils/call-utils.js";
+import { findClosingQuote, isQuotedString, parseString } from "./parse-utils/string-utils.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
-import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgDef, FunctionArgs, ASTLabelNode, paramType, paramValue, ASTTextNode, resolveArgDef, resolveArgType } from "../functions/ASTtypes.js";
+import { invoke, evalArg, getVariable } from "./evalExpr.js";
+import { ArgsDef, ASTBraceNode, ASTFunctionNode, ASTNodeBase, BuiltinFunction, ContentValue, FunctionArgs, ASTLabelNode, ParamValueMap, paramType, paramValue, ASTTextNode, resolveArgDef, Value } from "../functions/ASTtypes.js";
 
 // bool 字面量 严格要求小写
 export const BOOL_RE = /^(true|false)$/;
+/** string、content 参数中触发求值的 `@标识符` 前缀（可带 `.段`） */
+export const VAR_REF_PREFIX_RE = /^@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/;
 
 export const DEFAULT_FONT_SIZE = 18;
 export const DEFAULT_NUMBER_WEIGHT = 700;
+const MAX_EXPANSION_DEPTH = 128;
+const MAX_STEPS = 100000;
 
 // 解析上下文
 export class ParserContext {
     /** 系统变量，供 `@set` 读取 */
-    static systemVariables: Record<string, { type: paramType; default: paramValue; description: string }> = {
+    static systemVariables: Record<string, { type: Exclude<paramType, "raw">; default: Value; description: string }> = {
         fontsize: {
             type: "length",
             default: DEFAULT_FONT_SIZE,
@@ -52,15 +57,19 @@ export class ParserContext {
      * 分组只存在于 AST 路径，导致语法糖并不会和函数调用一样开辟新的层级，因此只有 0（顶层）是可信的，非零的具体数值不可依赖
      */
     readonly scopeDepth: number;
+    /** 已用的执行预算，全局共享；见 spend */
+    private readonly budget: { steps: number };
+    /** 所在函数调用的形参名（含外层），创建内容值时记下它们的值；见 evalExpr.ts */
+    params?: string[];
 
     /** 源代码 */
     readonly source: string;
     /** 解析过程中产生的诊断信息，包含错误和警告 */
     diagnostics: Diagnostic[];
-    /** 变量表，存储 `@set` 定义的变量，供解析过程中查询和修改，具有局部作用域 */
+    /** 变量表，存储 `@set` 定义的变量和形参，供解析过程中查询和修改，具有局部作用域；内容变量存未展开的内容值 */
     variables: Record<string, any>;
     /** 函数定义查找表 */
-    functions: Map<string, ASTFunctionClass>;
+    functions: Map<string, BuiltinFunction>;
 
     /** 第一轮原子去糖：将文本转为函数调用，或 sugar 标记；第二轮由 sugar 节点自带的 relation 处理 */
     deSugarAtomFns: deSugarAtomFunction[];
@@ -70,8 +79,6 @@ export class ParserContext {
     /** 本层开始时 labelableNodes 的长度：本层的标签只能绑定其后登记的承载者 */
     private readonly labelFloor: number;
 
-    /** 当前正在实例化的显式函数调用节点，供构造函数按需读取原始参数区间 */
-    callNode?: GrammarCallNodeRaw;
     nodes: ASTNodeBase[]; // 解析结果
     /** 等待右操作数的中缀语法糖，见 deferRightOperand */
     private readonly pendingRight: { left: ASTNodeBase[]; combine: (right?: ASTNodeBase) => ASTNodeBase; chain?: unknown }[] = [];
@@ -80,13 +87,15 @@ export class ParserContext {
         source: string;
         diagnostics?: Diagnostic[];
         variables?: Record<string, any>;
-        functions?: Map<string, ASTFunctionClass>;
+        functions?: Map<string, BuiltinFunction>;
         labelableNodes?: (ASTFunctionNode | null)[];
         toConsume?: ASTNodeBase[];
     }) {
         if (ctx instanceof ParserContext) {
             // 构建子上下文
             this.scopeDepth = ctx.scopeDepth + 1;
+            this.budget = ctx.budget;
+            this.params = ctx.params;
             this.source = ctx.source;
             this.diagnostics = ctx.diagnostics; // 诊断信息全局共享
             this.variables = { ...ctx.variables };  // 继承但不修改父上下文的变量
@@ -97,6 +106,7 @@ export class ParserContext {
             this.nodes = [];    // 待消费节点不共享，每个上下文单独维护
         } else {
             this.scopeDepth = 0;
+            this.budget = { steps: 0 };
             this.source = ctx.source;
             this.diagnostics = ctx.diagnostics ?? [];
             this.variables = Object.fromEntries(Object.entries(ParserContext.systemVariables).map(([name, definition]) => [name, definition.default]));
@@ -109,11 +119,10 @@ export class ParserContext {
         }
     }
 
-    static getDeSugarFns(classes: Iterable<ASTFunctionClass>): deSugarAtomFunction[] {
+    static getDeSugarFns(classes: Iterable<BuiltinFunction>): deSugarAtomFunction[] {
         // 按函数去重：一个类有多个别名
         const fns = new Set<deSugarAtomFunction>();
-        for (const fnClass of classes) fns.add(fnClass.deSugarAtom);
-        fns.delete(ASTFunctionNode.deSugarAtom);
+        for (const fn of classes) if (fn.deSugarAtom) fns.add(fn.deSugarAtom);
         return [...fns];
     }
 
@@ -125,7 +134,7 @@ export class ParserContext {
     }
 
     // 统一管理系统变量和函数私有变量
-    setVariable(name: string, value: paramValue | undefined) {
+    setVariable(name: string, value: Value | undefined) {
         if (Object.hasOwn(ParserContext.systemVariables, name)) {
             if (name === "fontsize" && value) value = this.length2px(value as LengthValue);
             if (value === undefined || value === "" || value === 0) value = ParserContext.systemVariables[name].default;
@@ -133,7 +142,7 @@ export class ParserContext {
         this.variables[name] = value;
     }
 
-    registerFunctions(functionClasses: ASTFunctionClass[]) {
+    registerFunctions(functionClasses: BuiltinFunction[]) {
         const map = this.functions;
         for (const funcClass of functionClasses) {
             const def = funcClass.def;
@@ -233,7 +242,10 @@ export class ParserContext {
                     // 透明节点不入表，所以表尾就是绑定终点：null 是边界，已被占用的承载者同样到此为止
                     // 本层开头也是边界；外层的后缀标签仍可落到刚结束的内层，如 `{2 3}@m`
                     const tgt = this.labelableNodes.length > this.labelFloor ? this.labelableNodes.at(-1) : null;
-                    if (!tgt) {
+                    // label 参数中以 @ 开头的文本预留给表达式（目前 label 参数不求值），所以标签名不能以 @ 开头
+                    if (node.label[0] === "@") {
+                        this.diagnostics.push(Diagnostic.warning.InvalidLabelName(node.label, node.span));
+                    } else if (!tgt) {
                         this.diagnostics.push(Diagnostic.warning.LabelWithoutTarget(node.label, node.span));
                     } else if (tgt.label !== void 0) {
                         this.diagnostics.push(Diagnostic.warning.TargetAlreadyLabeled(node.label, tgt.label, node.span));
@@ -294,24 +306,7 @@ export class ParserContext {
                         kind: "call",
                         typed: false
                     } as const) as GrammarCallNodeRaw);
-                    // 校验位置参数和命名参数的顺序
-                    let positionArgEnd = false; // 位置参数是否已经结束
-                    for (const arg of call.args) {
-                        const isNamed = arg.nameSpan !== undefined;
-                        if (isNamed && !positionArgEnd) positionArgEnd = true; // 位置参数结束
-                        else if (!isNamed && positionArgEnd) {
-                            // 位置参数不允许出现在命名参数之后
-                            const error = Diagnostic.error.PosAfterNamedArg(call.name, arg.span);
-                            if (!tolerant) throw error;
-                            this.diagnostics.push(error);
-                        }
-                    }
-                    // 括号未闭合
-                    if (!call.closeParenSpan) {
-                        const fatal = Diagnostic.error.UnterminatedCall(call.name, call.span);
-                        if (!tolerant) throw fatal;
-                        this.diagnostics.push(fatal);
-                    }
+                    checkCall(call, tolerant ? this.diagnostics : undefined);
                     p = call.span.end;
                     continue;
                 }
@@ -365,137 +360,167 @@ export class ParserContext {
         } return nodes;
     }
 
-    parseCallNode(callNode: GrammarCallNode): ASTFunctionNode {
-        const callFNClass = this.functions.get(callNode.name.toLowerCase());
-        const def = callFNClass?.def;
-        if (!callFNClass || !def) {
-            if (this.variables.strict) {
-                throw Diagnostic.error.UnknownFunction(callNode.name, callNode.span);
-            } else {
-                this.diagnostics.push(
-                    Diagnostic.warning.UnknownFunction(callNode.name, callNode.span)
-                );
-            }
-            // 未知函数，保留位置，但直接跳过
-            return new ASTFunctionNode(callNode.span, null);
+    /**
+     * 将内容值或原文区间实例化为正式乐谱 AST 节点：在新的子上下文中解析原文
+     * unwrap 为 true 时（节点函数的 content 参数），单节点直接解包，其余包成位于展开处的大括号
+     */
+    expandContent(value: ContentValue | SourceSpan, at: SourceSpan, required = true, unwrap = false): ASTNodeBase | null {
+        const from = this.labelableNodes.length;
+        try {
+            const sub = this.enter(at, "params" in value ? value.params : undefined);
+            sub.parse(value.start, value.end);
+            return unwrap && sub.nodes.length === 1
+                ? sub.nodes[0]
+                : new ASTBraceNode({ start: at.start, end: at.end }, sub.nodes, null);
+        } catch (e) {
+            return this.skipArg(e, required, from);
         }
-        const defArgs: FunctionArgDef[] = def.args;
-        // 用实际传参查询定义
-        if (!callNode.typed) {
-            const args: FunctionArgs = new Map();
-            for (let i = 0; i < callNode.args.length; i++) {
-                const arg: CallArgumentInfo = callNode.args[i];
-                const name = callArgName(this.source, arg);
-                const type = resolveArgType(def, name, i);
-                const key = name ?? i;
-                if (type === void 0) {
-                    if (!def.allowExtraArgs) {
-                        this.diagnostics.push(name ?
-                            Diagnostic.warning.UnknownArg(
-                                callNode.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span
-                            ) :
-                            Diagnostic.warning.TooManyPosArgs(
-                                callNode.name, defArgs.filter(arg => !arg.namedOnly).length, i + 1, arg.valueSpan
-                            )
-                        );
-                    } else args.set(key, arg);
-                    continue;
-                }
-                const required = resolveArgDef(def, name, i)?.default === null;
-                const value = this.parseArgWithType(arg.valueSpan, type, callNode.span.start, required);
-                if (value !== null) args.set(key, value);
+    }
+
+    /** 进入一次调用或展开：新建子上下文，检深度与预算，按需写入形参（同时记下形参名供 quote 快照） */
+    enter(span: SourceSpan, params?: Record<string, Value>): ParserContext {
+        if (this.scopeDepth >= MAX_EXPANSION_DEPTH) throw Diagnostic.error.ExpansionTooDeep(MAX_EXPANSION_DEPTH, span);
+        if (++this.budget.steps > MAX_STEPS) throw Diagnostic.error.BudgetExceeded(MAX_STEPS, span);
+        const sub = new ParserContext(this);
+        if (params) {
+            const names = Object.keys(params);
+            if (names.length) {
+                Object.assign(sub.variables, params);
+                sub.params = (sub.params ?? []).concat(names);
             }
-            this.callNode = callNode;
-            return new callFNClass(callNode.span, args, this, null);
-        }   // 完全信任 typed 时的 arg
-        this.callNode = undefined;
-        // 构造函数内用定义查询实际传参
-        return new callFNClass(callNode.span, callNode.args, this, null);
+        }
+        return sub;
+    }
+
+    /** 将源码区间打包为惰性内容值，并附带当前形参快照 */
+    quote(span: SourceSpan): ContentValue {
+        const content: ContentValue = { kind: "content", start: span.start, end: span.end };
+        if (this.params) content.params = Object.fromEntries(this.params.map(name => [name, this.variables[name]]));
+        return content;
     }
 
     /**
-     * 根据参数类型解析参数值，解析过程中会记录诊断信息
-     * funcStart 是为了找到该函数之前的label的位置 因为如果content先解析会污染 labelableNodes
-     * 解析成功返回值 解析失败返回null
-     * required 的 content 解析失败时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
+     * 可选参数出错时记录诊断并跳过（当前参数退回默认值，不再叠加包装警告）；必填参数、严格模式、内部错误和超出执行预算时继续抛出
+     * 跳过时把标签承载者截断到 from，撤销参数内登记的；参数内的标签不越过本层开头，调用前的节点无需恢复
      */
-    parseArgWithType(span: SourceSpan, type?: paramType, funcStart?: number, required = false): paramValue | null {
-        // 先去空白
-        const r = trimRange(this.source, span.start, span.end);
-        const start = r.start, end = r.end;
-        if (start >= end) return null; // 纯空白参数视为未提供
-        // 类型匹配
-        const text = (type === "content") ? '' : this.source.slice(start, end);
-        switch (type) {
-            case "number":
-                const num = Number(text);
-                if (!Number.isFinite(num)) {    // NaN or Infinity 的判断
-                    this.diagnostics.push(
-                        Diagnostic.warning.InvalidNumber(text, r)
-                    ); return null;
-                } return num;
-            case "boolean":
-                if (BOOL_RE.test(text)) {
-                    return text === "true";
-                } else {
-                    this.diagnostics.push(
-                        Diagnostic.warning.InvalidBoolean(text, r)
-                    ); return null;
-                }
-            case "content": {
-                // 失败时截断到这里，撤销参数内登记的承载者；参数内的标签不越过本层开头，调用前的节点无需恢复
-                const candidates = this.labelableNodes;
-                const length = candidates.length;
-                // 开启新的局部解析器
-                try {
-                    const subParser = new ParserContext(this);
-                    const n = subParser.parse(start, end);
-                    if (n.length === 1) return n[0];
-                    return new ASTBraceNode(r, n, null);
-                } catch (e) {
-                    candidates.length = length;
-                    if (required || this.variables.strict || !(e instanceof Diagnostic)) throw e;
-                    // 当前参数会被跳过，因此在恢复点记录被吞掉的具体错误
-                    this.diagnostics.push(e, Diagnostic.warning.InvalidContent(r));
-                    return null;
-                }
+    skipArg(e: unknown, required: boolean, from = this.labelableNodes.length): null {
+        if (required || this.variables.strict || !(e instanceof Diagnostic)
+            || e.code === "E_EXPANSION_TOO_DEEP" || e.code === "E_BUDGET_EXCEEDED") throw e;
+        this.labelableNodes.length = from;
+        this.diagnostics.push(e);
+        return null;
+    }
+
+    parseCallNode(callNode: GrammarCallNode): ASTNodeBase {
+        return invoke(this, callNode, true);
+    }
+
+    /**
+     * 按参数声明匹配实参并求值，分为两步：
+     * 1. 按槽位去重（同槽位后写覆写前写，并将槽位移到表尾，以胜出实参自身的源码顺序求值）；未声明且无 `extraArgs` 的实参报警告并忽略；`raw` 参数原样保留 `CallArgumentInfo`；其余类型的纯空白实参不覆盖已有值。
+     * 2. 锁定调用前的 `labelCutoff`（避免同调用内展开的 content 污染 label 参数），仅对每个槽位的胜出实参求值并按其原始键（命名或位置索引）写入，被覆盖的实参不求值也不展开；可选实参失败时退回默认值，不复活被覆盖的实参。
+     *
+     * @param expandContent 为 true（节点函数乐谱调用）时，`content` 槽位直接展开为 `ASTNodeBase`；为 false（用户函数等）时保持未展开的 `ContentValue`。
+     */
+    resolveArgs(def: ArgsDef, call: CallInfo, expandContent = false): FunctionArgs {
+        const args: FunctionArgs = new Map();
+        const slots = new Map<string | number, { key: string | number; arg: CallArgumentInfo; type: paramType; required: boolean }>();
+        for (let i = 0; i < call.args.length; i++) {
+            const arg = call.args[i];
+            const name = callArgName(this.source, arg);
+            const argDef = resolveArgDef(def, name, i);
+            const type = argDef?.type ?? (def.extraArgs ? (name ? "raw" : def.extraArgs) : undefined);
+            const key = name ?? i;
+            if (type === void 0) {
+                this.diagnostics.push(name
+                    ? Diagnostic.warning.UnknownArg(call.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span)
+                    : Diagnostic.warning.TooManyPosArgs(call.name, def.args.filter(a => !a.namedOnly).length, i + 1, arg.valueSpan));
+                continue;
             }
+            if (type !== "raw" && arg.valueSpan.start >= arg.valueSpan.end) continue;
+            const slotKey = argDef?.name?.toLowerCase() ?? key;
+            // 移到表尾：按胜出实参自身的源码顺序求值与展开
+            slots.delete(slotKey);
+            slots.set(slotKey, { key, arg, type, required: argDef?.default === null });
+        }
+        const labelCutoff = this.labelableNodes.length;
+        for (const { key, arg, type, required } of slots.values()) {
+            const value = type === "raw" ? arg
+                : expandContent && type === "content"
+                    ? this.expandContent(arg.valueSpan, arg.valueSpan, required, true)
+                    : this.parseArgWithType(arg.valueSpan, type, labelCutoff, required);
+            if (value !== null) args.set(key, value);
+        }
+        return args;
+    }
+
+    /**
+     * 根据参数类型解析参数值：先按该类型的字面量解析，不是字面量时交给 evalArg 求值
+     * labelCutoff 是标签查找的上界（labelableNodes 的下标），省略时查全部已登记的承载者
+     * required 的参数解析失败或类型不符时直接抛出内部错误：返回 null 只会换来掩盖真因的缺参错误
+     */
+    parseArgWithType<T extends Exclude<paramType, "raw">>(span: SourceSpan, type: T, labelCutoff?: number, required?: boolean): ParamValueMap[T] | null;
+    parseArgWithType(span: SourceSpan, type: Exclude<paramType, "raw">, labelCutoff?: number, required = false): Exclude<paramValue, CallArgumentInfo> | null {
+        const r = trimRange(this.source, span.start, span.end);
+        if (r.start >= r.end) return null; // 纯空白参数视为未提供
+        const text = this.source.slice(r.start, r.end);
+        switch (type) {
+            case "number": {
+                const num = Number(text);
+                if (Number.isFinite(num)) return num;
+                break;
+            }
+            case "boolean":
+                if (BOOL_RE.test(text)) return text === "true";
+                break;
+            case "length": {
+                const length = parseLength(text);
+                if (length) return length;
+                break;
+            }
+            case "string": {
+                // 以成对引号开头且后面还有内容，或以 @名字 开头（有后续或变量已定义）时求值；孤立引号、未定义变量与裸内置名仍是文字
+                if (text[0] === '"') {
+                    const close = findClosingQuote(this.source, r.start, r.end);
+                    if (close < 0 || close === r.end - 1) return this.parseText(r);
+                    break;
+                }
+                const name = VAR_REF_PREFIX_RE.exec(text)?.[0];
+                if (!name || name.length === text.length && getVariable(this, name.slice(1)) === undefined) return this.parseText(r);
+                break;
+            }
+            case "content":
+                // content 参数一律按乐谱原文打包为 ContentValue（零特例，不进入表达式）
+                return this.quote(r);
             case "label":
-                // 应对潜在的问题: 如果先解析了content会导致ctx.lavelableNodes被污染
-                funcStart ??= span.start;
-                // label情况下返回对象 从后向前查找以支持标签覆盖
-                for (let i = this.labelableNodes.length - 1; i >= 0; i--) {
+                // 从后向前查找以支持标签覆盖
+                for (let i = (labelCutoff ?? this.labelableNodes.length) - 1; i >= 0; i--) {
                     const node = this.labelableNodes[i];
                     if (!node) continue;    // 边界标记不参与按名查找
-                    if (node.sourceSpan.start >= funcStart) continue; // 只能绑定在函数定义之前的节点上
                     if (node.label == text) return node;   // 标签需要严格匹配
                 }
                 // 没找到标签，报错
                 throw Diagnostic.error.UnknownLabel(text, r);
-            case "length":
-                const l = parseLength(text);
-                if (l instanceof Diagnostic) {
-                    l.span.start += start;
-                    l.span.end += start;
-                    this.diagnostics.push(l);
-                    return null;
-                } return l;
-            // 其他类型一律视为string
-            default:
-                const s = parseString(text);
-                if (s instanceof Diagnostic) {
-                    s.span.start += start;
-                    s.span.end += start;
-                    this.diagnostics.push(s);
-                    return text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
-                } return s;
         }
+        // 无字面量快路径（any / function）或不是该类型的字面量：按表达式求值
+        return evalArg(this, r, type, required);
+    }
+
+    /** 文字字面量，不求值：去掉成对的引号并解码转义，非法转义时警告并保留原文；纯空白返回 null */
+    parseText(span: SourceSpan): string | null {
+        const r = trimRange(this.source, span.start, span.end);
+        if (r.start >= r.end) return null;
+        const text = this.source.slice(r.start, r.end);
+        const s = parseString(text);
+        if (!(s instanceof Diagnostic)) return s;
+        s.span.start += r.start;
+        s.span.end += r.start;
+        this.diagnostics.push(s);
+        return isQuotedString(text) ? text.slice(1, -1) : text;
     }
 
     length2px(length: LengthValue): number {
-        // 不进行错误判断了: 来自 parseArgWithType 的不会出问题
-        if (length.unit === "em") return length.value * this.variables.fontsize;
-        else return length.value;
+        return length.px + length.em * this.variables.fontsize;
     }
 }
 

@@ -1,7 +1,7 @@
 import {
     functionAddonKey,
     primaryName,
-    type ASTFunctionClass,
+    type BuiltinFunction,
 } from "../functions/ASTtypes.js";
 import { defaultTextMeasurer } from "../render/text.js";
 import type { TextMeasurer } from "../render/types.js";
@@ -16,7 +16,7 @@ import type {
  * 新增装饰函数只修改自己的类，不修改 layout 引擎
  */
 export function createLayoutPrepareContext(
-    functionClasses: Iterable<ASTFunctionClass>,
+    functionClasses: Iterable<BuiltinFunction>,
     options: {
         textMeasurer?: TextMeasurer;
     } = {},
