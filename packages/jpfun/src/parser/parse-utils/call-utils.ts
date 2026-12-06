@@ -41,8 +41,10 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
     let lastCommaPos = openPos + 1;
     let equals = -1;
 
-    // 按照 `key = value` 或者 `value` 的模式匹配各个token的span
-    // keepEmpty=true 用于保留 @func(,key=val) 这种情况的空参数
+    /**
+     * 按照 `key = value` 或者 `value` 的模式匹配各个token的span
+     * keepEmpty=true 用于保留 @func(,key=val) 这种情况的空参数；false 用于忽略 @func(value,) 末尾的空参数，或者无参调用
+     */
     const pushArg = (end: number, commaPos?: number, keepEmpty: boolean = false) => {
         const span = trimRange(source, lastCommaPos, end);
         if (!keepEmpty && span.start >= span.end) return;

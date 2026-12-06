@@ -20,7 +20,6 @@ class AdjustFunction extends ASTFunctionNode {
 ~~~
 
 位置偏移在排版后应用，相邻对象保持原位；占位调整在排版前应用。只包裹关系对象时，平移作用于该关系对象本身。`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "content" as const,

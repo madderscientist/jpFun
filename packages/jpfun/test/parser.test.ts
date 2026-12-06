@@ -227,12 +227,12 @@ test("参数不足的调用在严格与宽容模式下各自处理", () => {
 
     const strictParser = createParser("@tie()");
     strictParser.setVariable("strict", true);
-    expectDiagnostic(() => strictParser.parseArgWithType({ start: 0, end: 6 }, "content"), "E_NOT_ENOUGH_ARGS");
+    expectDiagnostic(() => strictParser.expandContent({ kind: "content", start: 0, end: 6 }, { start: 0, end: 6 }, false, true), "E_NOT_ENOUGH_ARGS");
     assert(strictParser.diagnostics.length === 0, "strict content parsing must not record a recovered diagnostic");
 
     const lenientParser = createParser("@tie()");
     lenientParser.setVariable("strict", false);
-    assert(lenientParser.parseArgWithType({ start: 0, end: 6 }, "content") === null,
+    assert(lenientParser.expandContent({ kind: "content", start: 0, end: 6 }, { start: 0, end: 6 }, false, true) === null,
         "non-strict content parsing must recover with null");
     deepStrictEqual(lenientParser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"],
         "non-strict content parsing must record only the swallowed error");
@@ -298,7 +298,7 @@ test("必填 content 参数解析失败时抛出真正的内部错误而非缺�
 test("内容解析恢复时不重复记录内部错误", () => {
     const failure = Diagnostic.error.Bug("atom", { start: 4, end: 5 });
     class Fail extends DashNode {
-        static override def: FunctionDef = { name: "fail", description: "", details: "", allowExtraArgs: false, args: [] };
+        static override def: FunctionDef = { name: "fail", description: "", details: "", args: [] };
         static override deSugarAtom(source: string, start: number) {
             if (source[start] === "!") throw failure;
             return null;

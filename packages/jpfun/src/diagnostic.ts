@@ -154,7 +154,7 @@ const errors = {
     BudgetExceeded: (max: number, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_BUDGET_EXCEEDED",
-            "调用函数、展开与拼接乐谱共超过 {max} 步，可能是递归没有终止或乐谱层层翻倍", span,
+            "调用函数与展开乐谱共超过 {max} 步，可能是递归没有终止", span,
             { max }
         ),
     FnParam: (name: string, span: SourceSpan) =>

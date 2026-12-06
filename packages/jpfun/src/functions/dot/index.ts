@@ -26,7 +26,6 @@ class DotFunction extends ASTFunctionNode {
 **简写**：目标后加 \`.\`，可重复。\`@dot(1, 2)\` 等价于 \`1..\`；\`{1^2}.\` 等价于 \`{1.^2}\`。
 
 \`@dot({1 2/ -}, 2)\` 包含多个时间元素，会报错；需要分别为各元素添加附点。`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "content" as const,

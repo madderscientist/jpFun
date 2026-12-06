@@ -143,7 +143,6 @@ class SymbolFunction extends ASTFunctionNode {
 **已注册记号**
 ${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.description}`).join("\n")}`;
         },
-        allowExtraArgs: false,
         args: [
             {
                 name: "name",

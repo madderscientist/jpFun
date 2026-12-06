@@ -37,7 +37,6 @@ class KeyFunction extends ASTFunctionNode {
 1 ^ @key(F#3)
 ~~~
 调性沿时间线影响后续数字音名。谱面记号显示音名与升降号，省略八度；通常用 \`^\` 叠在音符上方。`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "tonality",

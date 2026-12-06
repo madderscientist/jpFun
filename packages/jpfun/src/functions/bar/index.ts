@@ -14,7 +14,6 @@ class BarFunction extends ASTFunctionNode {
 @bar(0, length=1.25em)
 ~~~
 有语法糖简写，见 type 参数的说明。`,
-        allowExtraArgs: false,
         args: [
             {   // 小节线样式类型，对应普通、双线、反复线和终止线
                 name: "type",

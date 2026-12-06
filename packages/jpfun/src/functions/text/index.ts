@@ -20,7 +20,6 @@ class TextFunction extends ASTFunctionNode {
 **简写**：直接写双引号文本，如 \`"进入主题"\`；可跨行，双引号须配对。
 
 支持 \`*斜体*\`、\`**粗体**\`、\`_下划线_\`、\`^上标^\`（再次出现即关闭，不关闭则一直生效；写 \`\\*\`、\`\\_\`、\`\\^\` 显示原字符）。支持 \`\\uE050\` 形式的 Unicode 转义；反斜杠写 \`\\\\\`。`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "string" as const,

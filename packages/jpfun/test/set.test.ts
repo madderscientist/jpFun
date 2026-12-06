@@ -21,7 +21,7 @@ test("自定义变量允许与原型属性同名，并保留假值", () => {
 
 test("整参数 @名字 读取变量，类型须与参数一致，未定义的保持原样", () => {
     sameAs('@set(o=5, c="#f00") @set(note.octave=@o, note.color=@c) 1', "@set(note.octave=5, note.color=#f00) 1");
-    sameAs("@set(m={1 2}) @voice(@m, @nope)", "@voice({1 2}, @nope)");
+    sameAs("@set(m={1 2}) @voice(@m(), @nope)", "@voice({1 2}, @nope)");
     sameAs("@set(o=5) { @set(o=6) } @set(a=@o, o=7) @set(note.octave=@a) 1", "@set(note.octave=5) 1");
     sameAs('@set(t="1", g=1px) @text(@t) @br(@g)', '@text("1") @br(1px)');
     for (const source of ['@set(o="5") @set(note.octave=@o)', "@set(a=1) @set(fontsize=@a)", "@set(a=1) @set(font=@a)"]) {
@@ -29,7 +29,7 @@ test("整参数 @名字 读取变量，类型须与参数一致，未定义的�
         expectDiagnostic(() => compileScore(`@set(strict=true) ${source}`), "E_VALUE_TYPE");
     }
     // 必填参数类型不符直接抛出，不被缺参错误掩盖
-    for (const source of ["@set(a=1) @text(@a)", "@set(m={1}) @text(@m)", "@set(a=1) @box(@a)"]) {
+    for (const source of ["@set(a=1) @text(@a)", "@set(m={1}) @text(@m)"]) {
         expectDiagnostic(() => compileScore(source), "E_VALUE_TYPE");
     }
 });
@@ -107,7 +107,7 @@ test("@名字() 在调用处重新解析，设置与名字都按调用处查找"
     assert(first !== second && first.sourceSpan !== second.sourceSpan && first.toString(source) === second.toString(source), "each expansion must build fresh nodes and spans");
     deepStrictEqual(compileScore("@set(m={1}) @m(2, x=3)").diagnostics.map(d => d.code), ["W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG"]);
     expectCompileError("@set(a={1 @a()}) @a()", "E_EXPANSION_TOO_DEEP");
-    expectCompileError("@set(a={@div(@a)}) @div(@a)", "E_EXPANSION_TOO_DEEP");
+    expectCompileError("@set(a={@div(@a())}) @div(@a())", "E_EXPANSION_TOO_DEEP");
 });
 
 test("自定义变量不能与内置函数同名（含别名，不分大小写）", () => {
@@ -127,7 +127,7 @@ test("只有 {…} 内容能调用，数据变量与系统选项报不是函数"
 test("通用参数解析保留 0、false 和空字符串", () => {
     class ValueFunction extends ASTFunctionNode {
         static override def: FunctionDef = {
-            name: "value", description: "", details: "", allowExtraArgs: false,
+            name: "value", description: "", details: "",
             args: [
                 { name: "count", type: "number", default: 1 },
                 { name: "enabled", type: "boolean", default: true },
@@ -151,7 +151,7 @@ test("通用参数解析保留 0、false 和空字符串", () => {
 test("仅命名选项不占用位置参数，必需的位置参数仍会校验", () => {
     class OptionsFunction extends ASTFunctionNode {
         static override def: FunctionDef = {
-            name: "options", description: "", details: "", allowExtraArgs: true, extraArgType: "content",
+            name: "options", description: "", details: "", extraArgs: "content",
             args: [
                 { name: "style", type: "string", default: "[-]", namedOnly: true },
                 { name: "count", type: "number", default: null },

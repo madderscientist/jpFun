@@ -7,7 +7,7 @@ import type { SourceSpan } from "./types.js";
 
 /** 有函数参数契约时直接用声明类型；未知参数回落到真正的字面量解析器，不另写一套正则 */
 function classifySyntaxValue(type: paramType | undefined, text: string): SyntaxTokenKind | undefined {
-    if (type && type !== "any") return type === "content" ? undefined : type;
+    if (type && type !== "any" && type !== "raw") return type === "content" ? undefined : type;
     if (BOOL_RE.test(text)) return "boolean";
     if (text.startsWith('"')) return "string";
     if (!isNaN(Number(text))) return "number";

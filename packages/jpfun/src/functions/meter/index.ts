@@ -46,7 +46,6 @@ class MeterFunction extends ASTFunctionNode {
 ~~~
 设置 \`6/8\` 拍号：每小节含六个八分音符的时值。
 分子或分母为 0 时表示散板。`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "num",

@@ -68,8 +68,7 @@ class TieFunction extends ASTFunctionNode {
 - **额外位置参数**：端点标签，按顺序连接；不足两个时向前查找最近的可标记对象，包括增时线
 
 跨行时自动拆成多段。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
-        allowExtraArgs: true,
-        extraArgType: "label" as const,
+        extraArgs: "label" as const,
         args: [{
             name: "height",
             namedOnly: true,

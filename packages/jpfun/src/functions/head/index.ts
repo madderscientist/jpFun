@@ -373,7 +373,6 @@ H.signature: 1=C 4/4
 H.tempo: 94
 ~~~
 \`title\` / \`subtitle\` 居中，分别预设大、小字号；\`author\` 小字号右对齐；\`signature\` 和 \`tempo\` 放在左区。\`H.left:\`、\`H.center:\`、\`H.right:\` 可直接写对应区的零时长内容。以 \`@\` 或 \`{\` 开头的值按 jpFun 解析，其余按字段的文本规则处理。`,
-        allowExtraArgs: false,
         args: [
             { name: "left", description: "左区零时长内容，如调性、拍号与速度记号", type: "content" as const, default: "" },
             { name: "center", description: "中区零时长内容，如标题与副标题", type: "content" as const, default: "" },

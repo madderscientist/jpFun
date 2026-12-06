@@ -25,7 +25,6 @@ export function createLayoutPrepareContext(
     const uniqueClasses = new Set(functionClasses);
 
     for (const functionClass of uniqueClasses) {
-        if ("evaluate" in functionClass) continue;  // 值函数没有排版
         const handler = functionClass.layoutDecorationHandler;
         const def = functionClass.def;
         if (handler && def) handlers.set(functionAddonKey(primaryName(def)), handler);

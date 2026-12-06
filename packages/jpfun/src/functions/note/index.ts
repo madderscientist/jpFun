@@ -114,7 +114,6 @@ class NoteFunction extends ASTFunctionNode {
 - 支持组合升降号，如 \`A##bn99\`；无歧义时也接受后置写法，如 \`A3#\`、\`6#,,\`
 - 升降号后紧跟数字时归入下一音符：\`6#3\` 解析为 \`6\` 和 \`#3\`
 - 末尾加 \`!\` 等价于 \`force=true\`：\`C4!\` 等价于 \`@note(C, "", 4, force=true)\``,
-        allowExtraArgs: false,
         args: [
             {
                 name: "name",

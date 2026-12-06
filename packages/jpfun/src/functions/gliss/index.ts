@@ -37,7 +37,6 @@ class GlissFunction extends ASTFunctionNode {
 1 -@a 5@b @gliss(a, b)
 ~~~
 若附属对象无音高，将使用前面最近的同轨有音高对象的音高；播放时从起点音段按半音阶离散过渡至终点音高。`,
-        allowExtraArgs: false,
         args: [
             { type: "label" as const, default: null, description: "一个端点的标签，先后按谱面时间确定" },
             { type: "label" as const, default: null, description: "另一个端点的标签" },

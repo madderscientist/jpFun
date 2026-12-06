@@ -107,7 +107,6 @@ class TremoloFunction extends ASTFunctionNode {
 ~~~
 - **单音震音**：内容为单个音符或和弦（后可接增时线 \`-\`），斜杠记在最末元素右下角，播放时按 \`1 / 2^n\` 四分音符时值同音重复。
 - **双音震音**：内容为两个同轨、等时值的相邻音符或和弦，斜杠记在两音之间，播放时在两音总时值内按 \`1 / 2^n\` 四分音符时值交替发声。`,
-        allowExtraArgs: false,
         args: [
             { type: "content" as const, default: null, description: "单个音符（可带增时线）或两个等时值的音符/和弦" },
             { name: "n", type: "number" as const, default: 3, description: "斜杠数量，取 1..3 的整数" },

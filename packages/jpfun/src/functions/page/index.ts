@@ -32,7 +32,6 @@ class PageFunction extends ASTFunctionNode implements PageStart {
 )
 ~~~
 文档开头的 \`@page\` 开启首页，以后每次调用新开一页。未写的参数取当前作用域的默认值；\`once=true\` 不改写这些默认值。自动续页沿用当前页面设置。行距由 \`@br\` 设置。`,
-        allowExtraArgs: false,
         args: [
             { name: "width", description: "页面宽度，须大于左右页边距之和", type: "length" as const, default: px(DEFAULT_PAGE_CONFIG.width) },
             { name: "height", description: "页面高度，小于等于 0 表示不自动分页、高度随内容增长；宽度为 `794px` 时，A4 对应高度约为 `1123px`", type: "length" as const, default: px(0) },

@@ -16,7 +16,6 @@ class BrFunction extends ASTFunctionNode {
 \`@br()\` 换到下一行，连写 \`@br() @br()\` 叠加两段行距；用 \`@set(br.gap=...)\` 设置后续默认行距
 
 **简写**：仅在顶层，连续至少两个换行表示换行`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "gap",

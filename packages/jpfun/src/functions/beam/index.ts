@@ -15,8 +15,7 @@ class BeamFunction extends ASTFunctionNode {
 @tuplet({1 2}/ 3/@a, 2) 4/@b @beam(a, b)
 ~~~
 **位置参数**：已标记音符的标签，按传入顺序连接减时线，显式指定一组。先用 \`/\` 或 \`@div\` 为目标添加减时线，再用 \`@beam\` 控制连接。端点须同轨、同谱面行且相邻，可跨小节线；连线直接穿过小节线，保留原有间距。`,
-        allowExtraArgs: true,
-        extraArgType: "label" as const,
+        extraArgs: "label" as const,
         args: [],
     };
 

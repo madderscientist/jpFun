@@ -3,7 +3,7 @@ import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic
 import { isLayoutAttachment, type LayoutAttachment, type LayoutBox, type LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import { type CallArgumentInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import { type CallArgumentInfo, type CallInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { findRightParen, trimRange } from "../../parser/parse-utils/call-utils.js";
 import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
@@ -50,8 +50,7 @@ L(男): ha ha ha
 L: la la la
 ~~~
 换行结束当前行，行末加 \`\\\` 可续行；\`L:\` 中可直接使用逗号。`,
-        allowExtraArgs: true,
-        extraArgType: "string" as const,
+        extraArgs: "string" as const,
         args: [
             {
                 type: "content" as const,
@@ -324,7 +323,7 @@ L: la la la
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null, call?: CallInfo) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
         let lyricGap: LengthValue, lyricRowGap: LengthValue;
@@ -342,7 +341,7 @@ L: la la la
         this.lyrics = [];
         for (const [key, value] of args) {
             if (typeof value === "string") {
-                this.addLyric(key, value, ctx.callNode?.args[key as number]?.valueSpan ?? null, ctx);
+                this.addLyric(key, value, call?.args[key as number]?.valueSpan ?? null, ctx);
                 continue;
             }
             const arg = value as CallArgumentInfo;

@@ -239,8 +239,7 @@ class UpFunction extends FoldFunction {
 第一个内容参数为宿主，其余依次叠在上方；所有成员共享宿主时值。仅命名参数 \`gap\` 指定相邻成员的间距。常用于和弦、速度记号和音符注释。
 
 **简写**：\`1 ^ 3 ^ 5\`。复杂内容可用 \`{...}\` 包裹；需要独立节奏的并行分支时，使用 \`&\` / \`@stack\`。`,
-        allowExtraArgs: true,
-        extraArgType: "content" as const,
+        extraArgs: "content" as const,
         args: FOLD_ARGS,
     };
 
@@ -264,8 +263,7 @@ class DownFunction extends FoldFunction {
 第一个内容参数为宿主，其余依次叠在下方并共享其时值，仅命名参数 \`gap\` 指定相邻成员的间距，常用于力度等下方标记。
 
 **简写**：\`1 _ $p\`。与 \`^\` 混写时共用同一宿主：\`1^2_3\` 将 \`2\` 放在 \`1\` 上方、\`3\` 放在下方。`,
-        allowExtraArgs: true,
-        extraArgType: "content" as const,
+        extraArgs: "content" as const,
         args: FOLD_ARGS,
     };
 

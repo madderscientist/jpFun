@@ -40,9 +40,9 @@ const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = 
     }]),
 );
 
-/** 与 `SetFunction.resolveTarget` 保持同一规则：内容块和标签不能作为 `@set` 的默认参数 */
+/** 与 `SetFunction.resolveTarget` 保持同一规则：内容块、标签和原始参数不能作为 `@set` 的默认参数 */
 const isSettable = (arg: FunctionArgDef): arg is FunctionArgDef & { name: string } =>
-    Boolean(arg.name) && arg.type !== "content" && arg.type !== "label";
+    Boolean(arg.name) && arg.type !== "content" && arg.type !== "label" && arg.type !== "raw";
 
 /** 解析 `@set` 的键名：无点号查系统变量，`函数名.参数名` 按末个 `.` 查目标函数声明，并将函数别名归一到 `主名.参数名` */
 function resolveSetTarget(definitions: ReadonlyMap<string, FunctionDef>, setDef: FunctionDef, rawKey: string) {
@@ -113,7 +113,7 @@ export function functionDoc(def: FunctionDef): string {
         names.length > 1 ? `别名：${names.slice(1).map(name => `\`@${name}\``).join("、")}` : "",
         def.details,
         def.args.length ? def.args.map(argument => argumentDoc(def, argument, argument.namedOnly ? undefined : ++position)).join("\n\n") : "无固定参数",
-        def.allowExtraArgs ? `支持额外参数${def.extraArgType ? `，额外位置参数类型为 \`${def.extraArgType}\`` : "，由函数解析"}` : "不接受额外参数",
+        def.extraArgs ? `支持额外参数${def.extraArgs !== "raw" ? `，额外位置参数类型为 \`${def.extraArgs}\`` : "，由函数解析"}` : "不接受额外参数",
     ].filter(Boolean).join("\n\n");
 }
 
@@ -152,8 +152,8 @@ export function parameterDocAt(
     }
     const argument = resolveArgDef(def, name, position);
     if (argument) return { pos, doc: `\`@${call.name}\`\n\n${argumentDoc(def, argument)}` };
-    if (!def.allowExtraArgs) return null;
-    const type = name ? "动态类型" : def.extraArgType ?? "动态类型";
+    if (!def.extraArgs) return null;
+    const type = name || def.extraArgs === "raw" ? "动态类型" : def.extraArgs;
     return { pos, doc: `\`@${call.name}\`\n\n**${position + 1}. ${name || "额外位置参数"}** · \`${type}\`\n\n此参数由函数处理，具体用法见函数说明` };
 }
 

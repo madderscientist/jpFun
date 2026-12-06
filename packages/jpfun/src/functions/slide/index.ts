@@ -19,7 +19,6 @@ class SlideFunction extends ASTFunctionNode {
 @slide(5, side=pre, direction=up)
 ~~~
 仅绘制，不改变时值和播放。pre 修饰内容首端，post 修饰末端；up/down 表示随时间上行/下行。`,
-        allowExtraArgs: false,
         args: [
             { type: "content" as const, default: null, description: "被修饰的内容" },
             { name: "side", type: "string" as const, default: "pre", description: "pre 滑入，post 滑出" },

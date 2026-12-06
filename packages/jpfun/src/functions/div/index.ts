@@ -69,7 +69,6 @@ class DivFunction extends ASTFunctionNode {
 @div({1 2 -}, n=2, autobeam=true)
 ~~~
 **简写**：在目标后加 \`/\`，可重复或作用于内容块。\`@div(1, 2)\` 等价于 \`1//\`，\`@div({1 2/ -}, 2)\` 等价于 \`{1 2/ -}//\`。默认参数使用 \`div.n\`、\`div.autobeam\` 设置。`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "content" as const,

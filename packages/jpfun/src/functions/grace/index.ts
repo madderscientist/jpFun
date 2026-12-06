@@ -73,7 +73,6 @@ class GraceFunction extends ASTFunctionNode {
 倚音默认带一条减时线，按八分音符书写；再加 \`/\` 变为十六分音符
 
 倚音内容可以是换行以外的任意结构，例如 \`{1 & 3}>2\` 的两个声部同时奏出`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "host",

@@ -1,8 +1,8 @@
-import type { ValueFunction } from "../ASTtypes.js";
+import type { BuiltinFunction } from "../ASTtypes.js";
 import { Diagnostic } from "../../diagnostic.js";
 import { evalExpr } from "../../parser/evalExpr.js";
 
-export const IfFunction: ValueFunction = {
+export const IfFunction: BuiltinFunction = {
     def: {
         name: ["if"],
         description: "条件分支，只对命中的一支求值",
@@ -17,7 +17,6 @@ export const IfFunction: ValueFunction = {
 - 在参数中，得到的值原样使用
 
 与 \`@fn\` 配合可以写递归，见教程“自定义函数与条件”。`,
-        allowExtraArgs: false,
         args: [
             { type: "boolean", default: null, description: "条件" },
             { type: "any", default: null, description: "条件为真时的值" },

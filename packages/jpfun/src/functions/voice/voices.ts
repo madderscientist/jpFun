@@ -95,8 +95,7 @@ N(女高): 6 6 5
 L: 啊 啊 啊
 N(女低): 1 2 3
 ~~~`,
-        allowExtraArgs: true,
-        extraArgType: "content" as const,
+        extraArgs: "content" as const,
         args: [
             {
                 name: "connect",

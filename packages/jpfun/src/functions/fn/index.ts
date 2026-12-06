@@ -1,9 +1,9 @@
-import type { FunctionArgDef, FunctionValue, ValueFunction } from "../ASTtypes.js";
+import { argValues, type BuiltinFunction, type Callable, type FunctionArgDef, type Value } from "../ASTtypes.js";
 import { Diagnostic } from "../../diagnostic.js";
 import { evalExpr, IDENT_RE } from "../../parser/evalExpr.js";
 import { ParserContext } from "../../parser/parserContext.js";
 
-export const FnFunction: ValueFunction = {
+export const FnFunction: BuiltinFunction = {
     def: {
         name: ["fn"],
         description: "定义函数",
@@ -20,11 +20,11 @@ export const FnFunction: ValueFunction = {
 - **调用**时实参在调用处求值，类型不限；函数体中的名字和设置按调用处查找，函数可以按名调用自己
 - 函数体中得到的乐谱记下本次的形参，存起来到别处展开时仍读到这次的实参
 - 函数值可以传给形参，在函数体中写 \`@f(…)\` 调用`,
-        allowExtraArgs: true,
+        extraArgs: "raw",
         args: [],
     },
 
-    evaluate(ctx, call): FunctionValue {
+    evaluate(ctx, call): Callable {
         const [first, ...params] = call.args;
         const body = first && !first.nameSpan ? first.valueSpan : undefined;
         if (!body || body.start >= body.end) throw Diagnostic.error.MissingArg(call.name, 0, call.span);
@@ -37,6 +37,14 @@ export const FnFunction: ValueFunction = {
             // 命名参数是带默认值的形参，默认值在定义时求值
             args.push({ name, type: "any", default: nameSpan ? evalExpr(ctx, valueSpan) : null });
         }
-        return { body, args, span: call.span };
+        const def = { args };
+        return {
+            span: call.span,
+            evaluate(callCtx, invokeCall) {
+                const values = argValues(def, callCtx.resolveArgs(def, invokeCall), callCtx, invokeCall.name, invokeCall.span);
+                const bound = Object.fromEntries(args.map((arg, i) => [arg.name!, values[i] as Value]));
+                return evalExpr(callCtx.enter(invokeCall.span, bound), body);
+            },
+        };
     },
 };

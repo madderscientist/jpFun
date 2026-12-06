@@ -39,7 +39,7 @@ function defaultValue(value: FunctionArgDef["default"]): string {
           <td class="argument-description" set:html={argumentDescriptions[index][argumentIndex]} />
         </tr>)}</tbody>
       </table></div>}
-      {definition.allowExtraArgs && <p class="aliases">支持额外参数{definition.extraArgType ? `（位置参数类型：${definition.extraArgType}）` : ""}</p>}
+      {definition.extraArgs && <p class="aliases">支持额外参数{definition.extraArgs !== "raw" ? `（位置参数类型：${definition.extraArgs}）` : ""}</p>}
       {definition.details && <div class="function-details sl-markdown-content" set:html={details[index]} />}
     </section>;
   })}

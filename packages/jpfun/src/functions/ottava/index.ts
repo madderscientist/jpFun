@@ -21,7 +21,6 @@ class OttavaFunction extends ASTFunctionNode {
 @ottava(a, b, 1)
 ~~~
 \`shift\` 为非零整数八度数，正数在上方标高八度号，负数在下方标低八度号，默认 \`1\`。标签使用谱面数字字体的斜体。`,
-        allowExtraArgs: false,
         args: [
             {
                 description: "起点标签",

@@ -14,7 +14,6 @@ class TempoFunction extends ASTFunctionNode {
 @tempo(96)
 ~~~
 速度从当前时间位置起生效；用 \`1 ^ @tempo(96)\` 可将记号叠在音符上方`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "bpm",

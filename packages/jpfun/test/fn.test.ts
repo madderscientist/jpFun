@@ -44,31 +44,54 @@ test("调用用户函数：实参在调用处求值，名字与设置按调用�
     deepStrictEqual(parse(set).children[0].toString(set), set);
 });
 
-test("调用都有值：产生乐谱的调用得到其原文，放置时才解析", () => {
+test("调用都有值：产生乐谱的调用固定节点类，放置时才解析实参", () => {
     sameAs('@set(a=@note(@k)) @set(k="2") @a() @if(true, @note(1), @rest())', "{@note(2)} {@note(1)}");
     sameAs('@set(f=@fn(@note(@k, color=red), k)) @f("3")', "{@note(3, color=red)}");
-    // 调用内容变量得到它此刻的内容，与 @m 相同，所以能在原值上追加
-    sameAs("@set(m={1}) @set(m=@m() + {2}, x=@m) @set(m={3}) @x()", "{1 2}");
+    // 组合乐谱统一写 {@a() @b()}；内容参数零特例，裸 @m 是标签而不是展开
+    sameAs("@set(m={1}) @set(x={@m() 2}) @x()", "{{1} 2}");
+    sameAs("@set(a={1 2}, b={@a() @note(3)}) @a() @b() @voice({@a() @note(3)})", "{1 2} {{1 2} @note(3)} @voice({{1 2} 3})");
+    sameAs("@box(@note(2) 3)", "@box({2 3})");
+    sameAs("@set(m={1 2}) @box(@m())", "@box({1 2})");
+    deepStrictEqual(codes("@set(m={1 2}) @box(@m)"), ["W_LABEL_WITHOUT_TARGET"]);
+    deepStrictEqual(codes("@box(@nope)"), ["W_LABEL_WITHOUT_TARGET"]);
+    sameAs('@set(seq=@fn(@if(@k > 0, { @seq(@k - 1) @note("" + @k) }, {}), k)) @seq(3)', "{1 2 3}");
+    sameAs('@set(f=@fn({@note(@k)}, k)) @set(a=@f("1"), b=@f("2")) @b() @a()', "{2} {1}");
     deepStrictEqual(codes("@set(m={1}) @set(x=@m(2))"), ["W_TOO_MANY_POS_ARGS"]);
     deepStrictEqual(codes("@set(a=@note(1, zz=2))"), []);
     deepStrictEqual(codes("@set(a=@zz(), b=@fontsize())"), ["E_UNKNOWN_FUNCTION", "E_NOT_A_FUNCTION"]);
 });
 
-test("内容值用 + 拼接，片段共享作用域；片段记下创建时的形参", () => {
-    sameAs("@set(a={1} + {2}) @set(b=@a + @note(3)) @a() @b() @voice(@a + @note(3))", "{1 2} {1 2 @note(3)} @voice({1 2 3})");
-    // 内容参数以 @名字 开头才求值：调用和单独未定义的 @名字 仍是乐谱
-    sameAs("@box(@note(2) 3)", "@box({2 3})");
-    deepStrictEqual(codes("@box(@nope)"), ["W_LABEL_WITHOUT_TARGET"]);
-    expectCompileError("@set(x=1) @box(@x * 2)", "E_VALUE_TYPE");
-    expectCompileError("@box(@nope + {1})", "E_UNDEFINED_NAME");
-    sameAs("@set(a={@set(note.color=red) 1} + {2}) @a() 3", "{@set(note.color=red) 1 2} 3");
-    sameAs('@set(seq=@fn(@if(@k > 0, @seq(@k - 1) + {@note("" + @k)}, {}), k)) @seq(3)', "{1 2 3}");
-    sameAs('@set(f=@fn({@note(@k)}, k)) @set(a=@f("1"), b=@f("2")) @b() @a()', "{2} {1}");
-    // 形参只属于记下它的片段，不漏到拼接的后一段：后一段与直接写在顶层相同
-    expectCompileError('@set(f=@fn({@note(@k)}, k)) @set(a=@f("1") + {@note(@k)}) @a()', "E_WRONG_NOTE_NAME");
-    sameAs('@set(f=@fn({@note(@k)}, k)) @set(k="3") @set(a=@f("1") + {@note(@k)}) @a()', "{1 3}");
-    const set = "@set(a={1} + @note(2) + {})";
-    deepStrictEqual(parse(set).children[0].toString(set), "@set(a={1} + {@note(2)} + {})");
+test("内置函数可以作为一等值传递与调用", () => {
+    // 经变量调用内置节点函数与值函数（含短路与简写参数）
+    sameAs("@set(f=@note) @f(1, color=red)", "@note(1, color=red)");
+    sameAs("@set(g=@if) @g(true, {1}, @nope +)", "{1}");
+    sameAs('@set(twice=@fn({ @f(@x) @f(@x) }, f, x)) @twice(@note, "3")', "{@note(3) @note(3)}");
+    // 经变量调用内置节点函数时锁定当时的目标类：后续重绑定变量不影响已保存的调用
+    sameAs("@set(a=@note) @set(m=@a(1)) @set(a=@box) @m()", "{@note(1)}");
+    sameAs('@set(apply=@fn(@f(@x), f, x)) @set(m=@apply(@note, "2")) @m()', "{@note(2)}");
+    // 文字参数里的裸内置函数名保留原文，不触发求值
+    sameAs("@text(@note)", '@text("@note")');
+    // @set 序列化内置函数与内容值；含捕获形参时保留原赋值式
+    const s1 = "@set(f=@n, g=@if, m=@f(1))";
+    deepStrictEqual(parse(s1).children[0].toString(s1), "@set(f=@note, g=@if, m=@f(1))");
+    const s2 = '@set(apply=@fn(@f(@x), f, x)) @set(m=@apply(@note, "2")) @m()';
+    deepStrictEqual(parse(s2).children[1].toString(s2), '@set(m=@apply(@note, "2"))');
+    // 同一惰性节点调用多次展开须有独立 sourceSpan
+    const dupCall = "@set(a=@note(1)) @a() @a()";
+    const [, firstCall, secondCall] = parse(dupCall).children;
+    assert(firstCall.children![0].sourceSpan !== secondCall.children![0].sourceSpan, "bound call expansions must not share sourceSpan");
+    // 重复槽位：不展开被覆盖的位置实参，按胜出实参的源码顺序展开；胜出的可选命名实参失败时退回默认值，不复活被覆盖的位置实参
+    expectCompileError("@grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)", "E_UNKNOWN_LABEL");
+    deepStrictEqual(codes("4@dup 5@x @grace(1, {@tie(dup, x) 2}, host=3@dup)"), []);
+    const fallbackDiv = compileScore("@div(1, 2, n=bad)");
+    deepStrictEqual(fallbackDiv.diagnostics.map(d => d.code), ["E_EXPR_SYNTAX"]);
+    assert(fallbackDiv.lowering.duration.equals(1, 2), "invalid winning named arg should fall back to declared default");
+    // 带 target 字段的自定义 BuiltinFunction 不被误判为 ContentValue
+    const taggedFn = Object.assign({
+        def: { name: "ext", description: "", details: "", args: [] },
+        evaluate: () => taggedFn,
+    }, { target: "meta" });
+    deepStrictEqual(compileScore("@ext()", { functions: [taggedFn] }).diagnostics.map(d => d.code), ["W_UNUSED_VALUE"]);
 });
 
 test("用户函数的诊断", () => {
@@ -90,8 +113,4 @@ test("执行预算：递归过深或调用过多时终止编译，可选参数�
     for (let i = 1; i <= 17; i++) source += ` @set(a${i}={@a${i - 1}() @a${i - 1}()})`;
     expectCompileError(`${source} @a17()`, "E_BUDGET_EXCEEDED");
     expectCompileError("@set(f=@fn(@if(@k > 0, @f(@k - 1) + @f(@k - 1), 0), k)) @div(1, @f(17))", "E_BUDGET_EXCEEDED");
-    // 拼接能让片段数逐次翻倍：拼接与展开都按片段计入预算，不调用函数也一样
-    const doubled = (n: number) => "@set(a={1})" + " @set(a=@a + @a)".repeat(n);
-    expectCompileError(doubled(17), "E_BUDGET_EXCEEDED");
-    expectCompileError(`${doubled(15)} @a() @a()`, "E_BUDGET_EXCEEDED");
 });

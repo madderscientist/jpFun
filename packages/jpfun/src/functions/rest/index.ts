@@ -25,7 +25,6 @@ class RestFunction extends ASTFunctionNode {
 @meter(4,4) | @rest(19) |
 ~~~
 使用当前拍号产生 19 个整小节的静音（必须先声明拍号）`,
-        allowExtraArgs: false,
         args: [
             {
                 name: "n",

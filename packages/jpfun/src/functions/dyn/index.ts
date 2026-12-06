@@ -99,7 +99,6 @@ class DynFunction extends ASTFunctionNode {
 终点同一时刻有力度记号时，以该记号为目标线性过渡，不再叠加 \`dv\`。
 
 端点也可标在增时线上。终点没有力度时，取同轨、不晚于终点的最后一个原始力度作为保持基准；找不到时给出警告并仅绘制。增时线延续的音符保持起音时的力度。`,
-        allowExtraArgs: false,
         args: [
             { name: "from", description: "渐变起点的标签", type: "label" as const, default: null },
             { name: "to", description: "渐变终点的标签", type: "label" as const, default: null },

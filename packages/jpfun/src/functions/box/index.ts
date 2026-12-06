@@ -18,7 +18,6 @@ class BoxFunction extends ASTFunctionNode {
 ~~~jpfun
 @box({1 2 3}, padding=0.2em, stroke=0.08em)
 ~~~`,
-        allowExtraArgs: false,
         args: [
             {
                 type: "content" as const,
