@@ -1,14 +1,14 @@
+import { Diagnostic, isStackOverflow } from "../diagnostic.js";
 import { primaryName, resolveArgType, resolveSetting, type paramType } from "../functions/ASTtypes.js";
 import type { CallInfo, GrammarNode, SyntaxAnalysis, SyntaxToken, SyntaxTokenKind } from "./grammarType.js";
 import { readBrace } from "./parse-utils/brace-utils.js";
-import { callArgName, checkCall, readCall } from "./parse-utils/call-utils.js";
+import { callArgName, checkCall } from "./parse-utils/call-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
 import { findClosingQuote } from "./parse-utils/string-utils.js";
-import { BOOL_RE, ParserContext, VAR_REF_PREFIX_RE } from "./parserContext.js";
+import { OPERATORS, parseWord, readAt, typeOf, wordEnd } from "./evalExpr.js";
+import { ParserContext, VAR_REF_PREFIX_RE } from "./parserContext.js";
 import type { SourceSpan } from "./types.js";
 
-const EXPR_OP_RE = /\|\||&&|==|!=|<=|>=|[<>+\-*/!]/y;
-const WORD_RE = /[\w.]/;
 const SPACE_RE = /\s/;
 
 /**
@@ -24,10 +24,6 @@ export function collectSyntax(parser: ParserContext, commentSpans: SourceSpan[])
     // 词法层不构造 AST，识别阶段的 span 没有其他读写者，可直接引用
     const add = (kind: SyntaxTokenKind, span: SourceSpan | undefined) => {
         if (span && span.start < span.end) tokens.push({ kind, span });
-    };
-    const wordEnd = (at: number, end: number) => {
-        while (at < end && WORD_RE.test(source[at])) at++;
-        return at;
     };
 
     const scan = (start: number, end: number, ctx: ParserContext) =>
@@ -60,30 +56,23 @@ export function collectSyntax(parser: ParserContext, commentSpans: SourceSpan[])
                 continue;
             }
             if (ch === "@") {
-                // 与 evalExpr 对齐：先按表达式词切名字，紧跟 ( 或无词（符号别名如 @-）才是调用，避免 @gap-(@d) 误判为 @gap-
-                const to = wordEnd(p + 1, end);
-                const call = (to === p + 1 || to < end && source[to] === "(") ? readCall(source, p, end) : null;
-                if (call) {
-                    record(Object.assign(call, { kind: "call", typed: false } as const), ctx, end);
-                    checkCall(call, ctx.diagnostics);
-                    p = call.span.end;
-                    continue;
-                }
-                if (to > p + 1) add("variable", { start: p, end: to });
-                p = Math.max(to, p + 1);
+                const read = readAt(source, p, end);
+                if (typeof read === "number") {
+                    add("variable", { start: p, end: read });
+                    p = read;
+                } else if (read) {
+                    record(Object.assign(read, { kind: "call", typed: false } as const), ctx, end);
+                    checkCall(read, ctx.diagnostics);
+                    p = read.span.end;
+                } else p++;
                 continue;
             }
-            EXPR_OP_RE.lastIndex = p;
-            const op = EXPR_OP_RE.exec(source)?.[0];
-            if (op && p + op.length <= end) { add("operator", { start: p, end: p + op.length }); p += op.length; continue; }
-            const to = wordEnd(p, end);
+            const op = OPERATORS.find(op => p + op.length <= end && source.startsWith(op, p));
+            if (op) { add("operator", { start: p, end: p + op.length }); p += op.length; continue; }
+            const to = wordEnd(source, p, end);
             if (to > p) {
-                const word = source.slice(p, to);
-                if (BOOL_RE.test(word)) add("boolean", { start: p, end: to });
-                else if (/^\.?\d/.test(word)) {
-                    if (Number.isFinite(Number(word))) add("number", { start: p, end: to });
-                    else if (parseLength(word)) add("length", { start: p, end: to });
-                }
+                const value = parseWord(source.slice(p, to));
+                if (value != null && value !== Infinity) add(typeOf(value) as SyntaxTokenKind, { start: p, end: to });
                 p = to;
                 continue;
             }
@@ -153,7 +142,13 @@ export function collectSyntax(parser: ParserContext, commentSpans: SourceSpan[])
         return true;
     };
 
-    scan(0, source.length, parser);
+    try {
+        scan(0, source.length, parser);
+    } catch (e) {
+        // 栈耗尽时保留已收集的前缀（仍有序），不让编辑器崩溃
+        if (!isStackOverflow(e)) throw e;
+        parser.diagnostics.push(Diagnostic.error.ExpansionTooDeep({ start: 0, end: source.length }));
+    }
     return { tokens: interleaveComments(tokens, commentSpans), calls };
 }
 

@@ -90,6 +90,11 @@ const briefRef = (ref: string) => {
 export class ErrorDiagnostic extends Diagnostic {}
 export class WarningDiagnostic extends Diagnostic {}
 
+/** 宿主调用栈耗尽：V8 与 JavaScriptCore 抛 RangeError（Maximum call stack size exceeded），SpiderMonkey 抛 InternalError（too much recursion） */
+export function isStackOverflow(e: unknown): boolean {
+    return e instanceof Error && /call stack size|too much recursion/.test(e.message);
+}
+
 const errors = {
     Bug: (message: string, span: SourceSpan) =>
         new ErrorDiagnostic(
@@ -145,11 +150,10 @@ const errors = {
             '未知标签: "{label}"', span,
             { label: labelName }
         ),
-    ExpansionTooDeep: (max: number, span: SourceSpan) =>
+    ExpansionTooDeep: (span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_EXPANSION_TOO_DEEP",
-            "调用函数或展开乐谱时嵌套超过 {max} 层，可能是递归没有终止", span,
-            { max }
+            "嵌套过深，调用栈已耗尽，可能是递归没有终止", span,
         ),
     BudgetExceeded: (max: number, span: SourceSpan) =>
         new ErrorDiagnostic(

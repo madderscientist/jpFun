@@ -12,14 +12,19 @@ import type { LayoutDecorationHandler } from "../layout/types.js";
 
 export type { SourceSpan, ParserContext, LengthValue, Callable, ContentValue, Value, ValueMap, ValueType };
 
-/** 函数参数类型与 parseArgWithType 解析结果的映射：content 统一为 ContentValue，进入正式乐谱时再展开 */
-export interface ParamValueMap extends ValueMap {
+/** 函数参数类型与 parseArgWithType 解析结果的映射 */
+export interface ParamValueMap extends Omit<ValueMap, "content"> {
+    /**
+     * content 参数是乐谱中的位置，解析时就地展开为节点，不产生 ContentValue：
+     * 只有节点函数声明 content 参数，用户函数与值函数的形参都是 any（`{…}` 在表达式中才是 ContentValue）
+     */
+    content: ASTNodeBase;
     label: ASTFunctionNode;      // 按名查找到的已标注节点
     any: Value;                  // 按表达式求值，类型由表达式自身决定，不做目标类型限制
     raw: CallArgumentInfo;       // 不解析，原样保留 CallArgumentInfo 给函数自行处理
 }
 export type paramType = keyof ParamValueMap;
-/** 解析后的实参值（含 raw 原始参数；节点函数构造期展开的 content 为 ASTNodeBase） */
+/** 解析后的实参值：值、节点（content、label 参数）或 raw 原始参数 */
 export type paramValue = ParamValueMap[paramType];
 
 /** 固化到 Temporal.addon 的函数语义统一使用 `@主函数名` */
@@ -154,10 +159,9 @@ export function resolveArgDef(def: ArgsDef, name: string | undefined, index: num
     return undefined;
 }
 
-/** 参数名 -> 类型的规则：声明优先；未声明时若允许额外参数，命名参数为 `"raw"`，位置参数按 `extraArgs` */
-export function resolveArgType(def: ArgsDef, name: string | undefined, index: number): paramType | undefined {
-    return resolveArgDef(def, name, index)?.type
-        ?? (def.extraArgs ? (name ? "raw" : def.extraArgs) : undefined);
+/** 参数名 -> 类型的规则：声明优先；未声明时若允许额外参数，命名参数为 `"raw"`，位置参数按 `extraArgs`。已查到声明时传入 arg 免得重查 */
+export function resolveArgType(def: ArgsDef, name: string | undefined, index: number, arg = resolveArgDef(def, name, index)): paramType | undefined {
+    return arg?.type ?? (def.extraArgs ? (name ? "raw" : def.extraArgs) : undefined);
 }
 
 /** 别名里的第一个是主名；`@set` 的 key 和 `getArgValue` 的前缀必须用同一个 */
@@ -182,7 +186,7 @@ export function resolveSetting(functions: Map<string, BuiltinFunction>, name: st
  * 按声明顺序取实参：名字、位置（编号独立于仅命名参数）、`函数.参数` 的设置、声明的默认值依次回落，必填参数缺少时报错
  * 节点函数的 getArgValue 与用户函数的调用共用；fn 是设置的前缀，也用于报错
  */
-export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): (paramValue | ASTNodeBase)[] {
+export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): paramValue[] {
     let position = 0;
     return def.args.map((argDef, declaredIndex) => {
         const index = argDef.namedOnly ? undefined : position++;
@@ -192,12 +196,12 @@ export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, 
             ?? (name ? ctx.variables[`${fn}.${name}`.toLowerCase()] : undefined)
             ?? argDef.default;
         if (value === null) throw Diagnostic.error.MissingArg(fn, argDef.name || (index ?? declaredIndex), span);
-        return value as paramValue | ASTNodeBase;
+        return value as paramValue;
     });
 }
 
 // 节点函数构造器收到的实参表：raw 参数保留 CallArgumentInfo，content 参数已展开为 ASTNodeBase（语法糖直构造亦然）
-export type FunctionArgs = Map<string | number, paramValue | ASTNodeBase>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
+export type FunctionArgs = Map<string | number, paramValue>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
 
 // 所有函数节点的基类，提供通用的参数提取方法和标签功能
 // 不构造节点的调用（未知名字、乐谱中被忽略的值）实例化本类作占位，def 为 undefined
@@ -223,7 +227,7 @@ export class ASTFunctionNode extends ASTNodeBase {
     // 原子去糖，默认没有，子类只需要定义 static deSugarAtom 即可；需要关系去糖时在产出的 sugar 节点上挂 relation
     declare static deSugarAtom?: deSugarAtomFunction;
 
-    getArgValue(args: FunctionArgs, ctx: ParserContext): (paramValue | ASTNodeBase)[] {
+    getArgValue(args: FunctionArgs, ctx: ParserContext): paramValue[] {
         const def = this.def;
         return def ? argValues(def, args, ctx, primaryName(def), this.sourceSpan) : [];
     }
@@ -241,11 +245,13 @@ export class ASTFunctionNode extends ASTNodeBase {
      */
     static layoutDecorationHandler?: LayoutDecorationHandler;
 
-    /** 表达式语境调用的默认行为：返回调用原文的惰性内容值（等价于 `{@函数(…)}`），放置时才解析 */
+    /**
+     * 表达式语境调用的默认行为：返回调用原文的惰性内容值，放置时才解析参数、构造节点
+     * 调用哪个函数在此刻选定，这一点与 `{@f(…)}` 不同（后者展开时才查找 f）：经变量调用时把此刻的节点类记进 params，之后改绑变量不影响
+     */
     static evaluate(ctx: ParserContext, call: CallInfo): Value {
         const content = ctx.quote(call.span);
         const name = call.name.toLowerCase();
-        // 经变量调用内置节点函数时，把此刻选中的节点类锁进 params，防止后续重绑定变量篡改目标
         if (!ctx.functions.has(name)) content.params = { ...content.params, [name]: this as unknown as ASTFunctionClass };
         return content;
     }
@@ -253,7 +259,7 @@ export class ASTFunctionNode extends ASTNodeBase {
     /** 乐谱语境调用：按声明解析参数并将 content 槽位展开为节点后再构造；已类型化的语法糖直接传入 args */
     static parse(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase {
         const Ctor = this as unknown as ASTFunctionClass;
-        const args = call.typed ? call.args : ctx.resolveArgs(Ctor.def!, call, true);
+        const args = call.typed ? call.args : ctx.resolveArgs(Ctor.def!, call);
         return new Ctor(call.span, args, ctx, null, call.typed ? undefined : call);
     }
 

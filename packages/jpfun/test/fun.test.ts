@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert";
 
-import { compileScore } from "../src/pipeline.js";
+import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
 import { assert, expectCompileError, parse, sameAs } from "./helpers.js";
 
 const codes = (source: string) => compileScore(source).diagnostics.map(d => d.code);
@@ -113,4 +113,13 @@ test("执行预算：递归过深或调用过多时终止编译，可选参数�
     for (let i = 1; i <= 17; i++) source += ` @set(a${i}={@a${i - 1}() @a${i - 1}()})`;
     expectCompileError(`${source} @a17()`, "E_BUDGET_EXCEEDED");
     expectCompileError("@set(f=@fun(@if(@k > 0, @f(@k - 1) + @f(@k - 1), 0), k)) @div(1, @f(17))", "E_BUDGET_EXCEEDED");
+});
+
+test("嵌套只受调用栈限制：普通乐谱不计预算，栈耗尽时报 E_EXPANSION_TOO_DEEP 而不崩溃", () => {
+    const deep = (open: string, close: string, n: number) => open.repeat(n) + "1" + close.repeat(n);
+    deepStrictEqual(codes(deep("@box(", ")", 130)), []);
+    const box = deep("@box(", ")", 10000);
+    expectCompileError(box, "E_EXPANSION_TOO_DEEP");
+    deepStrictEqual(analyzeScoreSyntax(box).diagnostics.map(d => d.code), ["E_EXPANSION_TOO_DEEP"]);
+    expectCompileError(`@set(x=${deep("(", ")", 10000)})`, "E_EXPANSION_TOO_DEEP");
 });

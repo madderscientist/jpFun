@@ -1,5 +1,5 @@
 import { deSugarAtomFunction, LengthValue, SourceSpan } from "./types.js";
-import { Diagnostic } from "../diagnostic.js";
+import { Diagnostic, isStackOverflow } from "../diagnostic.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../render/text.js";
 import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo, type CallInfo } from "./grammarType.js";
 import { isNonLineWhitespace } from "./preprocess.js";
@@ -9,7 +9,7 @@ import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
 import { invoke, evalArg, getVariable } from "./evalExpr.js";
-import { ArgsDef, ASTBraceNode, ASTFunctionNode, ASTNodeBase, BuiltinFunction, ContentValue, FunctionArgs, ASTLabelNode, ParamValueMap, paramType, paramValue, ASTTextNode, resolveArgDef, Value } from "../functions/ASTtypes.js";
+import { ArgsDef, ASTBraceNode, ASTFunctionNode, ASTNodeBase, BuiltinFunction, ContentValue, FunctionArgs, ASTLabelNode, ParamValueMap, paramType, paramValue, ASTTextNode, resolveArgDef, resolveArgType, Value } from "../functions/ASTtypes.js";
 
 // bool 字面量 严格要求小写
 export const BOOL_RE = /^(true|false)$/;
@@ -18,7 +18,6 @@ export const VAR_REF_PREFIX_RE = /^@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/;
 
 export const DEFAULT_FONT_SIZE = 18;
 export const DEFAULT_NUMBER_WEIGHT = 700;
-const MAX_EXPANSION_DEPTH = 128;
 const MAX_STEPS = 100000;
 
 // 解析上下文
@@ -162,9 +161,14 @@ export class ParserContext {
     /**
      * 扫描 GrammarNode 并构造 AST，用于最终渲染
      * 编辑器语法视图不构造 AST，见 syntax.ts 的 collectSyntax
+     * 乐谱嵌套（`{…}`、content 参数、内容值）都经过这里：嵌套深度只受调用栈限制，栈耗尽时由仍有余量的最内层转为诊断
      */
     parse(start: number = 0, end: number = this.source.length) {
-        this.makeNodes(this.parseGrammar(start, end));
+        try {
+            this.makeNodes(this.parseGrammar(start, end));
+        } catch (e) {
+            throw isStackOverflow(e) ? Diagnostic.error.ExpansionTooDeep({ start, end }) : e;
+        }
         return this.nodes;
     }
 
@@ -342,19 +346,11 @@ export class ParserContext {
             }
             // 在当前位置尝试所有原子去糖函数 匹配到就立即停止
             for (const fn of this.deSugarAtomFns) {
-                try {
-                    const r = fn(this.source, p, end, this.scopeDepth);
-                    if (r) {
-                        emit(r.node); // 一般是 kind="sugar" 的特殊node
-                        p = r.next;
-                        continue outer;
-                    }
-                } catch (e) {
-                    // 原子级去糖一般不出错。Diagnostic 交给捕获方记录，避免内容参数恢复时重复
-                    if (!(e instanceof Diagnostic)) this.diagnostics.push(
-                        Diagnostic.error.Bug((e as Error).toString(), { start: p, end })
-                    );
-                    throw e;
+                const r = fn(this.source, p, end, this.scopeDepth);
+                if (r) {
+                    emit(r.node); // 一般是 kind="sugar" 的特殊node
+                    p = r.next;
+                    continue outer;
                 }
             } nodes.push(p++);   // 单字符的位置
         } return nodes;
@@ -362,12 +358,13 @@ export class ParserContext {
 
     /**
      * 将内容值或原文区间实例化为正式乐谱 AST 节点：在新的子上下文中解析原文
+     * 只有内容值的展开经过 enter（计入预算、代入形参）；content 参数的原文是普通乐谱，与 `{…}` 一样不计预算
      * unwrap 为 true 时（节点函数的 content 参数），单节点直接解包，其余包成位于展开处的大括号
      */
     expandContent(value: ContentValue | SourceSpan, at: SourceSpan, required = true, unwrap = false): ASTNodeBase | null {
         const from = this.labelableNodes.length;
         try {
-            const sub = this.enter(at, "params" in value ? value.params : undefined);
+            const sub = "kind" in value ? this.enter(at, value.params) : new ParserContext(this);
             sub.parse(value.start, value.end);
             return unwrap && sub.nodes.length === 1
                 ? sub.nodes[0]
@@ -377,9 +374,8 @@ export class ParserContext {
         }
     }
 
-    /** 进入一次调用或展开：新建子上下文，检深度与预算，按需写入形参（同时记下形参名供 quote 快照） */
+    /** 进入一次调用或展开：新建子上下文，计入预算，按需写入形参（同时记下形参名供 quote 快照）；深度不设上限，只受调用栈限制 */
     enter(span: SourceSpan, params?: Record<string, Value>): ParserContext {
-        if (this.scopeDepth >= MAX_EXPANSION_DEPTH) throw Diagnostic.error.ExpansionTooDeep(MAX_EXPANSION_DEPTH, span);
         if (++this.budget.steps > MAX_STEPS) throw Diagnostic.error.BudgetExceeded(MAX_STEPS, span);
         const sub = new ParserContext(this);
         if (params) {
@@ -419,17 +415,15 @@ export class ParserContext {
      * 按参数声明匹配实参并求值，分为两步：
      * 1. 按槽位去重（同槽位后写覆写前写，并将槽位移到表尾，以胜出实参自身的源码顺序求值）；未声明且无 `extraArgs` 的实参报警告并忽略；`raw` 参数原样保留 `CallArgumentInfo`；其余类型的纯空白实参不覆盖已有值。
      * 2. 锁定调用前的 `labelCutoff`（避免同调用内展开的 content 污染 label 参数），仅对每个槽位的胜出实参求值并按其原始键（命名或位置索引）写入，被覆盖的实参不求值也不展开；可选实参失败时退回默认值，不复活被覆盖的实参。
-     *
-     * @param expandContent 为 true（节点函数乐谱调用）时，`content` 槽位直接展开为 `ASTNodeBase`；为 false（用户函数等）时保持未展开的 `ContentValue`。
      */
-    resolveArgs(def: ArgsDef, call: CallInfo, expandContent = false): FunctionArgs {
+    resolveArgs(def: ArgsDef, call: CallInfo): FunctionArgs {
         const args: FunctionArgs = new Map();
         const slots = new Map<string | number, { key: string | number; arg: CallArgumentInfo; type: paramType; required: boolean }>();
         for (let i = 0; i < call.args.length; i++) {
             const arg = call.args[i];
             const name = callArgName(this.source, arg);
             const argDef = resolveArgDef(def, name, i);
-            const type = argDef?.type ?? (def.extraArgs ? (name ? "raw" : def.extraArgs) : undefined);
+            const type = resolveArgType(def, name, i, argDef);
             const key = name ?? i;
             if (type === void 0) {
                 this.diagnostics.push(name
@@ -445,10 +439,7 @@ export class ParserContext {
         }
         const labelCutoff = this.labelableNodes.length;
         for (const { key, arg, type, required } of slots.values()) {
-            const value = type === "raw" ? arg
-                : expandContent && type === "content"
-                    ? this.expandContent(arg.valueSpan, arg.valueSpan, required, true)
-                    : this.parseArgWithType(arg.valueSpan, type, labelCutoff, required);
+            const value = type === "raw" ? arg : this.parseArgWithType(arg.valueSpan, type, labelCutoff, required);
             if (value !== null) args.set(key, value);
         }
         return args;
@@ -490,8 +481,8 @@ export class ParserContext {
                 break;
             }
             case "content":
-                // content 参数一律按乐谱原文打包为 ContentValue（零特例，不进入表达式）
-                return this.quote(r);
+                // content 参数是乐谱中的位置：原文就地展开为节点，不进入表达式；乐谱变量写 @m() 放入（见 ParamValueMap.content）
+                return this.expandContent(r, r, required, true);
             case "label":
                 // 从后向前查找以支持标签覆盖
                 for (let i = (labelCutoff ?? this.labelableNodes.length) - 1; i >= 0; i--) {

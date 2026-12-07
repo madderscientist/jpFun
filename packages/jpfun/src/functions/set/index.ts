@@ -1,9 +1,9 @@
-import { ASTNodeBase, BuiltinFunction, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, paramType, primaryName, resolveSetting, Value } from "../ASTtypes.js";
+import { ASTNodeBase, BuiltinFunction, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, LengthValue, paramType, primaryName, resolveSetting, Value } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { formatLength } from "../../parser/parse-utils/length-utils.js";
 import { ParserContext } from "../../parser/parserContext.js";
-import { IDENT_RE, isContentValue } from "../../parser/evalExpr.js";
+import { IDENT_RE, isContentValue, typeOf } from "../../parser/evalExpr.js";
 import type { CallArgumentInfo } from "../../parser/grammarType.js";
 
 class SetFunction extends ASTFunctionNode {
@@ -95,14 +95,13 @@ class SetFunction extends ASTFunctionNode {
 
     override toString(source: string) {
         return `@set(${Array.from(this.args, ([key, { value, span }]) => {
-            const raw = () => source.slice(span.start, span.end);
+            // 内置函数有 def；@fun 的值有 span，外部注入的函数可能没有，退回右侧原文
+            const fn = value as BuiltinFunction, fnSpan = fn.span ?? span;
             const text = typeof value === "string" ? quoteSourceString(value)
-                : typeof value === "function" || (typeof value === "object" && "evaluate" in value)
-                    ? (value as BuiltinFunction).def ? `@${primaryName((value as BuiltinFunction).def!)}`
-                    : value.span ? source.slice(value.span.start, value.span.end) : raw()
-                : isContentValue(value) ? value.params ? raw() : `{${source.slice(value.start, value.end)}}`
+                : typeOf(value) === "function" ? fn.def ? `@${primaryName(fn.def)}` : source.slice(fnSpan.start, fnSpan.end)
+                : isContentValue(value) ? value.params ? source.slice(span.start, span.end) : `{${source.slice(value.start, value.end)}}`
                 : typeof value !== "object" ? value
-                : formatLength(value);
+                : formatLength(value as LengthValue);
             return `${key}=${text}`;
         }).join(", ")})`;
     }

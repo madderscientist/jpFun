@@ -83,7 +83,7 @@ static override def = {
 | `length` | 试错回落 | `parseLength(text)` 成功（十进制 + 可选 `px` / `em`，如 `80`、`2em`） | 不是长度字面量（如 `@fontsize * 2`、`@gap + 4px`、错写 `10pt`） |
 | `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @n`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
 | `any` / `function` | 总是求值 | 无字面量快路径 | 一律进入；`any` 不查出口类型 |
-| `content` | 永不求值 | 一律 `ctx.quote(r)`（节点调用时由 `resolveArgs` 直接 `expandContent` 展开，零特例） | 永不进入 |
+| `content` | 永不求值 | 直接 `expandContent` 展开为节点（只有节点函数声明 `content` 参数，不产生内容值） | 永不进入 |
 | `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本，找不到抛 `E_UNKNOWN_LABEL` | 永不进入 |
 | `raw` | 原样透传 | `resolveArgs` 直接保留 `CallArgumentInfo`（如 `@set` 与额外命名歌词） | 永不进入 |
 
@@ -139,7 +139,7 @@ interface CallInfo {
 
 求值全部收口在 `evalExpr.ts`（值域、`evalExpr`、`getVariable`、`evalArg`、`invoke`）。`ParserContext` 只通过两个窄入口接入：非字面量参数走 `evalArg`，乐谱中的函数调用经 `parseCallNode` 走 `invoke(this, callNode, true)`。
 
-**统一的错误恢复（`skipArg`）**：`evalArg` 求值/类型校验失败与 `expandContent` 展开失败共用同一套恢复边界——非严格模式下，可选参数记录诊断、回滚本次登记的 `labelableNodes` 并跳过该参数（退回默认值）；必填参数、严格模式和预算错误一律直接抛出，防止被下游缺参错误掩盖真因。
+**统一的错误恢复（`skipArg`）**：`evalArg` 求值/类型校验失败与 `expandContent` 展开失败共用同一套恢复边界——非严格模式下，可选参数记录诊断、回滚本次登记的 `labelableNodes` 并跳过该参数（退回默认值）；必填参数、严格模式、预算与栈耗尽错误一律直接抛出，防止被下游缺参错误掩盖真因。
 
 **语法糖文字隔离**：正文 `"…"`、`L:` 歌词与 `N(…):` 等简写中的名称不经 `parseArgWithType`，直接调用 `parseText` 解码，永不触发求值；显式 `@voice(...)` 的歌词走常规 `extraArgs: "string"`，照常求值。
 
@@ -147,7 +147,7 @@ interface CallInfo {
 
 所有可调用对象统一实现 `Callable { evaluate(ctx, call): Value; span?: SourceSpan }`，由 `typeof value?.evaluate === "function"` 判别，使内置函数与用户函数在求值层完全同构：
 
-- **内置函数（`BuiltinFunction extends Callable`）**：节点函数类与值函数（`@fun`、`@if`）同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（经 `resolveArgs(def, call, true)` 构造节点）；值函数不提供 `parse`，在乐谱中调用时自动走求值路径展开或忽略。
+- **内置函数（`BuiltinFunction extends Callable`）**：节点函数类与值函数（`@fun`、`@if`）同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（经 `resolveArgs(def, call)` 构造节点）；值函数不提供 `parse`，在乐谱中调用时自动走求值路径展开或忽略。
 - **用户函数（`@fun`）**：在 `fun/index.ts` 内部直接构造闭包 `Callable`，`evalExpr.ts` 不感知其内部结构。调用时在其 `evaluate` 内完成 `resolveArgs` 匹配、`argValues` 取值与 `enter(span, bound)` 建子上下文求值，函数体得到的内容值自动拍下本次形参快照。
 
 乐谱与表达式两种语境共用 `invoke` 单次查表分派：
@@ -157,7 +157,9 @@ interface CallInfo {
 | 乐谱 | `parseCallNode` → `invoke(..., true)` | `target.parse` 直接构造节点，不绕道内容值 | 求值后内容经 `expandContent` 展开，非内容值发出 `W_UNUSED_VALUE` 并返回透明占位 `ASTFunctionNode` |
 | 表达式 | `evalExpr` → `invoke(..., false)` | 返回调用原文的惰性 `ContentValue` | 直接返回 `Value` |
 
-**执行预算**：所有用户函数调用与内容展开都经过 `enter`，统一检查嵌套深度（`scopeDepth` 上限 128）与根上下文共享的总步数（上限 10 万），超限时不可降级地终止编译。
+**执行预算**：所有用户函数调用与内容值展开都经过 `enter`，计入根上下文共享的总步数（上限 10 万），拦住“宽而不深”的爆炸式计算；节点函数的 `content` 参数与 `{…}` 一样是普通乐谱，不计步数，也不因深度报错；但所有嵌套共用同一个调用栈，深层乐谱中的元编程可用深度相应减少。
+
+**嵌套深度**：不设固定上限，只受宿主调用栈限制——所有递归都是真实的 JS 递归，无限递归必然耗尽调用栈。栈耗尽（V8/JavaScriptCore 的 `RangeError`、SpiderMonkey 的 `InternalError`，由 `isStackOverflow` 识别）时，由仍有余量的最内层边界转为 `E_EXPANSION_TOO_DEEP`：乐谱嵌套在 `ParserContext.parse`，表达式嵌套在 `evalArg`，AST 建成后的固化与排版在 `pipeline.ts` 兜底，编辑器的 `collectSyntax` 保留已收集的 token。与预算错误一样不可降级，直接终止编译。
 
 解析阶段保存节点结构和参数值，后续的 Lowering、布局与绘制分别处理时间关系和视觉结果。
 
@@ -259,7 +261,7 @@ flowchart TD
     subgraph ScoreBoundary ["乐谱落地边界（仅此处将内容实例化为 ASTNodeBase）"]
         PCN -->|"命中节点函数 target.parse<br/>（含变量传入的内置节点函数）"| NParse["ASTFunctionNode.parse"]
         NParse -->|"call.typed"| NewNode["new Ctor(span, args, ctx, null)"]
-        NParse -->|"普通调用"| RArgsN["resolveArgs(def, call, expandContent=true)<br/>① 按槽位去重保胜出序 → ② 锁定 labelCutoff 求值与展开"]
+        NParse -->|"普通调用"| RArgsN["resolveArgs(def, call)<br/>① 按槽位去重保胜出序 → ② 锁定 labelCutoff 求值与展开"]
         RArgsN -->|"传可选 call?: CallInfo"| NewNode
 
         PCN -->|"Callable（@if / @fun / 用户函数）<br/>或内容变量 ContentValue"| EvalS["target.evaluate(ctx, call) 或取 ContentValue"]
@@ -267,7 +269,7 @@ flowchart TD
         EvalS -->|"其他值 / 未知或不可调用"| Unused["W_UNUSED_VALUE / 诊断<br/>→ 占位 ASTFunctionNode"]
     end
 
-    RArgsN -.->|"content 槽位<br/>直接传 valueSpan, unwrap=true"| Expand["expandContent<br/>enter 检深度与预算并注入 params → sub.parse"]
+    Expand["expandContent → sub.parse<br/>内容值：enter 计入预算并注入 params<br/>参数原文：普通子上下文，同 {…}"]
     ExpScore -.->|"unwrap=false"| Expand
     Expand -.->|"递归进入子上下文"| Start
 
@@ -276,9 +278,9 @@ flowchart TD
         RArgsN -->|"其他类型"| PAT["parseArgWithType(span, type)"]
         PAT -->|"number / boolean / length / string 字面量<br/>（裸内置名如 @text(@note) 保留原文）"| LitVal["直接返回基础值"]
         PAT -->|"label"| FindLbl["按 labelCutoff 查 labelableNodes → ASTFunctionNode"]
-        PAT -->|"content（零特例）"| QuoteLit["ctx.quote(r) → ContentValue"]
         PAT -->|"非字面量 / any / function"| EArg["evalArg → evalExpr<br/>出口校验 typeOf(val) === type"]
     end
+    PAT -.->|"content 原文<br/>unwrap=true"| Expand
 
     subgraph ExprLayer ["表达式求值（evalExpr，产出纯 Value）"]
         EArg --> Bin["binary → unary → primary<br/>数值 / 长度 / 布尔 / 字符串拼接，含短路"]

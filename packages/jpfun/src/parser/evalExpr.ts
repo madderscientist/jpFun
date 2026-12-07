@@ -2,7 +2,7 @@
  * 元编程的求值：值域、表达式、名字、调用都在这里
  * 解析器的入口只有两个：参数不是字面量时 evalArg，乐谱中调用时 invoke(..., true)
  */
-import { Diagnostic } from "../diagnostic.js";
+import { Diagnostic, isStackOverflow } from "../diagnostic.js";
 import type { CallInfo, GrammarCallNode } from "./grammarType.js";
 import type { LengthValue, SourceSpan } from "./types.js";
 import type { ParserContext } from "./parserContext.js";
@@ -26,7 +26,7 @@ export interface ContentValue extends SourceSpan {
 }
 
 export function isContentValue(value: any): value is ContentValue {
-    return value !== null && typeof value === "object" && value.kind === "content" && typeof value.evaluate !== "function";
+    return value?.kind === "content";
 }
 
 /** 表达式与变量的值类型表 */
@@ -55,9 +55,34 @@ export function typeOf(value: any): ValueType {
 
 // 二元运算符，优先级从低到高；同级中较长的写在前面
 const LEVELS = [["||"], ["&&"], ["==", "!="], ["<=", ">=", "<", ">"], ["+", "-"], ["*", "/"]];
+/** 全部运算符（二元与一元 !），双字符的都在前，按顺序找到的就是最长匹配；编辑器着色共用 */
+export const OPERATORS = [...LEVELS.flat(), "!"];
 /** 词：名字、数字、长度、true/false 都是一段连续的字母、数字、_ 和 . */
 const WORD_RE = /[\w.]/;
 const SPACE_RE = /\s/;
+
+/** 从 at 开始的词的结束位置；at 处不是词时返回 at */
+export function wordEnd(source: string, at: number, end: number): number {
+    while (at < end && WORD_RE.test(source[at])) at++;
+    return at;
+}
+
+/**
+ * 表达式中 at 处的 `@`：名字紧跟 `(`，或没有名字（符号别名如 `@-`）时是调用，返回 readCall 的结果（读不出为 null）；
+ * 否则是名字引用，返回名字的结束位置。按词切名字，所以 `@gap-(@d)` 是 `@gap` 减去括号
+ */
+export function readAt(source: string, at: number, end: number): CallInfo | null | number {
+    const nameEnd = wordEnd(source, at + 1, end);
+    return nameEnd === at + 1 || nameEnd < end && source[nameEnd] === "(" ? readCall(source, at, end) : nameEnd;
+}
+
+/** 词字面量：true/false、数字（先按数字，与 M0 的推断一致）、长度；不以数字开头的为 undefined，以数字开头却不是数字或长度的为 null */
+export function parseWord(word: string): boolean | number | LengthValue | null | undefined {
+    if (word === "true" || word === "false") return word === "true";
+    if (!/^\.?\d/.test(word)) return undefined;
+    const value = Number(word);
+    return Number.isNaN(value) ? parseLength(word) : value;
+}
 
 const OPS: Record<string, (x: any, y: any) => any> = {
     "||": (x, y) => x || y, "&&": (x, y) => x && y,
@@ -74,16 +99,11 @@ export function evalExpr(ctx: ParserContext, span: SourceSpan): any {
     /** 大于 0 时处于被短路的一侧：照常检查语法和字面量，但不读名字、不调用、不检查类型 */
     let skip = 0;
 
-    /** 从 at 开始的词的结束位置；at 处不是词时返回 at */
-    const wordEnd = (at: number) => {
-        while (at < end && WORD_RE.test(source[at])) at++;
-        return at;
-    };
     /** 跳过空白（含换行） */
     const space = () => { while (pos < end && SPACE_RE.test(source[pos])) pos++; };
     /** 报告 at 处的词，不是词时报告单个字符 */
     const unexpected = (at = pos) => {
-        const to = Math.max(wordEnd(at), at + 1);
+        const to = Math.max(wordEnd(source, at, end), at + 1);
         return Diagnostic.error.ExprSyntax(source.slice(at, to), { start: at, end: to });
     };
 
@@ -152,16 +172,14 @@ export function evalExpr(ctx: ParserContext, span: SourceSpan): any {
             return ctx.quote({ start: start + 1, end: close });
         }
         if (ch === "@") {
-            // 名字紧跟 ( 是调用；符号别名（如 @-）只能是调用
-            const nameEnd = wordEnd(pos + 1);
-            if (nameEnd === pos + 1 || nameEnd < end && source[nameEnd] === "(") {
-                const call = readCall(source, pos, end);
-                if (!call) throw unexpected();
-                checkCall(call);
-                pos = call.span.end;
-                return skip ? undefined : invoke(ctx, call, false);
+            const read = readAt(source, pos, end);
+            if (read === null) throw unexpected();
+            if (typeof read !== "number") {
+                checkCall(read);
+                pos = read.span.end;
+                return skip ? undefined : invoke(ctx, read, false);
             }
-            pos = nameEnd;
+            pos = read;
             if (skip) return undefined;
             const name = source.slice(start + 1, pos);
             const value = getVariable(ctx, name) ?? ctx.functions.get(name.toLowerCase());
@@ -169,17 +187,12 @@ export function evalExpr(ctx: ParserContext, span: SourceSpan): any {
             return value;
         }
         // 剩下的只能是词；其他字符（如 #、=）为空词，报语法错误
-        pos = wordEnd(pos);
-        const word = source.slice(start, pos);
-        if (word === "true" || word === "false") return word === "true";
-        if (!/^\.?\d/.test(word)) throw unexpected(start);
-        // 与 M0 的推断一致：先按数字，再按长度
-        const value = Number(word);
-        if (Number.isFinite(value)) return value;
-        if (!Number.isNaN(value)) throw Diagnostic.error.InvalidResult({ start, end: pos });
-        const length = parseLength(word);
-        if (!length) throw Diagnostic.error.InvalidLength(word, { start, end: pos });
-        return length;
+        pos = wordEnd(source, pos, end);
+        const word = source.slice(start, pos), value = parseWord(word);
+        if (value === undefined) throw unexpected(start);
+        if (value === null) throw Diagnostic.error.InvalidLength(word, { start, end: pos });
+        if (value === Infinity) throw Diagnostic.error.InvalidResult({ start, end: pos });
+        return value;
     };
 
     // 必须消费整个区间，如 `1 2` 剩下的 2 报错
@@ -237,7 +250,8 @@ export function evalArg(ctx: ParserContext, span: SourceSpan, type: paramType, r
     try {
         value = evalExpr(ctx, span);
     } catch (e) {
-        return ctx.skipArg(e, required);
+        // 表达式嵌套（括号、用户函数递归）只受调用栈限制，栈耗尽时在仍有余量的最内层参数处转为诊断
+        return ctx.skipArg(isStackOverflow(e) ? Diagnostic.error.ExpansionTooDeep(span) : e, required);
     }
     if (type === "any") return value;
     const t = typeOf(value);
