@@ -262,3 +262,15 @@ test("CanvasTextMeasurer 用绘制时的同一份字体串测量", () => {
     measurer.clearCache();
     assert(measurer.measureText("abc", style).w === 5, "refreshed widths retain the minimum width clamp");
 });
+
+test("CanvasTextMeasurer 超出容量时淘汰最久未用的宽度", () => {
+    const measured: string[] = [];
+    const context = {
+        font: "",
+        measureText: (text: string) => (measured.push(text), { width: 40 }),
+    } as unknown as CanvasRenderingContext2D;
+    const measurer = new CanvasTextMeasurer(context, 2);
+    for (const text of ["a", "b", "a", "c", "a", "b"]) measurer.measureText(text, { fontSize: 20 });
+    deepStrictEqual(measured, ["a", "b", "c", "b"],
+        "a cache hit must refresh recency, so inserting c evicts b and keeps a");
+});

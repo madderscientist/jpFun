@@ -192,7 +192,10 @@ export const defaultTextMeasurer = new DefaultTextMeasurer();
 export class CanvasTextMeasurer implements TextMeasurer {
     private readonly widths = new Map<string, number>();
 
-    constructor(private readonly context: CanvasRenderingContext2D) { }
+    constructor(
+        private readonly context: CanvasRenderingContext2D,
+        private readonly maxEntries = 4096,
+    ) { }
 
     /**
      * 字体名称不变但实际资源变化时调用，例如 Web 字体加载完成后，旧缓存仍是回退字体的宽度。
@@ -209,8 +212,10 @@ export class CanvasTextMeasurer implements TextMeasurer {
         if (width === undefined) {
             this.context.font = font;
             width = this.context.measureText(text).width;
-            this.widths.set(key, width);
-        }
+            if (this.widths.size >= this.maxEntries) this.widths.delete(this.widths.keys().next().value!);
+        } else this.widths.delete(key);
+        // Map 按插入顺序迭代：重新插入把本条移到队尾，队首即最久未用的条目
+        this.widths.set(key, width);
         return {
             w: Math.max(width, style.fontSize * 0.25),
             h: style.fontSize,

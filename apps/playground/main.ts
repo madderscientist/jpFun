@@ -573,6 +573,12 @@ window.addEventListener("beforeprint", () => {
     else preview.clearPrint();
 });
 window.addEventListener("afterprint", preview.clearPrint);
+// 字体加载前缓存的是回退字体宽度，需清缓存并重排；排版等待中或已失败时交给下次编译
+document.fonts.addEventListener("loadingdone", event => {
+    if (event.fontfaces.length === 0) return;
+    textMeasurer.clearCache();
+    if (latestCompiled) compileAndRender();
+});
 
 updateSourceSize();
 compileAndRender();

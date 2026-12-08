@@ -77,7 +77,9 @@ textMeasurer.clearCache();
 const compiled = compileScore(source, { textMeasurer });
 ```
 
-等待实际使用的字体和字重全部可用后清缓存，再绘制 `compiled.layout`。清缓存使旧的回退字体宽度失效；仅重绘旧 layout 不会重测。SVG 显示端也必须能访问相同字体。测量器仍保留 em 高度与 baseline 约定，不改用平台墨迹包围盒。
+等待实际使用的字体和字重全部可用后清缓存，再绘制 `compiled.layout`。清缓存使旧的回退字体宽度失效；仅重绘旧 layout 不会重测。字体可能在页面运行中才加载完成时，可监听 `document.fonts` 的 `loadingdone` 事件，清缓存后重新编译。SVG 显示端也必须能访问相同字体。测量器仍保留 em 高度与 baseline 约定，不改用平台墨迹包围盒。
+
+宽度缓存按最近使用淘汰，默认保留 4096 条，可通过构造函数第二个参数调整。长期复用同一个测量器时，逐字输入产生的中间文本不会无限累积。
 
 升降号等固定图形则由所属函数保存尺寸和局部 `PathCommand`，再通过 `drawPath` 绘制。例如，note 的升降号定义在 `packages/jpfun/src/functions/note/accidentals.ts`。
 
