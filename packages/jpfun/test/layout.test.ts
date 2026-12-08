@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { GraceTemporal } from "../src/functions/grace/index.js";
 import { getLayoutBounds, layoutDocument } from "../src/layout/engine.js";
+import { chooseLineBreaks } from "../src/layout/lineBreak.js";
 import { isLayoutAttachment, type LayoutAttachment } from "../src/layout/types.js";
 import { ANCHOR_KEY, isVisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
@@ -298,6 +299,16 @@ test("整段超宽退回邻行对齐时，相邻的相同行共用对齐窗口",
     const [first, second] = [1, 2].map(line => barAnchors(layout, line));
     assert(sameXs(first, second),
         `内容相同的中间两行小节线应对齐: ${first} vs ${second}`);
+});
+
+test("chooseLineBreaks 按全局失衡最小选择断点，并处理超宽单段、空段、首行起点与续行前缀", () => {
+    const segs = (widths: number[], x = 0) => widths.map(w => w < 0 ? { left: Infinity, right: -Infinity } : { left: x, right: x += w });
+    deepStrictEqual(chooseLineBreaks([], 400), []);
+    deepStrictEqual(chooseLineBreaks(segs([200]), 400), []);
+    deepStrictEqual(chooseLineBreaks(segs([200, 200, 200, 200]), 400), [1]);
+    deepStrictEqual(chooseLineBreaks(segs([200, 600, -1, 200]), 400), [0, 1]);
+    deepStrictEqual(chooseLineBreaks(segs([100, 100, 100, 100]), 1000, { maxSegments: 2 }), [1]);
+    deepStrictEqual(chooseLineBreaks(segs([200, 200, 200], 120), 400, { originLeft: 0, continuationPrefix: 120 }), [0, 1]);
 });
 
 test("强制换页两侧的行不参与彼此的小节线对齐", () => {

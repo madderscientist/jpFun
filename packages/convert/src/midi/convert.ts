@@ -8,7 +8,7 @@
  *
  * MIDI 字节解析不属于 core；这里接收的是 midi.js 已解析好的 JSON。
  */
-import { DEFAULT_BPM, DEFAULT_PROGRAM, SHARP_NOTE_NAMES as ABSOLUTE_NAMES, quoteSourceString } from "jpfun";
+import { DEFAULT_BPM, DEFAULT_PROGRAM, SHARP_NOTE_NAMES as ABSOLUTE_NAMES, quoteSourceString, type chooseLineBreaks } from "jpfun";
 import type { MidiJson, MidiJsonNote, MidiJsonTrack } from "./json.js";
 import { identifyTriplets, type TripletMark } from "./triplet.js";
 import { attachAbove, renderAbsolutePitch, renderHead, renderRelativePitch, renderSystems, type PitchMode } from "../source.js";
@@ -34,6 +34,7 @@ export interface MidiLayoutCapability {
             }[];
         };
     };
+    chooseLineBreaks: typeof chooseLineBreaks;
     anchorKey: number;
     page: { width: number; marginLeft: number; marginRight: number };
 }
@@ -87,9 +88,6 @@ interface ConvertedTrack {
 }
 
 const DEFAULT_TIME_SIGNATURE = [4, 4] as const;
-const AUTO_LINE_TARGET_RATIO = 1.03;
-const AUTO_LINE_LIMIT_RATIO = 1.25;
-const AUTO_LINE_UNDERFILL_PENALTY = 4;
 const AUTO_LINE_MAX_BARS = 8;
 
 function expectSafeInteger(value: number, name: string, min = 0, max = Number.MAX_SAFE_INTEGER) {
@@ -362,43 +360,10 @@ function automaticLineBreaks(
     }
     const contentWidth = capability.page.width
         - capability.page.marginLeft - capability.page.marginRight;
-    const targetWidth = contentWidth * AUTO_LINE_TARGET_RATIO;
-    const limitWidth = contentWidth * AUTO_LINE_LIMIT_RATIO;
-    // best[end] 保存排完前 end 个小节的最小累计失衡和上一断点
-    const best: { imbalance: number; previous: number }[] = [
-        { imbalance: 0, previous: -1 },
-    ];
-    for (let end = 1; end <= bars.length; end++) {
-        let choice: typeof best[number] | undefined;
-        // 向前枚举当前行起点，只保留宽度和最大小节数允许的候选
-        for (let start = end - 1; start >= Math.max(0, end - AUTO_LINE_MAX_BARS); start--) {
-            let left = Infinity;
-            let right = -Infinity;
-            for (let measure = start; measure < end; measure++) {
-                left = Math.min(left, measureBounds[measure].left);
-                right = Math.max(right, measureBounds[measure].right);
-            }
-            const width = right - left;
-            if (width > limitWidth && start < end - 1) continue;
-            const before = best[start];
-            if (!before) continue;
-            const difference = width - targetWidth;
-            const candidate = {
-                imbalance: before.imbalance + difference ** 2
-                    * (width < contentWidth ? AUTO_LINE_UNDERFILL_PENALTY : 1),
-                previous: start,
-            };
-            if (!choice || candidate.imbalance < choice.imbalance) choice = candidate;
-        }
-        best[end] = choice!;
-    }
-
-    // 从终点沿 previous 回溯得到全局最优断点
-    const lineBreaks = new Set<number>();
-    for (let end = bars.length; best[end].previous > 0; end = best[end].previous) {
-        lineBreaks.add(bars[best[end].previous - 1]);
-    }
-    return lineBreaks;
+    return new Set(
+        capability.chooseLineBreaks(measureBounds, contentWidth, { maxSegments: AUTO_LINE_MAX_BARS })
+            .map(index => bars[index]),
+    );
 }
 
 function itemHead(

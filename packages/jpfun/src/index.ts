@@ -81,6 +81,7 @@ export {
     type PageStart,
 } from "./layout/page.js";
 export * from "./layout/engine.js";
+export * from "./layout/lineBreak.js";
 export * from "./layout/path.js";
 export * from "./layout/range.js";
 

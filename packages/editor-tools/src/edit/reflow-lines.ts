@@ -21,6 +21,7 @@ import {
     VoiceNameTemporal,
     VoicesFunction,
     callArgName,
+    chooseLineBreaks,
     compileScore,
     findClosingQuote,
     markdownToggles,
@@ -716,30 +717,6 @@ function guardSugar(rendered: string, block: MergedBlock, src: string, masked: s
     return `${lead}${rendered}${trail}`;
 }
 
-function chooseAutoWidthCuts(segBounds: readonly { left: number; right: number }[], originLeft: number, contPrefix: number, contentW: number): number[] {
-    const n = segBounds.length;
-    if (n <= 1) return [];
-    const target = contentW * 1.03, limit = contentW * 1.25;
-    const best: { cost: number; prev: number }[] = [{ cost: 0, prev: -1 }];
-
-    for (let end = 1; end <= n; end++) {
-        let pick: { cost: number; prev: number } | undefined, single: { cost: number; prev: number } | undefined;
-        for (let start = end - 1; start >= Math.max(0, end - 16); start--) {
-            let l = Infinity, r = -Infinity;
-            for (let m = start; m < end; m++) { l = Math.min(l, segBounds[m].left); r = Math.max(r, segBounds[m].right); }
-            const w = start === 0 ? (Number.isFinite(r) ? Math.max(0, r - originLeft) : 0) : (Number.isFinite(l) ? Math.max(0, r - l) : 0) + contPrefix;
-            const d = w - target;
-            const cand = { cost: best[start].cost + d * d * (w < contentW ? 4 : 1), prev: start };
-            if (start === end - 1) single = cand;
-            if (w <= limit && (!pick || cand.cost < pick.cost)) pick = cand;
-        }
-        best[end] = pick ?? single!;
-    }
-    const chosen: number[] = [];
-    for (let end = n; best[end].prev > 0; end = best[end].prev) chosen.push(best[end].prev - 1);
-    return chosen.reverse();
-}
-
 export function reflowLineBreaks(source: string, compiled: CompileScoreResult, options: ReflowLineBreaksOptions = {}): SourceEdit[] {
     const err = compiled.diagnostics.find(d => d instanceof ErrorDiagnostic);
     if (err) throw err;
@@ -821,7 +798,7 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
             const repAny = b.repGroups || b.voices.some(v => v.repName || v.lyrics.some(l => l.repName));
             const firstLeft = segBounds.find(sb => Number.isFinite(sb.left))?.left ?? originLeft;
             const contPrefix = repAny ? Math.max(0, firstLeft - originLeft) : (b.voices.length > 1 ? b.braceSpace + b.fontSize * 0.45 : 0);
-            chosen[i] = chooseAutoWidthCuts(segBounds, originLeft, contPrefix, contentW);
+            chosen[i] = chooseLineBreaks(segBounds, contentW, { originLeft, continuationPrefix: contPrefix });
         });
     }
 
