@@ -1,7 +1,6 @@
 import {
-    DEFAULT_BPM,
     DEFAULT_PROGRAM,
-    type PlaybackNoteOnEvent,
+    performanceTimeToSeconds,
     type PlaybackPlan,
 } from "jpfun";
 import { constrain, loadClassicScript } from "./platform.js";
@@ -63,41 +62,29 @@ function audioContextConstructor() {
 }
 
 function notesOf(plan: PlaybackPlan): ScheduledNote[] {
-    const active = new Map<number, { event: PlaybackNoteOnEvent; start: number; program: number }>();
+    const active = new Map<number, ScheduledNote>();
     const notes: ScheduledNote[] = [];
     const programs = new Map<number, number>();
-    let scoreTime = 0;
-    let seconds = 0;
-    let bpm = DEFAULT_BPM;
     for (const event of plan.events) {
-        const at = event.at.toNumber();
-        seconds += (at - scoreTime) * 60 / bpm;
-        scoreTime = at;
-        if (event.kind === "tempo") {
-            bpm = event.bpm;
-            continue;
-        }
         if (event.kind === "program-change") {
             programs.set(event.track, event.program);
-            continue;
+        } else if (event.kind === "note-on") {
+            active.set(event.noteId, {
+                start: performanceTimeToSeconds(plan.events, event.at.toNumber()),
+                end: 0,
+                track: event.track,
+                midi: event.midi,
+                velocity: event.velocity,
+                program: programs.get(event.track) ?? DEFAULT_PROGRAM,
+                percussion: event.percussion,
+            });
+        } else if (event.kind === "note-off") {
+            const note = active.get(event.noteId);
+            if (!note) continue;
+            active.delete(event.noteId);
+            note.end = performanceTimeToSeconds(plan.events, event.at.toNumber());
+            notes.push(note);
         }
-        if (event.kind === "note-on") {
-            active.set(event.noteId, { event, start: seconds, program: programs.get(event.track) ?? DEFAULT_PROGRAM });
-            continue;
-        }
-        if (event.kind !== "note-off") continue;
-        const started = active.get(event.noteId);
-        if (!started) continue;
-        active.delete(event.noteId);
-        notes.push({
-            start: started.start,
-            end: seconds,
-            track: started.event.track,
-            midi: started.event.midi,
-            velocity: started.event.velocity,
-            program: started.program,
-            percussion: started.event.percussion,
-        });
     }
     notes.sort((left, right) => left.start - right.start);
     return notes;
