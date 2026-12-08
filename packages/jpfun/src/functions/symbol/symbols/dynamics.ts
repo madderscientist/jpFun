@@ -152,18 +152,16 @@ const P_WEIGHT = 0.79341;
 const P_VELOCITIES = [49, 33, 16, 10, 5, 1] as const;
 const F_VELOCITIES = [96, 112, 126, 127] as const;
 
-/** 力度记号的 onTimeState → 力度；符号节点直接引用定义里的回调，因而可按引用识别 */
-const markVelocities = new WeakMap<NonNullable<SymbolDefinition["onTimeState"]>, number>();
+/** 力度记号的 onTimeState 上挂力度值；符号节点直接引用定义里的回调，因而可按引用识别 */
+const DYNAMIC_VELOCITY = Symbol("dynamic.velocity");
 
 /** 节点是力度记号时返回它设置的力度 */
 export function dynamicMarkVelocity(node: TemporalNodeBase): number | undefined {
-    const onTimeState = node.onTimeState as SymbolDefinition["onTimeState"];
-    return onTimeState && markVelocities.get(onTimeState);
+    return (node.onTimeState as { [DYNAMIC_VELOCITY]?: number } | undefined)?.[DYNAMIC_VELOCITY];
 }
 
 function dynamic(name: string, velocity: number, description: string): SymbolDefinition {
-    const onTimeState = (state: TimeState) => { state.velocity = velocity; };
-    markVelocities.set(onTimeState, velocity);
+    const onTimeState = Object.assign((state: TimeState) => { state.velocity = velocity; }, { [DYNAMIC_VELOCITY]: velocity });
     let dx = 0;
     const shapes = Array.from(name, (letter, index) => {
         const shape = { path: GLYPHS[letter], style: INK, dx };

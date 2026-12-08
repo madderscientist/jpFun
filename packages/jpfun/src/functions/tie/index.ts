@@ -23,29 +23,25 @@ import type {
 } from "../../playback/types.js";
 import type { Track } from "../../lowering/track.js";
 
-/** 被 @tie 引用过的端点 → 其上各连音线的最大弧高；播放也只索引这些端点，避免为全谱无关音符分配数组与 Map 节点 */
-const tieEndpoints = new WeakMap<TemporalNodeBase, number>();
-const notesByOriginNode = new WeakMap<
-    readonly Readonly<PlaybackNote>[],
-    Map<TemporalNodeBase, Readonly<PlaybackNote>[]>
->();
+/** 挂在连音线端点上的最大弧高，同时标记 prepareLayout 已注入留白，播放也借此只索引端点 */
+const TIE_PEAK = Symbol("tie.peak");
+const TIE_NOTES = Symbol("tie.notes");
 
 function endpointNotes(
-    notes: readonly Readonly<PlaybackNote>[],
-    endpoint: VisualTemporalNode,
+    context: PlaybackRelationContext & { [TIE_NOTES]?: Map<TemporalNodeBase, Readonly<PlaybackNote>[]> },
+    endpoint: VisualTemporalNode
 ): readonly Readonly<PlaybackNote>[] {
-    let index = notesByOriginNode.get(notes);
+    let index = context[TIE_NOTES];
     if (!index) {
-        index = new Map();
-        for (const note of notes) {
+        index = context[TIE_NOTES] = new Map();
+        for (const note of context.notes) {
             for (const { node } of note.origins) {
-                if (!tieEndpoints.has(node)) continue;
+                if (!(TIE_PEAK in node)) continue;
                 const group = index.get(node);
                 if (group) group.push(note);
                 else index.set(node, [note]);
             }
         }
-        notesByOriginNode.set(notes, index);
     }
     return index.get(endpoint) ?? [];
 }
@@ -152,9 +148,9 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     ) {
         // 跨轨弧线必然穿过两轨之间，加高端点留空只会撑开轨距，因此只有同轨连音线按显式弧高留空
         const fixed = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
-        for (const endpoint of endPoints) {
-            const peak = tieEndpoints.get(endpoint);
-            tieEndpoints.set(endpoint, Math.max(peak ?? 0, fixed || endpoint.ast.size * AUTO_HEIGHT_RATIO));
+        for (const endpoint of endPoints as (VisualTemporalNode & { [TIE_PEAK]?: number })[]) {
+            const peak = endpoint[TIE_PEAK];
+            endpoint[TIE_PEAK] = Math.max(peak ?? 0, fixed || endpoint.ast.size * AUTO_HEIGHT_RATIO);
             if (peak !== undefined) continue;
             const prepareLayout = endpoint.prepareLayout;
             endpoint.prepareLayout = context => {
@@ -169,7 +165,7 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
                 // 上方留空使用没有 paint 的纯留白 decoration，以实现 tie 的避让效果，且 box 会忽略纯留白
                 // 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度，弧高取该端点上各连音线的最大值
                 endpoint.decorations.push({
-                    above: { order: 200, height: size * 0.1 + 4 * t * (1 - t) * tieEndpoints.get(endpoint)! },
+                    above: { order: 200, height: size * 0.1 + 4 * t * (1 - t) * endpoint[TIE_PEAK]! },
                 });
             };
         }
@@ -183,12 +179,12 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
      */
     applyPlayback(context: PlaybackRelationContext) {
         // 整体端点可能包含和弦多个成员或多遍访问，每个首段分别寻找自己的连接链。
-        for (const head of endpointNotes(context.notes, this.endPoints[0])) {
+        for (const head of endpointNotes(context, this.endPoints[0])) {
             let previous = head;
             // 按显式端点顺序延续；某一端点没有相接音段就停止，不能跨过缺口连接。
             for (let index = 1; index < this.endPoints.length; index++) {
                 // connect 同时认领候选：配对冲突时继续找其他成员，重复声明可复用原配对。
-                const next = endpointNotes(context.notes, this.endPoints[index]).find(note => note !== previous
+                const next = endpointNotes(context, this.endPoints[index]).find(note => note !== previous
                     && note.track === previous.track
                     && note.midi === previous.midi
                     && note.percussion === previous.percussion

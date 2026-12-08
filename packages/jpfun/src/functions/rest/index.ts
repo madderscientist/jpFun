@@ -14,7 +14,8 @@ import { ANCHOR_KEY, isVisualTemporalNode, TemporalNodeBase, type TimeState, typ
 
 // 同刻状态先固化，休止只与休止合列，普通音符随后进入
 const REST_KEY = Number.MAX_VALUE;
-const restsByHost = new WeakMap<TimeLineEvent, RestTemporal>();
+const REST_HOST = Symbol("rest.host");
+type RestHost = { [REST_HOST]?: RestTemporal };
 
 class RestFunction extends ASTFunctionNode {
     static override def = {
@@ -109,13 +110,13 @@ class RestFunction extends ASTFunctionNode {
                 if (node.T.compare(0) > 0) {
                     const onset = onsets.get(node);
                     const before = previous.get(node.track);
-                    if (before && restsByHost.has(before)
+                    if (before && (before as RestHost)[REST_HOST]
                         && onset?.ast instanceof ASTFunctionNode && onset.ast.callName === "dash") {
                         throw new ErrorDiagnostic("E_REST_SUSTAIN", "增时线不能延续整小节休止", onset.ast.sourceSpan);
                     }
                     previous.set(node.track, node);
                 }
-                const rest = restsByHost.get(node);
+                const rest = (node as RestHost)[REST_HOST];
                 if (rest && (!longest || rest.T.compare(longest.T) > 0)) longest = rest;
             }
             if (!longest) continue;
@@ -153,7 +154,7 @@ class RestTemporal extends TemporalNodeBase {
         super();
         this.ast = ast;
         this.mergeKey = REST_KEY;
-        restsByHost.set(this, this);
+        (this as RestHost)[REST_HOST] = this;
         this.initLayoutBox();
         this.textStyle = { fontSize: ast.size, fontFamily: ast.font, fontWeight: ast.weight, textAlign: "center" };
     }
@@ -168,11 +169,10 @@ class RestTemporal extends TemporalNodeBase {
         }
         this.measureDuration.copyFrom(measure);
         this.T.copyFrom(measure).mul(this.ast.count);
-        const host = this.rootHost;
+        const host: TemporalNodeBase & RestHost = this.rootHost;
         // 只登记全局休止宿主的同轨成员，私有倚音不接管宿主。
-        if (host.mergeKey === REST_KEY && this.track === host.track) {
-            const rest = restsByHost.get(host);
-            if (!rest || this.order < rest.order) restsByHost.set(host, this);
+        if (host.mergeKey === REST_KEY && this.track === host.track && (!host[REST_HOST] || this.order < host[REST_HOST].order)) {
+            host[REST_HOST] = this;
         }
         return this.T;
     }
@@ -215,7 +215,7 @@ class RestTemporal extends TemporalNodeBase {
                     const left = columns[i][row];
                     const right = columns[i + 1][row];
                     // 右侧留隙已在休止盒内，只给左侧补同样的墨迹间距
-                    const rest = restsByHost.get(right.time);
+                    const rest = (right.time as RestHost)[REST_HOST];
                     const gap = rest ? rest.ast.size * 0.25 : 0;
                     distance = Math.max(distance, left.WR + right.WL + gap);
                 }

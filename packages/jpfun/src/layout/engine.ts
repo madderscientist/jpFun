@@ -122,12 +122,13 @@ interface ExtentRange extends Extent {
 const ROW_GAP_RATIO = 0.75;
 
 // 装饰边界是本轮排列结果，不作为主体上的第二套空间协议
-const decorationExtents = new WeakMap<LayoutHost, Extent & { contentTop: number }>();
+const DECORATION_EXTENT = Symbol("layout.decorationExtent");
+type DecoratedHost = LayoutHost & { [DECORATION_EXTENT]?: Extent & { contentTop: number } };
 
 /** 内容边界不含纯留白，完整占用还包含装饰预留的上下空间 */
 export function getLayoutBounds(host: LayoutHost, contentOnly = false): Rect {
     const { box } = host;
-    const extent = decorationExtents.get(host);
+    const extent = (host as DecoratedHost)[DECORATION_EXTENT];
     if (!extent) return box;
     const top = contentOnly ? extent.contentTop : extent.top;
     const bottom = contentOnly ? 0 : extent.bottom;
@@ -177,7 +178,7 @@ export function unionLayoutBoxes(target: Rect, boxes: Iterable<Rect>): boolean {
  */
 export function prepareLayoutHost(node: VisualTemporalNode, context: LayoutPrepareContext) {
     node.springConfig = {};
-    if (node.decorations) decorationExtents.delete(node);
+    if (DECORATION_EXTENT in node) (node as DecoratedHost)[DECORATION_EXTENT] = undefined;
     node.decorations = [];
     node.ports = {};
     node.box.x = node.box.y = 0;
@@ -434,7 +435,7 @@ function arrangeDecorations(node: VisualTemporalNode) {
     node.box.h = contentBottom;
     const extraBottom = Math.max(0, bottom - contentBottom);
     if (top !== 0 || extraBottom !== 0) {
-        decorationExtents.set(node, { top, bottom: extraBottom, contentTop });
+        (node as DecoratedHost)[DECORATION_EXTENT] = { top, bottom: extraBottom, contentTop };
     }
 }
 
@@ -1063,8 +1064,8 @@ function measureAttachmentPass(
 }
 
 /** 主体完整占用相对盒顶的上沿与高度；调用方各自换算到轴局部或行坐标，不必创建全局矩形 */
-function hostSpan(host: LayoutHost) {
-    const decoration = decorationExtents.get(host);
+function hostSpan(host: DecoratedHost) {
+    const decoration = host[DECORATION_EXTENT];
     const top = decoration?.top ?? 0;
     return { top, height: host.box.h - top + (decoration?.bottom ?? 0) };
 }

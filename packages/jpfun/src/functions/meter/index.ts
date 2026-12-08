@@ -19,19 +19,17 @@ import {
 } from "../ASTtypes.js";
 
 // 同一执行位置只关闭一次旧小节，保留最终拍号和最后源码边界
-const changesByPosition = new WeakMap<TemporalNodeBase, {
-    start: number; end: number; meter: MeterFunction;
-}>();
+const METER_CHANGE = Symbol("meter.change");
+type MeterPosition = TemporalNodeBase & { [METER_CHANGE]?: { start: number; end: number; meter: MeterFunction } };
 
 export function meterChangeAt(node: TemporalNodeBase): MeterFunction | undefined {
-    return changesByPosition.get(node)?.meter;
+    return (node as MeterPosition)[METER_CHANGE]?.meter;
 }
 
 function recordMeasureChange(node: TemporalNodeBase, meter: MeterFunction) {
-    const position = node.rootHost;
+    const position = node.rootHost as MeterPosition;
     const span = node.ast.sourceSpan;
-    let change = changesByPosition.get(position);
-    if (!change) changesByPosition.set(position, change = { start: span.start, end: span.end, meter });
+    const change = position[METER_CHANGE] ??= { start: span.start, end: span.end, meter };
     change.end = span.end;
     change.meter = meter;
 }
@@ -135,7 +133,7 @@ class MeterFunction extends ASTFunctionNode {
         for (const column of result.columns) {
             const time = column.t;
             for (let i = 0; i < column.length; i++) {
-                const change = changesByPosition.get(column[i]);
+                const change = (column[i] as MeterPosition)[METER_CHANGE];
                 if (!change) continue;
                 closeMeasure(time, change.start);
                 active = change.meter;
