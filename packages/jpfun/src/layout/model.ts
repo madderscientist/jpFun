@@ -21,11 +21,17 @@ export interface LayoutElement {
     // 求解器内部使用的状态属性
     WL: number;     // 左物理宽度
     WR: number;     // 右物理宽度
-    margin_L: number;   // 无约束弹簧长度
+    margin_L: number;   // 无约束弹簧长度 要求非负
     margin_R: number;
 }
 
 const MIN_DURATION = 0.01;
+const REGULARIZATION_LAMBDA = 1e-8;
+const ARMIJO_C1 = 1e-4;
+const MAX_LINE_SEARCH_STEPS = 12;
+
+/** 串联刚度，两端均为 0 时取 0 */
+const series = (a: number, b: number) => a * b / (a + b) || 0;
 
 /**
  * 原地补齐全部弹簧属性
@@ -95,7 +101,7 @@ function fillPlaceholders(columns: LayoutElement[][], F: number = DEFAULT_F): {
     for (const col of columns) {
         if (col.length === 0) continue;
 
-        const sortedCol = Array(col.length);
+        const sortedCol = new Array<LayoutElement>(Math.max(rows, col.length));
         mat.push(sortedCol);
 
         let maxLeft = 0;
@@ -131,7 +137,7 @@ function fillPlaceholders(columns: LayoutElement[][], F: number = DEFAULT_F): {
                     x: 0, w: 0, anchor: 0
                 }, {
                     // 后面不会修改，所以直接引用
-                    t: colTime, T: new Fraction(1), track: rowId[0]
+                    t: colTime, T: Fraction.ONE, track: rowId[0]
                 }, F);
             }
         }
@@ -139,65 +145,11 @@ function fillPlaceholders(columns: LayoutElement[][], F: number = DEFAULT_F): {
 }
 
 //==== 物理模拟 ====
-interface ForceStiffnessResult {
-    force: number;
-    stiffness: number;  // 等效弹簧的刚度，是力的梯度
-}
-
-// 串联弹簧力学解析
-function calcPairForceAndStiffness(el: LayoutElement, er: LayoutElement, xl: number, xr: number): ForceStiffnessResult {
-    const dis_eff = (xr - xl) - el.WR - er.WL;
-    const m0_total = el.margin_R + er.margin_L;
-    if (dis_eff >= m0_total) return { force: 0, stiffness: 0 };
-
-    // 计算等效弹簧参数
-    const k_R1 = el.config.beta_R / el.duration_R;
-    const k_L2 = er.config.beta_L / er.duration_L;
-    const K_normal = (k_R1 * k_L2) / (k_R1 + k_L2);
-
-    let force, stiffness;
-    if (dis_eff < 0) {
-        const K_overlap = (el.config.mu_R * er.config.mu_L) / (el.config.mu_R + er.config.mu_L);
-        force = K_normal * m0_total - K_overlap * dis_eff;  // 重合前的最大力+重合后的线性增长力
-        stiffness = K_overlap;
-    } else {
-        const dl = m0_total - dis_eff;
-        force = K_normal * dl;
-        stiffness = K_normal;
-    } return { force, stiffness };
-}
-
-function calcLeftWall(e: LayoutElement, x: number, crossPunish: number = DEFAULT_CROSS_PUNISH): ForceStiffnessResult {
-    const dis = x - e.WL;
-    const m0 = e.margin_L;
-    if (dis >= m0) return { force: 0, stiffness: 0 };
-
-    const k = e.config.beta_L / e.duration_L;
-    if (dis >= 0) return { force: k * (m0 - dis), stiffness: k };
-
-    const stiffness = e.config.mu_L * crossPunish;
-    const force = e.config.alpha_L * e.config.beta_L - stiffness * dis;
-    return { force, stiffness };
-}
-
-function calcRightWall(e: LayoutElement, x: number, limit: number, crossPunish: number = DEFAULT_CROSS_PUNISH): ForceStiffnessResult {
-    const dis = limit - (x + e.WR);
-    const m0 = e.margin_R;
-    if (dis >= m0) return { force: 0, stiffness: 0 };
-
-    const k = e.config.beta_R / e.duration_R;
-    if (dis >= 0) return { force: k * (m0 - dis), stiffness: k };
-
-    const stiffness = e.config.mu_R * crossPunish;
-    const force = e.config.alpha_R * e.config.beta_R - stiffness * dis;
-    return { force, stiffness };
-}
-
 /**
  * 求解器运行参数
  */
 export interface SolverOptions {
-    damping?: number;      // 阻尼系数（默认 0.6）
+    damping?: number;      // 初始步长系数（默认 1.0，势能未下降时自动回溯）
     maxIter?: number;      // 最大迭代步数（默认 100）
     eps?: number;          // 收敛阈值（默认 1e-2）
     crossPunish?: number;  // 穿墙惩罚
@@ -206,7 +158,7 @@ export interface SolverOptions {
 
 function normalizeSolverOptions(options: SolverOptions): Required<SolverOptions> {
     return {
-        damping: options.damping ?? 0.6,
+        damping: options.damping ?? 1,
         maxIter: options.maxIter ?? 100,
         eps: options.eps ?? 1e-2,
         crossPunish: options.crossPunish ?? DEFAULT_CROSS_PUNISH,
@@ -256,79 +208,140 @@ function solveHorizontal(
         }
         X[c] = x;
     }
-    let x0 = row_x.reduce((a, b) => Math.max(a, b), 0); // 预排列后的总宽度
-
+    let x0 = 0; // 预排列后的总宽度
+    for (let r = 0; r < rows; r++) if (row_x[r] > x0) x0 = row_x[r];
     if (x0 <= limit) return true;   // 空间充足，无需迭代
     // 如果预排列就已经超出限制了，则直接等比压缩到限制范围内
-    x0 = limit / x0;
-    for (let c = 0; c < numCols; c++) X[c] *= x0;
+    const scale = limit / x0;
+    for (let c = 0; c < numCols; c++) X[c] *= scale;
 
-    const F_vec = new Float64Array(numCols);
-    // 各声部共享列坐标，刚度按左墙、相邻列、右墙汇总。
-    const stiffness = new Float64Array(numCols + 1);
-    function computeForces(cols_X: Float64Array): Float64Array {
-        F_vec.fill(0);
-        stiffness.fill(0);
-        for (let r = 0; r < rows; r++) {
-            // 左墙
-            const el_first = mat[0][r];
-            const res_left = calcLeftWall(el_first, cols_X[0], crossPunish);
-            F_vec[0] += res_left.force;
-            stiffness[0] += res_left.stiffness;
-
-            // 内部链弹簧力传导
-            for (let c = 1; c < numCols; c++) {
-                const el_l = mat[c - 1][r];
-                const el_r = mat[c][r];
-                const res = calcPairForceAndStiffness(el_l, el_r, cols_X[c - 1], cols_X[c]);
-                F_vec[c - 1] -= res.force;
-                F_vec[c] += res.force;
-                stiffness[c] += res.stiffness;
-            }
-
-            // 右墙
-            const el_last = mat[numCols - 1][r];
-            const res_right = calcRightWall(el_last, cols_X[numCols - 1], limit, crossPunish);
-            F_vec[numCols - 1] -= res_right.force;
-            stiffness[numCols] += res_right.stiffness;
-        } return F_vec;
+    // 弹簧表按列优先展平，每根弹簧占 4 个连续槽位：[w, m0, kn, kx]
+    //   +0 w  : 两端物理宽度之和
+    //   +1 m0 : 无约束长度（非负）
+    //   +2 kn : 压缩区刚度（m0 === 0 时压缩区为空，置 0 以避免越界时大数相消）
+    //   +3 kx : 重叠区（dis < 0）并联叠加的刚度（ks - kn）
+    // 列组 c ∈ [0, numCols] 对应第 c-1、c 列之间（c = 0、numCols 分别为左、右墙），每组 rows 根
+    const rowStride = rows * 4;
+    const springs = new Float64Array((numCols + 1) * rowStride);
+    const setSpring = (offset: number, w: number, m0: number, kn: number, ks: number) => {
+        const knEff = m0 > 0 ? kn : 0;
+        springs[offset] = w;
+        springs[offset + 1] = m0;
+        springs[offset + 2] = knEff;
+        springs[offset + 3] = ks - knEff;
+    };
+    const rightWallBase = numCols * rowStride;
+    for (let r = 0, o = 0; r < rows; r++, o += 4) {
+        const first = mat[0][r];
+        const last = mat[numCols - 1][r];
+        setSpring(o, first.WL, first.margin_L, first.config.beta_L / first.duration_L, first.config.mu_L * crossPunish);
+        setSpring(rightWallBase + o, last.WR, last.margin_R, last.config.beta_R / last.duration_R, last.config.mu_R * crossPunish);
+    }
+    for (let c = 1, o = rowStride; c < numCols; c++) {
+        const colL = mat[c - 1];
+        const colR = mat[c];
+        for (let r = 0; r < rows; r++, o += 4) {
+            const el = colL[r];
+            const er = colR[r];
+            setSpring(o, el.WR + er.WL, el.margin_R + er.margin_L,
+                series(el.config.beta_R / el.duration_R, er.config.beta_L / er.duration_L),
+                series(el.config.mu_R, er.config.mu_L));
+        }
     }
 
+    // 汇总各列合力 F 与各组弹簧总刚度 K，返回总弹性势能
+    // 单根弹簧分段线性：压缩量 dl = m0 - dis > 0 时刚度 kn；重叠（dis < 0）后并联一根刚度 kx 的弹簧
+    function evaluate(x: Float64Array, F: Float64Array, K: Float64Array): number {
+        let energy = 0;
+        for (let c = 0, o = 0; c <= numCols; c++) {
+            const gap = (c < numCols ? x[c] : limit) - (c > 0 ? x[c - 1] : 0);
+            let f = 0;
+            let k = 0;
+            for (const end = o + rowStride; o < end; o += 4) {
+                const dis = gap - springs[o];
+                const dl = springs[o + 1] - dis;
+                if (dl <= 0) continue;
+                const kn = springs[o + 2];
+                f += kn * dl;
+                k += kn;
+                energy += 0.5 * kn * dl * dl;
+                if (dis < 0) {
+                    const kx = springs[o + 3];
+                    f -= kx * dis;
+                    k += kx;
+                    energy += 0.5 * kx * dis * dis;
+                }
+            }
+            if (c > 0) F[c - 1] -= f;
+            if (c < numCols) F[c] = f;
+            K[c] = k;
+        } return energy;
+    }
+
+    // 按局部刚度缩放的最大残余合力，< 1 即收敛：软列（刚度 < 1）相当于按位移 eps 判定
+    function residual(F: Float64Array, K: Float64Array): number {
+        let res = 0;
+        for (let i = 0; i < numCols; i++) {
+            const k = K[i] + K[i + 1];
+            const r = Math.abs(F[i]) / (k > 0 && k < 1 ? Math.max(eps * k, 1e-12) : eps);
+            if (r > res) res = r;
+        } return res;
+    }
+
+    const F = new Float64Array(numCols);
+    const K = new Float64Array(numCols + 1);
+    const trialX = new Float64Array(numCols);
     const diagonal = new Float64Array(numCols);
     const dx = new Float64Array(numCols);
-    function solveTridiagonal(): Float64Array {
+    let energy = evaluate(X, F, K);
+    let res = residual(F, K);
+
+    // 主物理迭代：三对角牛顿步 + 基于总势能的 Armijo 回溯线搜索
+    for (let turn = 0; turn < maxIter && res >= 1; turn++) {
         // H[i,i] = K[i] + K[i+1] + lambda，H[i-1,i] = -K[i]。
-        const lambda = 1e-4;
         for (let i = 0; i < numCols; i++) {
-            const factor = i === 0 ? 0 : stiffness[i] / diagonal[i - 1];
-            const pivot = stiffness[i] + stiffness[i + 1] + lambda - factor * stiffness[i];
+            const factor = i === 0 ? 0 : K[i] / diagonal[i - 1];
+            const pivot = K[i] + K[i + 1] + REGULARIZATION_LAMBDA - factor * K[i];
             if (!(pivot > 0) || !Number.isFinite(pivot)) {
                 throw new Error("Horizontal spring stiffness must produce a finite positive definite system");
             }
             diagonal[i] = pivot;
-            dx[i] = F_vec[i] + (i === 0 ? 0 : factor * dx[i - 1]);
+            dx[i] = F[i] + (i === 0 ? 0 : factor * dx[i - 1]);
         }
         dx[numCols - 1] /= diagonal[numCols - 1];
+        let dirDeriv = F[numCols - 1] * dx[numCols - 1];   // 牛顿方向上势能的下降率 F·dx
         for (let i = numCols - 2; i >= 0; i--) {
-            dx[i] = (dx[i] + stiffness[i + 1] * dx[i + 1]) / diagonal[i];
+            dx[i] = (dx[i] + K[i + 1] * dx[i + 1]) / diagonal[i];
+            dirDeriv += F[i] * dx[i];
         }
-        return dx;
-    }
 
-    // 主物理迭代牛顿步
-    let turn = 0, f_max = 0;
-    for (; turn < maxIter; turn++) {
-        const F_vec = computeForces(X);
-        f_max = 0;
-        for (let i = 0; i < F_vec.length; i++) {
-            const absf = Math.abs(F_vec[i]);
-            if (absf > f_max) f_max = absf;
+        // 牛顿步求出后 F、K 不再需要，直接作为试探点缓冲区；循环结束时其中即为采纳点的值
+        let step = damping;
+        let accepted = false;
+        let nextEnergy = energy;
+        for (let ls = 0; ls < MAX_LINE_SEARCH_STEPS; ls++) {
+            for (let i = 0; i < numCols; i++) trialX[i] = X[i] + step * dx[i];
+            nextEnergy = evaluate(trialX, F, K);
+            if (
+                nextEnergy <= energy - ARMIJO_C1 * step * dirDeriv ||
+                // 接近精确平衡点时势能差可能落入浮点抵消区，此时若势能不升且残差下降则接受
+                (nextEnergy <= energy + 1e-12 * Math.max(1, energy) && residual(F, K) < res)
+            ) {
+                accepted = true;
+                break;
+            }
+            // 用 1D 二次插值估算跨折点后的最优回溯步长，避免高刚度墙边反复折半
+            const denom = 2 * (nextEnergy - energy + step * dirDeriv);
+            if (denom > 0) {
+                const quadStep = (dirDeriv * step * step) / denom;
+                step = Math.max(step * 0.02, Math.min(step * 0.5, quadStep));
+            } else step *= 0.5;
         }
-        if (f_max < eps) break;
-        const dx = solveTridiagonal();
-        for (let i = 0; i < numCols; i++) {
-            X[i] += damping * dx[i];
-        }
+        if (!accepted && nextEnergy > energy) break;
+
+        X.set(trialX);
+        energy = nextEnergy;
+        res = residual(F, K);
     }
     return false;
 }

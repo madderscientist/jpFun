@@ -12,6 +12,8 @@ function gcd(a: number, b: number): number {
  * 为了性能没有做过多的类型检查，使用时请确保传入的参数是整数
  */
 export class Fraction {
+    static readonly ONE: Fraction = Object.freeze(new Fraction(1)) as Fraction;
+
     private _numerator = 0;
     private _denominator = 1;
 
