@@ -8,6 +8,7 @@ import {
     Fraction,
     type ASTFunctionNode,
     type ASTNodeBase,
+    type CompileScoreResult,
     type Rect,
     type SourceEdit,
     type SourceSpan,
@@ -191,6 +192,8 @@ export interface ScoreEditResult {
     readonly edits: SourceEdit[];
     readonly nextMode: "select" | "insert";
     readonly nextSpan: SourceSpan | null;
+    /** 动作内部已编译新源码并建好索引时附带，调用方可直接复用，避免重复编译 */
+    readonly next?: { readonly compiled: CompileScoreResult; readonly index: ScoreEditIndex };
 }
 
 export const BAR_SUGAR = ["|", "||", "|||", "|:", ":|", ":|:"] as const;

@@ -163,6 +163,9 @@ test("ScoreEditAction reflow-lines maps active target selection cleanly", () => 
         assert.ok(target);
         const res = applyScoreEditAction(source, compiled, index, target, { type: "reflow-lines", barsPerLine });
         const next = applySourceEditsToText(source, res.edits);
+        // 附带的编译结果与索引须对应新源码，宿主才能直接复用
+        assert.equal(res.next.compiled.maskedSource.length, next.length);
+        assert.ok([...res.next.index.targets, ...res.next.index.streamTargets].some(t => t.span.start === res.nextSpan.start));
         return { next, selected: next.slice(res.nextSpan.start, res.nextSpan.end) };
     };
     const noteWithPitch = pitch => index => index.streamTargets.find(t => t.kind === "note" && t.pitch === pitch);

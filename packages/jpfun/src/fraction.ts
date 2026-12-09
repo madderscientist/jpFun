@@ -56,9 +56,8 @@ export class Fraction {
 
     add(value: Fraction | number, denominator = 1): this {
         let numerator: number;
-        if (typeof value === "number") {
-            numerator = value;
-        } else {
+        if (typeof value === "number") numerator = value;
+        else {
             numerator = value._numerator;
             denominator = value._denominator;
         }
@@ -70,9 +69,8 @@ export class Fraction {
 
     sub(value: Fraction | number, denominator = 1): this {
         let numerator: number;
-        if (typeof value === "number") {
-            numerator = value;
-        } else {
+        if (typeof value === "number") numerator = value;
+        else {
             numerator = value._numerator;
             denominator = value._denominator;
         }
@@ -84,9 +82,8 @@ export class Fraction {
 
     mul(value: Fraction | number, denominator = 1): this {
         let numerator: number;
-        if (typeof value === "number") {
-            numerator = value;
-        } else {
+        if (typeof value === "number") numerator = value;
+        else {
             numerator = value._numerator;
             denominator = value._denominator;
         }
@@ -98,9 +95,8 @@ export class Fraction {
 
     div(value: Fraction | number, denominator = 1): this {
         let numerator: number;
-        if (typeof value === "number") {
-            numerator = value;
-        } else {
+        if (typeof value === "number") numerator = value;
+        else {
             numerator = value._numerator;
             denominator = value._denominator;
         }
@@ -125,9 +121,8 @@ export class Fraction {
 
     compare(value: Fraction | number, denominator = 1): number {
         let numerator: number;
-        if (typeof value === "number") {
-            numerator = value;
-        } else {
+        if (typeof value === "number") numerator = value;
+        else {
             numerator = value._numerator;
             denominator = value._denominator;
         }

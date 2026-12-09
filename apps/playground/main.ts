@@ -353,9 +353,9 @@ function ensureCompiled(): boolean {
 }
 
 /** 先编译候选源码拦截错误，再写入编辑器，并直接复用这次编译结果渲染 */
-function commitCheckedEdits(original: string, edits: readonly SourceEdit[]): boolean {
+function commitCheckedEdits(original: string, edits: readonly SourceEdit[], precompiled?: CompileScoreResult): boolean {
     const candidate = applySourceEditsToText(original, edits);
-    const compiled = compileScore(candidate, compileOptions);
+    const compiled = precompiled ?? compileScore(candidate, compileOptions);
     const error = compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
     if (error) throw error;
     return writeAndRender(() => applySourceEdits(editor, original, edits), { source: candidate, compiled });

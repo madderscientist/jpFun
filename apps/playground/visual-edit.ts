@@ -75,8 +75,8 @@ interface VisualEditOptions {
     getCompiled(): CompileScoreResult | null;
     ensureCompiled(): boolean;
     textMeasurer?: TextMeasurer;
-    /** 干跑校验通过后将 SourceEdit[] 写入编辑器并同步重编译；失败返回 false */
-    applyEdits(source: string, edits: readonly SourceEdit[]): boolean;
+    /** 干跑校验通过后将 SourceEdit[] 写入编辑器并同步重编译；传入 compiled 时直接复用而不再编译；失败返回 false */
+    applyEdits(source: string, edits: readonly SourceEdit[], compiled?: CompileScoreResult): boolean;
     onUndo?(): boolean;
     onRedo?(): boolean;
     onHighlightsChanged(highlights: readonly VisualHighlight[], reveal: boolean): void;
@@ -140,6 +140,8 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
     let currentSource = "";
     let currentCompiled: CompileScoreResult | null = null;
     let editIndex: ScoreEditIndex | null = null;
+    // 编辑动作已为新源码建好的索引；宿主复用同一编译结果回调 onCompiled 时直接采用
+    let reusable: ScoreEditResult["next"];
 
     // 游标模式与选区状态机：
     // - select 模式：selectedSpan 指向当前选中的目标；insertAfterSpan 跟随该目标以备随时切回插入
@@ -315,6 +317,7 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
             return run();
         } finally {
             ownEdit = false;
+            reusable = undefined;
         }
     }
 
@@ -337,7 +340,8 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
                 return true;
             }
             const after: SelectionSnapshot = { mode, selectedSpan, insertAfterSpan };
-            if (!own(() => options.applyEdits(source, result.edits))) {
+            reusable = result.next;
+            if (!own(() => options.applyEdits(source, result.edits, result.next?.compiled))) {
                 ({ mode, selectedSpan, insertAfterSpan } = before);
                 relationSession = prevSession;
                 return false;
@@ -376,7 +380,7 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
         currentSource = source;
         currentCompiled = compiled;
         // 未激活时不建索引，激活时再按需补建
-        editIndex = isActive ? createScoreEditIndex(source, compiled) : null;
+        editIndex = !isActive ? null : reusable?.compiled === compiled ? reusable.index : createScoreEditIndex(source, compiled);
     }
 
     /** 插入槽紧前方的流元素 */

@@ -495,9 +495,12 @@ export function applyScoreEditAction(
                 textMeasurer: action.textMeasurer,
             });
             let nextSpan: SourceSpan | null = target ? target.span : null;
+            let next: ScoreEditResult["next"];
             if (target && edits.length > 0) {
                 const nextSource = applySourceEditsToText(source, edits);
-                const nextIndex = createScoreEditIndex(nextSource, compileScore(nextSource, { textMeasurer: action.textMeasurer }));
+                const nextCompiled = compileScore(nextSource, { textMeasurer: action.textMeasurer });
+                const nextIndex = createScoreEditIndex(nextSource, nextCompiled);
+                next = { compiled: nextCompiled, index: nextIndex };
                 const findNth = <T>(oldList: readonly T[], newList: readonly T[], pred: (item: T) => boolean) => {
                     const ord = oldList.filter(pred).indexOf(target as unknown as T);
                     return ord >= 0 ? newList.filter(pred)[ord] : undefined;
@@ -508,7 +511,7 @@ export function applyScoreEditAction(
                         ?? findNth(index.streamTargets, nextIndex.streamTargets, t => t.kind === target.kind);
                 nextSpan = relocated?.span ?? null;
             }
-            return { edits, nextMode: target && nextSpan ? "select" : "insert", nextSpan };
+            return { edits, nextMode: target && nextSpan ? "select" : "insert", nextSpan, next };
         }
 
         case "delete": {
