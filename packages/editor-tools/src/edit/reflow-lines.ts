@@ -396,6 +396,18 @@ function extractStream(
 function extractSystems(src: string, compiled: CompileScoreResult, comments: readonly SourceSpan[], temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[]) {
     const { maskedSource: masked } = compiled, top = compiled.ast.content;
     const lyricObjs: VisualTemporalNode[] = compiled.layout.objects.filter(o => Boolean(o.ports?.["lyric"]));
+    // 按源码起点排序后二分，取完全落在 [start, end] 内的歌词，结果仍按 lyricObjs 原顺序
+    const lyricOrder = lyricObjs.map((o, i) => ({ start: o.ast.sourceSpan.start, end: o.ast.sourceSpan.end, i })).sort((a, b) => a.start - b.start);
+    const lyricTimesIn = (start: number, end: number) => {
+        let k = 0, hi = lyricOrder.length;
+        while (k < hi) {
+            const m = (k + hi) >>> 1;
+            if (lyricOrder[m].start < start) k = m + 1; else hi = m;
+        }
+        const hits: number[] = [];
+        for (; k < lyricOrder.length && lyricOrder[k].start <= end; k++) if (lyricOrder[k].end <= end) hits.push(lyricOrder[k].i);
+        return hits.sort((a, b) => a - b).map(i => lyricObjs[i].t.clone());
+    };
     const systems: SystemInfo[] = [], gapsOk: boolean[] = [];
     let barrier = false, topJe = 0, lastBr = -1;
 
@@ -440,7 +452,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
                 const cs = raw.sourceSpan;
                 return {
                     name: v.name, pieces: s.pieces, rels: s.rels, end: s.end, je1: s.je1, blocked: s.blocked,
-                    lyricTimes: lyricObjs.filter(o => o.ast.sourceSpan.start >= cs.start && o.ast.sourceSpan.end <= cs.end).map(o => o.t.clone()),
+                    lyricTimes: lyricTimesIn(cs.start, cs.end),
                     lyrics: v.lyrics.map(l => ({ name: l.name, tokens: l.tokens })),
                 };
             });
@@ -487,7 +499,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
             span: { start: b0, end: b1 }, sugar: false, explicitConn: false, specs: [], conns: [], braceSpace: 0, fontSize: 18,
             voices: [{
                 name: "", pieces: s.pieces, rels: [], end: s.end, je1: s.je1, blocked: s.blocked, lyrics: [],
-                lyricTimes: lyricObjs.filter(o => o.ast.sourceSpan.start >= b0 && o.ast.sourceSpan.end <= b1).map(o => o.t.clone()),
+                lyricTimes: lyricTimesIn(b0, b1),
             }],
             rels: s.rels, finalBar: lastP?.barType === 2,
             ok: hasBar && !hasComment(comments, b0, b1) && !s.blocked,
@@ -542,7 +554,7 @@ function buildBlock(
     systems: readonly SystemInfo[],
     plan: ReturnType<typeof buildRelationPlan>,
     temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[],
-    blockedIntervals: readonly { start: Fraction; end: Fraction }[],
+    isBlocked: (at: Fraction) => boolean,
 ): MergedBlock {
     const first = systems[0], vc = first.voices.length, sugar = systems.some(s => s.sugar);
     const baseSpecs = (systems.find(s => s.specs.length > 0) ?? first).specs;
@@ -607,7 +619,6 @@ function buildBlock(
         return { name, repName, pieces, lyricTimes, lyrics: slotsByRow.map((slots, r) => ({ name: rowNames[r], repName: repRows[r], slots })) };
     });
 
-    const isBlocked = (at: Fraction) => blockedIntervals.some(iv => iv.start.compare(at) < 0 && iv.end.compare(at) > 0);
     const perVoice = voices.map(v => {
         const map = new Map<string, { time: Fraction; index: number }>();
         let m0 = -1, m1 = -1;
@@ -741,6 +752,18 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
         for (const c of n.children ?? []) collectBeams(c);
     };
     collectBeams(compiled.ast);
+    // 合并为有序且互不重叠的开区间后二分；端点相接不合并，因为接点本身不被阻挡
+    const merged: typeof blocked = [];
+    for (const iv of blocked.sort((a, b) => a.start.compare(b.start))) {
+        const last = merged.at(-1);
+        if (!last || iv.start.compare(last.end) >= 0) merged.push({ ...iv });
+        else if (iv.end.compare(last.end) > 0) last.end = iv.end;
+    }
+    const starts = merged.map(iv => iv.start);
+    const isBlocked = (at: Fraction) => {
+        const k = lowerBoundTime(starts, at);
+        return k > 0 && merged[k - 1].end.compare(at) > 0;
+    };
 
     const { systems, gapsOk } = extractSystems(source, compiled, commentSpans, temporalsOf);
     const groups = groupSystems(systems, gapsOk, options.ranges);
@@ -748,7 +771,7 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
 
     const sugarSpans = systems.filter(s => s.sugar).map(s => s.span);
     const plan = buildRelationPlan(source, compiled, groups.map(g => ({ start: g[0].span.start, end: g.at(-1)!.span.end })));
-    const blocks = groups.map(g => buildBlock(source, masked, g, plan, temporalsOf, blocked));
+    const blocks = groups.map(g => buildBlock(source, masked, g, plan, temporalsOf, isBlocked));
     const eol = source.includes("\r\n") ? "\r\n" : "\n";
     const fixedBars = options.barsPerLine && options.barsPerLine > 0 ? Math.trunc(options.barsPerLine) : 0;
     const chosen: number[][] = blocks.map(() => []);
