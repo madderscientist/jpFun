@@ -81,8 +81,13 @@ export class Track {
      */
     readonly groups: TrackGroup[] = [];
 
-    /** 本轨从哪条基线分叉而来，根轨为 null；新声部据此继承力度这类持续状态 */
-    constructor(readonly parent: Track | null = null) {}
+    /** 本轨所属的声部根轨：根轨与分组分支各成声部；不在父轨分组里的子轨（如倚音私有根轨）延续父轨声部 */
+    readonly voiceRoot: Track;
+
+    /** 本轨从哪条基线分叉而来，根轨为 null；新声部据此继承力度这类持续状态。branch 表示作为分组分支自成声部 */
+    constructor(readonly parent: Track | null = null, branch = false) {
+        this.voiceRoot = parent && !branch ? parent.voiceRoot : this;
+    }
 
     /**
      * 申请一组分支音轨
@@ -99,7 +104,7 @@ export class Track {
             group = { laneKey: spec.laneKey, members: [], measure: spec.measure, place: spec.place };
             this.groups.push(group);
         }
-        while (group.members.length < count) group.members.push(new Track(this));
+        while (group.members.length < count) group.members.push(new Track(this, true));
         return group;
     }
 }

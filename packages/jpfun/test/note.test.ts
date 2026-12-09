@@ -340,6 +340,7 @@ test("carry：数字音名按本小节前文读谱，同列互不影响，八度
     strictAssert.deepEqual(midis(`${C}#4 4 @key(F4) 4`), [66, 66, 70]);
     strictAssert.deepEqual(midis(`${C}\nN: #1 1 |\nN: 1 1 |`), [61, 61, 60, 60]);
     strictAssert.deepEqual(midis("#1 1"), [61, 60], "默认关闭，与现状一致");
+    strictAssert.deepEqual(midis("#1 @n(1, carry=true) 1! @n(1, carry=true)"), [61, 61, 60, 60], "局部启用 carry 时前面 carry=false 的显式记号和 force 仍写入记忆");
 });
 
 test("carry：倚音主线与宿主共享记忆，额外声部隔离，按时间先后生效", () => {

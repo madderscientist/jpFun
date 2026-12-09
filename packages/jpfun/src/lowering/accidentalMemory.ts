@@ -25,7 +25,7 @@ export class AccidentalMemory {
 
     /** 登记一个音：结算时读到前文，resolve 返回要写入的半音偏移，不写返回 undefined */
     read(track: Track, key: string, resolve: (reading: AccidentalReading) => number | undefined) {
-        const owner = voiceOf(track);
+        const owner = track.voiceRoot;
         this.events.push({ time: [...this.now], run: () => {
             const bar = this.scope(owner);
             const offset = resolve({ key, bar, seq: this.reads++, prior: bar.get(key) ?? 0 });
@@ -43,16 +43,20 @@ export class AccidentalMemory {
 
     /** 列末按时刻结算；同一时刻按处理顺序执行 */
     commit() {
-        const events = this.events.splice(0).sort((a, b) => compareTime(a.time, b.time));
-        events.forEach(({ time, run }, i) => {
-            if (i > 0 && compareTime(events[i - 1].time, time)) this.flush();
-            run();
-        });
+        const { events } = this;
+        if (!events.length) return;
+        events.sort(byTime);    // 长度为 1 时不会调用比较器
+        for (let i = 0; i < events.length; i++) {
+            if (i > 0 && compareTime(events[i - 1].time, events[i].time)) this.flush();
+            events[i].run();
+        }
+        events.length = 0;
         this.flush();
     }
 
     private flush() {
-        for (const [owner, key, offset] of this.staged.splice(0)) this.scope(owner).set(key, offset);
+        for (const [owner, key, offset] of this.staged) this.scope(owner).set(key, offset);
+        this.staged.length = 0;
     }
 
     /** 当前小节的记忆；清空后会换成新的 Map，因此也作为小节的身份 */
@@ -63,6 +67,8 @@ export class AccidentalMemory {
     }
 }
 
+const byTime = (a: { time: readonly number[] }, b: { time: readonly number[] }) => compareTime(a.time, b.time);
+
 /** 列内时刻逐级比较，缺省的级视为 0 */
 function compareTime(a: readonly number[], b: readonly number[]) {
     for (let i = 0; i < a.length || i < b.length; i++) {
@@ -70,12 +76,6 @@ function compareTime(a: readonly number[], b: readonly number[]) {
         if (diff) return diff;
     }
     return 0;
-}
-
-/** 记忆按声部归属：分组里的分支各成声部；不在父轨分组里的子轨（如倚音的私有根轨）只是排版子域，延续父轨的声部 */
-function voiceOf(track: Track) {
-    while (track.parent && !track.parent.groups.some(group => group.members.includes(track))) track = track.parent;
-    return track;
 }
 
 function within(track: Track, root: Track) {

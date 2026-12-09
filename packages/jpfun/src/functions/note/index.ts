@@ -464,6 +464,7 @@ class NoteTemporalNode extends TemporalNodeBase {
     private applyAccidentals(memory: AccidentalMemory) {
         const midi = this.resolvedMidi;
         if (midi === null || !/^[1-7]$/.test(this.name)) return;
+        if (!this.ast.carry && !this.acc && !this.ast.force) return;
         memory.read(this.track, `${this.name}:${this.octave}`, reading => {
             const { prior } = this.carrySlot = reading;
             const digit = /^[1-7]$/.test(this.ast.name);
