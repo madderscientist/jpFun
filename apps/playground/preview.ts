@@ -139,6 +139,9 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
     let pendingSourceClickTimer: number | undefined;
     let playbackScoreTime: number | null = null;
     let playbackRegionKey = "";
+    let playbackMarker: HTMLElement | null = null;
+    // 绘图表面的边框宽度只随缩放、渲染后端或重排而变，缓存后避免播放期间每帧 getComputedStyle
+    let surfaceBorder: { left: number; right: number; top: number; bottom: number } | null = null;
     let visualHighlights: readonly VisualHighlight[] = [];
     let recordedPages: RecordedPage[] = [];
     const virtualPages = createVirtualPages(host, scroll, {
@@ -169,7 +172,7 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
     }
 
     function clearPlaybackCursor() {
-        host.querySelector(".preview-playback-cursor")?.remove();
+        playbackMarker?.remove();
         playbackRegionKey = "";
     }
 
@@ -260,13 +263,21 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         if (!region) return clearPlaybackCursor();
         const pageIndex = pageIndexOf(region);
         const key = `${pageIndex}:${region.x}:${region.y}:${region.w}:${region.h}`;
-        if (key === playbackRegionKey && host.querySelector(".preview-playback-cursor")) return;
+        if (key === playbackRegionKey && playbackMarker?.isConnected) return;
         const resolved = resolvePageOverlay(pageIndex);
         if (!resolved) return clearPlaybackCursor();
         const { pageRect, surface, overlay } = resolved;
 
+        // 先集中读取全部布局信息，再统一写样式与滚动位置，避免读写交错触发强制同步回流
         const surfaceBounds = surfaceContentBounds(surface);
         const overlayBounds = overlay.getBoundingClientRect();
+        const viewport = reveal ? {
+            bounds: scroll.getBoundingClientRect(),
+            left: scroll.scrollLeft,
+            top: scroll.scrollTop,
+            width: scroll.clientWidth,
+            height: scroll.clientHeight,
+        } : null;
         const x = surfaceBounds.left - overlayBounds.left
             + (region.x - pageRect.x) / pageRect.w * surfaceBounds.width;
         const y = surfaceBounds.top - overlayBounds.top
@@ -275,26 +286,26 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         const height = Math.max(6, region.h / pageRect.h * surfaceBounds.height);
         playbackRegionKey = key;
 
-        let marker = host.querySelector<HTMLElement>(".preview-playback-cursor");
-        if (!marker) {
-            marker = document.createElement("span");
-            marker.className = "preview-playback-cursor";
+        if (!playbackMarker) {
+            playbackMarker = document.createElement("span");
+            playbackMarker.className = "preview-playback-cursor";
         }
-        overlay.append(marker);
+        const marker = playbackMarker;
+        if (marker.parentElement !== overlay) overlay.append(marker);
         marker.style.left = `${x - 3}px`;
         marker.style.top = `${y - 3}px`;
         marker.style.width = `${width + 6}px`;
         marker.style.height = `${height + 6}px`;
 
-        if (reveal) {
-            const scrollBounds = scroll.getBoundingClientRect();
+        if (viewport) {
+            const { bounds } = viewport;
             const markerCenterX = overlayBounds.left + x + width / 2;
             const markerCenterY = overlayBounds.top + y + height / 2;
-            if (markerCenterX < scrollBounds.left || markerCenterX > scrollBounds.right) {
-                scroll.scrollLeft += markerCenterX - scrollBounds.left - scroll.clientWidth / 2;
+            if (markerCenterX < bounds.left || markerCenterX > bounds.right) {
+                scroll.scrollLeft = viewport.left + markerCenterX - bounds.left - viewport.width / 2;
             }
-            if (markerCenterY < scrollBounds.top || markerCenterY > scrollBounds.bottom) {
-                scroll.scrollTop += markerCenterY - scrollBounds.top - scroll.clientHeight / 2;
+            if (markerCenterY < bounds.top || markerCenterY > bounds.bottom) {
+                scroll.scrollTop = viewport.top + markerCenterY - bounds.top - viewport.height / 2;
             }
         }
     }
@@ -316,11 +327,16 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
 
     function surfaceContentBounds(surface: SVGSVGElement | HTMLCanvasElement) {
         const bounds = surface.getBoundingClientRect();
-        const styles = getComputedStyle(surface);
-        const left = parseFloat(styles.borderLeftWidth) || 0;
-        const right = parseFloat(styles.borderRightWidth) || 0;
-        const top = parseFloat(styles.borderTopWidth) || 0;
-        const bottom = parseFloat(styles.borderBottomWidth) || 0;
+        if (!surfaceBorder) {
+            const styles = getComputedStyle(surface);
+            surfaceBorder = {
+                left: parseFloat(styles.borderLeftWidth) || 0,
+                right: parseFloat(styles.borderRightWidth) || 0,
+                top: parseFloat(styles.borderTopWidth) || 0,
+                bottom: parseFloat(styles.borderBottomWidth) || 0,
+            };
+        }
+        const { left, right, top, bottom } = surfaceBorder;
         return {
             left: bounds.left + left,
             top: bounds.top + top,
@@ -335,9 +351,9 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         if (!resolved) return;
         const { pageRect, surface, overlay } = resolved;
 
-        clearFocus();
         const surfaceBounds = surfaceContentBounds(surface);
         const overlayBounds = overlay.getBoundingClientRect();
+        const scrollBounds = reveal ? scroll.getBoundingClientRect() : null;
         const centerX = region.x + region.w / 2;
         const centerY = region.y + region.h / 2;
         const x = surfaceBounds.left - overlayBounds.left
@@ -345,11 +361,11 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         const y = surfaceBounds.top - overlayBounds.top
             + (centerY - pageRect.y) / pageRect.h * surfaceBounds.height;
 
-        if (reveal) {
-            const scrollBounds = scroll.getBoundingClientRect();
+        if (scrollBounds) {
             scroll.scrollLeft += overlayBounds.left + x - scrollBounds.left - scroll.clientWidth / 2;
             scroll.scrollTop += overlayBounds.top + y - scrollBounds.top - scroll.clientHeight / 2;
         }
+        clearFocus();
 
         const regionWidth = region.w / pageRect.w * surfaceBounds.width;
         const regionHeight = region.h / pageRect.h * surfaceBounds.height;
@@ -377,6 +393,7 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
     function renderActiveBackend() {
         if (!result) return;
         virtualPages.redraw();
+        surfaceBorder = null;
         playbackRegionKey = "";
         renderPlaybackCursor(false);
         renderVisualHighlights(false);
@@ -442,6 +459,7 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         updateZoomLabel();
         virtualPages.resize(zoom, activeBackend === "canvas");
         restoreZoomAnchor(savedAnchor, anchor);
+        surfaceBorder = null;
         playbackRegionKey = "";
         renderPlaybackCursor(false);
         renderVisualHighlights(false);
@@ -612,6 +630,7 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
             navigation = null;
             navigationStale = false;
             virtualPages.reset(pageBounds, zoom);
+            surfaceBorder = null;
             playbackRegionKey = "";
             if (fitToWidth) fitWidth();
             renderPlaybackCursor(false);

@@ -65,6 +65,8 @@ const dropDetail = requiredElement<HTMLElement>("#dropDetail");
 
 let fatal = false;
 let renderTimer: number | undefined;
+// 写入编辑器后会立即同步重编译时置位，onDocChanged 跳过仅为防抖排版准备的中间态
+let renderingImmediately = false;
 let dropFeedbackTimer: number | undefined;
 let preview: PreviewController;
 let documents: ReturnType<typeof createDocumentController>;
@@ -94,8 +96,9 @@ const editor = createSourceEditor({
         playbackDiagnostics = [];
         playback?.invalidate();
         visualEdit?.onInvalidated(changes);
-        diagnostics.render([]);
         updateSourceSize();
+        if (renderingImmediately) return;
+        diagnostics.render([]);
         scheduleRender();
     },
     onCursorClick(position) {
@@ -244,18 +247,8 @@ visualEdit = createVisualEditController({
     ensureCompiled,
     textMeasurer,
     applyEdits: commitCheckedEdits,
-    onUndo() {
-        if (!undoSourceEdit(editor)) return false;
-        window.clearTimeout(renderTimer);
-        compileAndRender();
-        return true;
-    },
-    onRedo() {
-        if (!redoSourceEdit(editor)) return false;
-        window.clearTimeout(renderTimer);
-        compileAndRender();
-        return true;
-    },
+    onUndo: () => writeAndRender(() => undoSourceEdit(editor)),
+    onRedo: () => writeAndRender(() => redoSourceEdit(editor)),
     onHighlightsChanged(highlights, reveal) {
         preview.showVisualHighlights(highlights, reveal);
     },
@@ -365,9 +358,21 @@ function commitCheckedEdits(original: string, edits: readonly SourceEdit[]): boo
     const compiled = compileScore(candidate, compileOptions);
     const error = compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
     if (error) throw error;
-    if (!applySourceEdits(editor, original, edits)) return false;
+    return writeAndRender(() => applySourceEdits(editor, original, edits), { source: candidate, compiled });
+}
+
+/** 同步写入编辑器后立即重编译；诊断与状态栏由 compileAndRender 统一刷新，无需先清空再排队防抖渲染 */
+function writeAndRender(write: () => boolean, checked?: { source: string; compiled: CompileScoreResult }): boolean {
+    renderingImmediately = true;
+    let written: boolean;
+    try {
+        written = write();
+    } finally {
+        renderingImmediately = false;
+    }
+    if (!written) return false;
     window.clearTimeout(renderTimer);
-    compileAndRender({ source: candidate, compiled });
+    compileAndRender(checked);
     return true;
 }
 

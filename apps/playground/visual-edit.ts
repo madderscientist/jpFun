@@ -96,6 +96,9 @@ interface SnapshotPair {
     after: SelectionSnapshot;
 }
 
+/** 选区快照栈上限；CodeMirror history 默认只保留约 100~120 个事件，更早的快照已无对应历史可撤销 */
+const MAX_UNDO_SNAPSHOTS = 200;
+
 function mapSpan(span: SourceSpan | null, changes: PositionMapping): SourceSpan | null {
     if (!span) return null;
     const start = changes.mapPos(span.start, 1);
@@ -119,6 +122,18 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
     const commandOptions = requiredElement<HTMLElement>("#commandOptions");
     const commandPickedList = requiredElement<HTMLElement>("#commandPickedList");
     const commandConfirm = requiredElement<HTMLButtonElement>("#commandConfirm");
+    const insertModeBtn = requiredElement<HTMLButtonElement>("#padInsertMode");
+    // 工具栏按钮由 renderScorePadMarkup 一次性生成，初始化时缓存引用，避免 syncUI 每次反复查询
+    const buttonsOf = (attr: string) => [...pane.querySelectorAll<HTMLButtonElement>(`button[${attr}]`)];
+    const divButtons = buttonsOf("data-div");
+    const dotButtons = buttonsOf("data-dot");
+    const pitchButtons = buttonsOf("data-pitch");
+    const accButtons = buttonsOf("data-acc");
+    const symbolButtons = buttonsOf("data-symbol");
+    const barTypeButtons = buttonsOf("data-bar-type");
+    const meterButtons = buttonsOf("data-meter");
+    const keyButtons = buttonsOf("data-key");
+    const relationCmdButtons = buttonsOf("data-relation-cmd");
 
     // 编译器产出的最新源码与可编辑索引
     let isActive = false;
@@ -172,8 +187,8 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
     }
 
     /** 批量同步一组按钮的 `aria-pressed` 选中态 */
-    function syncPressed(selector: string, predicate: (btn: HTMLButtonElement) => boolean) {
-        for (const btn of pane.querySelectorAll<HTMLButtonElement>(selector)) {
+    function syncPressed(buttons: readonly HTMLButtonElement[], predicate: (btn: HTMLButtonElement) => boolean) {
+        for (const btn of buttons) {
             btn.setAttribute("aria-pressed", String(predicate(btn)));
         }
     }
@@ -250,7 +265,7 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
                 ? currentSource.slice(target.unitSpan.start, target.unitSpan.end)
                 : formatNoteWithRhythm("X", pendingAcc, pendingOctave, rhythmPreset);
             snippetEl.dataset.mode = mode;
-            requiredElement<HTMLButtonElement>("#padInsertMode").setAttribute("aria-pressed", String(mode === "insert"));
+            insertModeBtn.setAttribute("aria-pressed", String(mode === "insert"));
             autoBarBtn.setAttribute("aria-pressed", String(autoBar));
         }
 
@@ -267,15 +282,15 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
         octaveStateBtn.innerHTML = renderOctaveGlyph(Math.max(-MAX_EDIT_OCTAVE, Math.min(MAX_EDIT_OCTAVE, activeOctave)));
         octaveStateBtn.setAttribute("aria-pressed", String(activeOctave !== 0));
 
-        syncPressed("[data-div]", btn => currentRhythm.div === Number(btn.dataset.div));
-        syncPressed("[data-dot]", btn => currentRhythm.dot === Number(btn.dataset.dot));
-        syncPressed("[data-pitch]", btn => btn.dataset.pitch === activePitch);
-        syncPressed("[data-acc]", btn => btn.dataset.acc === activeAcc);
-        syncPressed("[data-symbol]", btn => activeSymbols.has((btn.dataset.symbol ?? "").toLowerCase()));
-        syncPressed("[data-bar-type]", btn => target?.kind === "bar" && target.barType === Number(btn.dataset.barType));
-        syncPressed("[data-meter]", btn => btn.dataset.meter === activeMeterStr);
-        syncPressed("[data-key]", btn => btn.dataset.key === activeKeyStr);
-        syncPressed("[data-relation-cmd]", btn => relationSession?.kind === btn.dataset.relationCmd);
+        syncPressed(divButtons, btn => currentRhythm.div === Number(btn.dataset.div));
+        syncPressed(dotButtons, btn => currentRhythm.dot === Number(btn.dataset.dot));
+        syncPressed(pitchButtons, btn => btn.dataset.pitch === activePitch);
+        syncPressed(accButtons, btn => btn.dataset.acc === activeAcc);
+        syncPressed(symbolButtons, btn => activeSymbols.has((btn.dataset.symbol ?? "").toLowerCase()));
+        syncPressed(barTypeButtons, btn => target?.kind === "bar" && target.barType === Number(btn.dataset.barType));
+        syncPressed(meterButtons, btn => btn.dataset.meter === activeMeterStr);
+        syncPressed(keyButtons, btn => btn.dataset.key === activeKeyStr);
+        syncPressed(relationCmdButtons, btn => relationSession?.kind === btn.dataset.relationCmd);
 
         // 3. 生成右侧谱面 Overlay 高亮框（实线选框 / 虚线 [+] 插入槽 / 关系拾取序号框）
         const highlights: VisualHighlight[] = [];
@@ -328,6 +343,7 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
                 return false;
             }
             undoSnapshots.push({ before, after });
+            if (undoSnapshots.length > MAX_UNDO_SNAPSHOTS) undoSnapshots.shift();
             redoSnapshots.length = 0;
             return true;
         } catch (error) {
