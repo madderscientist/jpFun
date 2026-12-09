@@ -21,6 +21,18 @@ import { parseNoteName } from "./noteName.js";
 export type NoteTransform = "to-absolute" | "to-relative" | "semitone-up" | "semitone-down";
 export interface SourceEdit { span: SourceSpan; text: string }
 
+/** 将一组互不重叠的补丁一次合成为新源码；同一位置的插入按数组顺序排列 */
+export function applySourceEdits(source: string, edits: readonly SourceEdit[]): string {
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const { span, text } of [...edits].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)) {
+        parts.push(source.slice(cursor, span.start), text);
+        cursor = span.end;
+    }
+    parts.push(source.slice(cursor));
+    return parts.join("");
+}
+
 interface NoteSource {
     ast: ASTNodeBase & { name: string; acc: string; octave: number; hasDefaultAcc: boolean; jeOctaveOffset: number };
     resolvedMidi: number | null;

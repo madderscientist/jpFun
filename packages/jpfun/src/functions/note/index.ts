@@ -8,7 +8,7 @@ import type { Painter, TextStyle } from "../../render/types.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "./accidentals.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { AccidentalMemory, AccidentalReading } from "../../lowering/accidentalMemory.js";
-import { rewriteNotes, selects, type NoteTransform, type SourceEdit } from "./source-transform.js";
+import { applySourceEdits, rewriteNotes, selects, type NoteTransform, type SourceEdit } from "./source-transform.js";
 
 export type { NoteTransform, SourceEdit } from "./source-transform.js";
 
@@ -61,7 +61,7 @@ function pinnedSemitone(source: string, notes: readonly NoteTemporalNode[], oper
     for (let round = 0; round <= old.length; round++) {
         const edits = rewriteNotes(source, notes, operation, ranges, pins);
         let fresh: NoteTemporalNode[][];
-        try { fresh = byAst(transformableNotes(relower(applyEdits(source, edits)))); } catch { return fail(); }
+        try { fresh = byAst(transformableNotes(relower(applySourceEdits(source, edits)))); } catch { return fail(); }
         if (fresh.length !== old.length) fail();
         const misses: [ASTNodeBase, NoteTemporalNode, number, AccidentalReading][] = [];
         for (const [index, group] of fresh.entries()) {
@@ -90,11 +90,6 @@ function pinnedSemitone(source: string, notes: readonly NoteTemporalNode[], oper
         }
     }
     return fail();
-}
-
-function applyEdits(source: string, edits: readonly SourceEdit[]) {
-    for (const edit of [...edits].reverse()) source = source.slice(0, edit.span.start) + edit.text + source.slice(edit.span.end);
-    return source;
 }
 
 const JE_OCTAVE_OFFSET = "note.jeOctaveOffset";

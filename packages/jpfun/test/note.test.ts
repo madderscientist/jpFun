@@ -7,14 +7,11 @@ import { isVisualTemporalNode, type VisualTemporalNode } from "../src/functions/
 import { pathBounds } from "../src/layout/path.js";
 import { compileScore } from "../src/pipeline.js";
 import { transformNotes, type NoteTransform } from "../src/functions/note/index.js";
+import { applySourceEdits } from "../src/functions/note/source-transform.js";
 import { assert, expectCompileError, layoutContext, layoutOf, lower, nearly, parse, recordCommands } from "./helpers.js";
 
 function transformed(source: string, operation: NoteTransform, ranges?: { start: number; end: number }[]) {
-    let result = source;
-    for (const { span, text } of transformNotes(source, lower(source), operation, ranges, lower).reverse()) {
-        result = result.slice(0, span.start) + text + result.slice(span.end);
-    }
-    return result;
+    return applySourceEdits(source, transformNotes(source, lower(source), operation, ranges, lower));
 }
 
 function noteFacts(source: string) {
@@ -385,8 +382,8 @@ test("carry：升降半音为保持其他音高不变做最少补记", () => {
     }
     strictAssert.throws(() => transformNotes(`${C}1 1`, lower(`${C}1 1`), "semitone-up"),
         (error: { code?: string }) => error.code === "E_NOTE_TRANSFORM");
-    const apply = (source: string, ranges?: { start: number; end: number }[]) => transformNotes(source, lower(source), "semitone-up", ranges)
-        .reverse().reduce((text, { span, text: edit }) => text.slice(0, span.start) + edit + text.slice(span.end), source);
+    const apply = (source: string, ranges?: { start: number; end: number }[]) =>
+        applySourceEdits(source, transformNotes(source, lower(source), "semitone-up", ranges));
     strictAssert.equal(apply(`${C}C4 C4`, at(0, 2)), `${C}C#4 C4`, "只有字母音名时不需要 relower");
     strictAssert.equal(apply("1 1"), "#1 #1", "默认关闭时不需要 relower");
 });

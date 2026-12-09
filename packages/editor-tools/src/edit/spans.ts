@@ -15,16 +15,8 @@ import {
 } from "jpfun";
 import type { NoteEditTarget, DashEditTarget, RhythmSpec } from "./types.js";
 
-/** 按逆序偏移将一组不重叠的 SourceEdit 补丁合成为新源码文本 */
-export function applySourceEditsToText(source: string, edits: readonly SourceEdit[]): string {
-    const indexed = edits.map((edit, idx) => ({ edit, idx }));
-    indexed.sort((a, b) => b.edit.span.start - a.edit.span.start || b.edit.span.end - a.edit.span.end || b.idx - a.idx);
-    let result = source;
-    for (const { edit } of indexed) {
-        result = result.slice(0, edit.span.start) + edit.text + result.slice(edit.span.end);
-    }
-    return result;
-}
+/** 将一组不重叠的 SourceEdit 补丁合成为新源码文本 */
+export { applySourceEdits as applySourceEditsToText } from "jpfun";
 
 /** 将一个原有的 SourceSpan 映射为应用补丁数组后的新源码区间；与区间相交的补丁，其替换文本并入新区间 */
 export function mapSpanThroughEdits(span: SourceSpan, edits: readonly SourceEdit[]): SourceSpan {
