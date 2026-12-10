@@ -1,13 +1,13 @@
 import type { LengthValue } from "../types.js";
 
-const LENGTH_RE = /^(-?(?:\d+(?:\.\d*)?|\.\d+))(em|px)?$/i;
+const LENGTH_RE = /^(\S+?)(em|px)?$/i;
 const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
 
 /** 长度字面量：单位为 px 或 em，省略时为 px；不是有效长度时返回 null */
 export function parseLength(value: string): LengthValue | null {
     const match = LENGTH_RE.exec(value);
     if (!match) return null;
-    const num = parseFloat(match[1]) || 0;
+    const num = Number(match[1]) + 0;   // + 0 将 -0 归一为 0，同时保留 NaN 与 ±Infinity
     if (!Number.isFinite(num)) return null;
     return match[2]?.toLowerCase() === "em" ? { px: 0, em: num } : { px: num, em: 0 };
 }

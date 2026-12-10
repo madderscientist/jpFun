@@ -37,7 +37,7 @@ function fails(source: string, code: string, at: string) {
 test("字面量与 M0 的写法一致", () => {
     equal([
         ["+1", 1], [".5", 0.5], ["1.", 1], ["1e3", 1000], ["0x10", 16], ["0b11", 3], ["0o7", 7],
-        ["2em", { px: 0, em: 2 }], ["1.5em", { px: 0, em: 1.5 }], ["3PX", { px: 3, em: 0 }], ["-1px", { px: -1, em: 0 }],
+        ["2em", { px: 0, em: 2 }], ["1.5em", { px: 0, em: 1.5 }], ["3PX", { px: 3, em: 0 }], ["-1px", { px: -1, em: 0 }], ["1e3px", { px: 1000, em: 0 }],
         ['"a\\"b"', 'a"b'], ["true", true], ["false", false], [" {1 2} ", { kind: "content", start: 2, end: 5 }],
     ]);
 });
@@ -138,6 +138,5 @@ test("错误：诊断代码与区间", () => {
     fails("1em / 0px", "E_INVALID_RESULT", "1em / 0px");
     fails("1e308 * 10", "E_INVALID_RESULT", "1e308 * 10");
     fails("1e999", "E_INVALID_RESULT", "1e999");
-    fails("1e3px", "E_INVALID_LENGTH", "1e3px");
     fails("2 + 1pt", "E_INVALID_LENGTH", "1pt");
 });
