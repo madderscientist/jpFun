@@ -54,9 +54,9 @@ export interface TemporalAddon {
 }
 
 /** 时间对齐点（小节线）；必须是最小值，最先出队 */
-export const ANCHOR_KEY = -Infinity;
+export const MERGE_KEY_ANCHOR = -Infinity;
 /** 普通事件的公共组 */
-export const DEFAULT_KEY = Infinity;
+export const MERGE_KEY_DEFAULT = Infinity;
 
 /** 
  * 时间线事件
@@ -67,8 +67,10 @@ export class TemporalNodeBase implements TimeLineEvent {
     // 下面这批字段统一由 LoweringContext.initEvent 原地补全
 
     // 横向 layout 要用的三个属性
-    readonly t = new Fraction(); // 事件发生的时间点
-    readonly T = new Fraction(); // 事件的持续时间
+    /** 起始时间：从乐谱开头算起的记谱时间（不展开反复），单位 QN（四分音符为 1） */
+    readonly t = new Fraction();
+    /** 持续时长，单位 QN；小节线、换行、标注等不占时值的事件为 0 */
+    readonly T = new Fraction();
     track!: Track;  // 所在的纵向音轨；同轨判断使用引用相等
 
     ast!: ASTNodeBase;  // 对应的 AST 节点

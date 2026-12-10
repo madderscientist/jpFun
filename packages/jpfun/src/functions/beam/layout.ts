@@ -1,5 +1,5 @@
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     isVisualTemporalNode,
     type TemporalNodeBase,
     type VisualTemporalNode,
@@ -78,8 +78,8 @@ class BeamLayoutAttachment implements LayoutAttachment {
                 const run = lines[line].trackRuns.get(left.track);
                 if (this.explicit) {
                     let next = index + 1;
-                    while (run?.[next]?.mergeKey === ANCHOR_KEY && run[next].T.isZero()) next++;
-                    if (index < 0 || (left.mergeKey === ANCHOR_KEY && left.T.isZero()) || run?.[next] !== node) throw new ErrorDiagnostic(
+                    while (run?.[next]?.mergeKey === MERGE_KEY_ANCHOR && run[next].T.isZero()) next++;
+                    if (index < 0 || (left.mergeKey === MERGE_KEY_ANCHOR && left.T.isZero()) || run?.[next] !== node) throw new ErrorDiagnostic(
                         "E_NON_ADJACENT_BEAM",
                         "@beam 的端点必须按时间顺序连接同一轨道、同一谱面行中的相邻可见元素（可跨小节线）",
                         this.sourceSpan,

@@ -1,5 +1,5 @@
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     isVisualTemporalNode,
     type TemporalNodeBase,
     type VisualTemporalNode,
@@ -112,7 +112,7 @@ function createAdjacentBeams(
     };
 
     for (const column of result.columns) {
-        const isAnchor = column.mergeKey === ANCHOR_KEY;
+        const isAnchor = column.mergeKey === MERGE_KEY_ANCHOR;
         let meter: ReturnType<typeof meterChangeAt>;
         let breaks = false;
         for (let i = 0; i < column.length; i++) {

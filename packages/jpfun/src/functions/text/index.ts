@@ -2,7 +2,7 @@ import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeB
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { DEFAULT_KEY, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
 import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
 import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -114,7 +114,7 @@ class TextTemporalNode extends TemporalNodeBase {
     constructor(ast: TextNode) {
         super();
         this.ast = ast;
-        this.mergeKey = DEFAULT_KEY;
+        this.mergeKey = MERGE_KEY_DEFAULT;
         this.initLayoutBox();
     }
 

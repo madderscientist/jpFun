@@ -5,7 +5,7 @@
  * 多音关系附件目标（`relationTargets`）以及带小节拍数进度感知的 `[+]` 插入槽（`ScoreInsertSlot`）。
  */
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     ASTBraceNode,
     ASTFunctionNode,
     ASTLabelNode,
@@ -288,7 +288,7 @@ function computeMeterStateAtOffset(compiled: CompileScoreResult, offset: number,
                 measureUsed.set(0, 1);
             }
         }
-        if (column.mergeKey === ANCHOR_KEY && column.some(n => n.ast.sourceSpan.start < offset)) {
+        if (column.mergeKey === MERGE_KEY_ANCHOR && column.some(n => n.ast.sourceSpan.start < offset)) {
             measureUsed.set(0, 1);
             continue;
         }

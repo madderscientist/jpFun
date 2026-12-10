@@ -2,7 +2,7 @@ import { test } from "node:test";
 
 import { ASTFunctionNode, type ASTNodeBase } from "../src/functions/ASTtypes.js";
 import type { LayoutBox } from "../src/layout/types.js";
-import { ANCHOR_KEY, DEFAULT_KEY, type TemporalNodeBase, type VisualTemporalNode } from "../src/functions/temporal.js";
+import { MERGE_KEY_ANCHOR, MERGE_KEY_DEFAULT, type TemporalNodeBase, type VisualTemporalNode } from "../src/functions/temporal.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { assert, expectCompileError, expectLoweringError, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
 
@@ -42,7 +42,7 @@ test("up 成员不占全局列，共享和弦的时间位置与轨道", () => {
 
 test("up 继承成员的锚点合并组，并拒绝非法子节点", () => {
     assert(
-        lower(`@up(1, @bar()) 2`).columns[0][0].mergeKey === ANCHOR_KEY,
+        lower(`@up(1, @bar()) 2`).columns[0][0].mergeKey === MERGE_KEY_ANCHOR,
         "up must inherit the anchor merge group from its members",
     );
     for (const source of ["@up({1 2}, 3)", "@up({@tempo(90) 1}, 3)", "@up(@stack(1,3),5)", "@up({},3)", "@up(@program(1),3)"]) {
@@ -176,7 +176,7 @@ test("叠在音符上方的状态标记传出和弦，但不撑宽横向占位",
     };
     assert(notesOf(`1 ^ @tempo(150) 1`).every(note => note.bpm === 150),
         "a tempo stacked by ^ must reach the following notes");
-    assert(markedChord.mergeKey === DEFAULT_KEY, "a folded member's own merge group must not leak to the chord");
+    assert(markedChord.mergeKey === MERGE_KEY_DEFAULT, "a folded member's own merge group must not leak to the chord");
     assert(nearly(markedChord.box.w, markedChord.members[0].box.w)
         && nearly(markedTempo.objects[1].box.x, layoutOf(`1 1`).objects[1].box.x),
     "only the lead member decides the chord's horizontal footprint, so a wide upper mark must not push the next note away");

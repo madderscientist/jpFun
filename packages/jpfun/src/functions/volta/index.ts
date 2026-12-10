@@ -6,7 +6,7 @@ import type {
 } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     isVisualTemporalNode,
     type TemporalNodeBase,
     type VisualTemporalNode,
@@ -121,7 +121,7 @@ VoltaNode satisfies ASTFunctionClass;
 
 /** 取 ANCHOR 列的几何宿主 */
 function barIn(column: readonly LayoutHost[] | undefined) {
-    if (column?.[0]?.mergeKey !== ANCHOR_KEY) return undefined;
+    if (column?.[0]?.mergeKey !== MERGE_KEY_ANCHOR) return undefined;
     return column[0];
 }
 

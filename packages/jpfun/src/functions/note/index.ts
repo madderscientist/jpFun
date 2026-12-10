@@ -290,7 +290,7 @@ export class NoteNode extends ASTFunctionNode {
 
 NoteNode satisfies ASTFunctionClass;
 
-import { DEFAULT_KEY, DEFAULT_TONALITY, DEFAULT_VELOCITY, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, DEFAULT_VELOCITY, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import {
     acc2Offset,
@@ -329,7 +329,7 @@ class NoteTemporalNode extends TemporalNodeBase {
         super();
         this.ast = ast;
         this.T.set(1);
-        this.mergeKey = DEFAULT_KEY;
+        this.mergeKey = MERGE_KEY_DEFAULT;
         this.name = ast.name;
         this.acc = ast.acc;
         this.octave = ast.octave + ast.jeOctaveOffset;

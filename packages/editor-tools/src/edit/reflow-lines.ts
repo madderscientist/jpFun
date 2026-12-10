@@ -7,7 +7,7 @@
  * 4. 输出规范 `V:` / `N:` / `L:` 语法糖（无词顶层单旋律保持原貌），关系调用挂在最晚端点所在系统末尾。
  */
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     ASTBraceNode,
     ASTFunctionNode,
     ASTLabelNode,
@@ -816,7 +816,7 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
                 // 按对象谱面时间直接定位段号：同刻的普通小节线归左侧段，前反复线 |: 与起音事件归右侧段
                 let seg = lowerBoundTime(cutTimes, obj.t);
                 if (seg < cutTimes.length && obj.t.equals(cutTimes[seg])) {
-                    const isLeftBar = obj.mergeKey === ANCHOR_KEY && (obj.ast as { type?: number }).type !== 3;
+                    const isLeftBar = obj.mergeKey === MERGE_KEY_ANCHOR && (obj.ast as { type?: number }).type !== 3;
                     if (!isLeftBar) seg++;
                 }
                 segBounds[seg].left = Math.min(segBounds[seg].left, obj.box.x);

@@ -43,8 +43,10 @@ export interface HorizontalSpringConfig {
 
 
 export interface TimeLineEvent {
-    t: Fraction;  // 事件发生的时间点
-    T: Fraction;  // 事件的持续时间
+    /** 起始时间：从乐谱开头算起的记谱时间（不展开反复），单位 QN（四分音符为 1） */
+    t: Fraction;
+    /** 持续时长，单位 QN；不占时值的事件为 0 */
+    T: Fraction;
     track: Track; // 事件所在的纵向音轨
 }
 

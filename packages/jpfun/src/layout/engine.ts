@@ -2,7 +2,7 @@ import { Diagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
 import type { Track, TrackGroup, TrackPlacement } from "../lowering/track.js";
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     isVisualTemporalNode,
     TemporalNodeBase,
     type VisualTemporalNode,
@@ -46,9 +46,10 @@ import type {
     Rect,
 } from "./types.js";
 
-export interface DocumentLayoutOptions extends SolverOptions {
+export interface DocumentLayoutOptions {
     rowGap?: number;            // 强制覆盖每行的轨道间距；缺省按该行最大字号推导
     horizontalOnly?: boolean | "natural"; // 只做横排，natural 不施加页宽约束
+    solver?: SolverOptions;     // 横向弹簧求解器参数，通常不需要设置
 }
 
 export interface DocumentLayoutResult {
@@ -202,6 +203,9 @@ export function prepareLayoutHost(node: VisualTemporalNode, context: LayoutPrepa
 
 /**
  * 完成 lowering 结果的全部几何计算
+ *
+ * 几何原地写入 lowering 节点，返回的 `objects` 就是这些节点；再次调用会覆盖上一次的结果。
+ * 需要并存两份不同排版时，各自重新 lowering
  */
 export function layoutDocument(
     result: LoweringResult,
@@ -226,7 +230,7 @@ export function layoutDocument(
     const context: LayoutPrepareContext = {
         ...resources,
         lineOf,
-        solverOptions: options,
+        solverOptions: options.solver,
         layoutSubdomain(owner, columns, root, attachments) {
             // 准备主体时内层子域先认领关系；当前域只处理剩下的。
             const line = prepareLocalLine(columns, context);
@@ -266,7 +270,7 @@ export function layoutDocument(
     const documentAttachments = layoutAttachments.filter(attachment => !subdomainItems.has(attachment));
 
     // 2. 横向弹簧布局，得到 box.x；两个显式页首之间的行共用版心宽度并对齐小节线
-    const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, lineOf, options));
+    const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, lineOf, options.solver));
     const views = horizontal.map(line => line.view);
     for (const attachment of documentAttachments) attachment.prepareHorizontal?.(views, context);
     if (options.horizontalOnly === "natural") {
@@ -582,7 +586,7 @@ function alignHorizontalBars(
         const bars: number[] = [];
         let hasMusic = false;
         for (let c = 0; c < columns.length; c++) {
-            if (columns[c].some(n => n.mergeKey === ANCHOR_KEY)) {
+            if (columns[c].some(n => n.mergeKey === MERGE_KEY_ANCHOR)) {
                 if (hasMusic) { bars.push(c); hasMusic = false; }
             } else if (columns[c].some(n => !n.T.isZero())) hasMusic = true;
         }

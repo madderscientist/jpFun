@@ -1,4 +1,4 @@
-import { ANCHOR_KEY, DEFAULT_PAGE_CONFIG, chooseLineBreaks, compileScore } from "jpfun";
+import { MERGE_KEY_ANCHOR, DEFAULT_PAGE_CONFIG, chooseLineBreaks, compileScore } from "jpfun";
 import {
     convertMidiJsonToJpFun,
     type MidiToJpFunOptions,
@@ -12,7 +12,7 @@ export function midiJsonToJpFun(input: MidiJson, options: MidiToJpFunOptions = {
     return convertMidiJsonToJpFun(input, options, {
         compileScore,
         chooseLineBreaks,
-        anchorKey: ANCHOR_KEY,
+        anchorKey: MERGE_KEY_ANCHOR,
         page: DEFAULT_PAGE_CONFIG,
     });
 }

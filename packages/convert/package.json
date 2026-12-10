@@ -27,7 +27,7 @@
     "typecheck": "tsc -p test/tsconfig.json",
     "test": "node --import tsx --test \"test/*.test.ts\""
   },
-  "peerDependencies": { "jpfun": "workspace:^" },
+  "peerDependencies": { "jpfun": "workspace:~" },
   "devDependencies": {
     "jpfun": "workspace:*",
     "@types/node": "^26.6.11",

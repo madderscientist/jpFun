@@ -2,7 +2,7 @@ import { Diagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
 import type { ASTNodeBase } from "../functions/ASTtypes.js";
 import {
-    ANCHOR_KEY,
+    MERGE_KEY_ANCHOR,
     DEFAULT_BPM,
     DEFAULT_PROGRAM,
     DEFAULT_TONALITY,
@@ -396,7 +396,7 @@ export class LoweringContext {
                 result.push(container);
                 continue;
             }
-            if (front.e.mergeKey === ANCHOR_KEY) {
+            if (front.e.mergeKey === MERGE_KEY_ANCHOR) {
                 // 进入缓冲区 不补充本track的下一个元素
                 anchorBuffer.push(front);
                 continue;

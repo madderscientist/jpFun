@@ -10,7 +10,17 @@ import type {
     PlaybackOrigin,
 } from "./event.js";
 
-export type * from "./event.js";
+export type {
+    PlaybackEvent,
+    PlaybackEventInput,
+    PlaybackNoteId,
+    PlaybackNoteOffEvent,
+    PlaybackNoteOnEvent,
+    PlaybackOrigin,
+    PlaybackProgramChangeEvent,
+    PlaybackTempoEvent,
+    PlaybackTimeSignatureEvent,
+} from "./event.js";
 
 /**
  * 播放列游标

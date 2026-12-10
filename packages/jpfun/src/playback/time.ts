@@ -46,13 +46,18 @@ function stepAt<T>(items: readonly T[], target: number, valueOf: (item: T) => nu
     return items[Math.max(0, low - 1)];
 }
 
-/** 演奏时间（QN）按分段速度积分为秒 */
+/**
+ * 演奏时间（QN）按分段速度积分为秒
+ *
+ * 只需 tempo 事件；负值按 0 处理，不限制上界，超出计划终点时按最后速度外推
+ */
 export function performanceTimeToSeconds(events: readonly PlaybackEvent[], performanceTime: number): number {
     const target = Math.max(0, performanceTime);
     const segment = stepAt(tempoSegmentsOf(events), target, item => item.performance);
     return segment.seconds + (target - segment.performance) * 60 / segment.bpm;
 }
 
+/** `performanceTimeToSeconds` 的逆运算；边界处理相同 */
 export function secondsToPerformanceTime(events: readonly PlaybackEvent[], seconds: number): number {
     const target = Math.max(0, seconds);
     const segment = stepAt(tempoSegmentsOf(events), target, item => item.seconds);
@@ -91,6 +96,12 @@ export function scoreTimeToPerformanceTime(scoreMap: readonly PlaybackScorePoint
     return nextReachable?.performance.toNumber() ?? target;
 }
 
+/**
+ * 播放秒数换算为谱面位置（QN），供播放进度显示使用
+ *
+ * 需要 events、scoreMap 和总时长，因此收整个计划；
+ * 与只收 events / scoreMap 的换算不同，演奏位置会限制在 `performanceDuration` 内，不向谱面之外外推
+ */
 export function secondsToScoreTime(plan: PlaybackPlan, seconds: number): number {
     const performance = Math.min(
         secondsToPerformanceTime(plan.events, seconds),
@@ -99,6 +110,11 @@ export function secondsToScoreTime(plan: PlaybackPlan, seconds: number): number 
     return performanceTimeToScoreTime(plan.scoreMap, performance);
 }
 
+/**
+ * 谱面位置（QN）换算为播放秒数，供“点击谱面从这里播放”使用
+ *
+ * 反复时取最早的一遍；演奏位置同样限制在 `performanceDuration` 内
+ */
 export function scoreTimeToSeconds(plan: PlaybackPlan, scoreTime: number): number {
     const performance = Math.min(
         scoreTimeToPerformanceTime(plan.scoreMap, scoreTime),

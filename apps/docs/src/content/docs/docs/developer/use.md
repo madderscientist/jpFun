@@ -92,7 +92,7 @@ const compiled = compileScore(source, {
 - `rowGap` 强制设置每行轨道之间的间距；缺省时按该行最大字号推导。
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。
 - `functions` 替换内置函数注册表。扩展默认能力时需要自行包含 `defaultFunctions`。
-- `damping`、`maxIter`、`eps`、`crossPunish` 和 `globalC` 用于调整横向布局求解器，通常不需要设置。
+- `solver` 调整横向布局求解器，可设 `damping`、`maxIter`、`eps`、`crossPunish` 和 `globalC`，通常不需要设置。
 
 页面尺寸、边距和页码属于乐谱内容，通过源码中的 `@page(...)` 设置。
 

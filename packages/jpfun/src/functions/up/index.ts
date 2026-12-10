@@ -3,8 +3,8 @@ import type { ParserContext } from "../../parser/parserContext.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import {
-    ANCHOR_KEY,
-    DEFAULT_KEY,
+    MERGE_KEY_ANCHOR,
+    MERGE_KEY_DEFAULT,
     transferFunctionAddons,
     isVisualTemporalNode,
     TemporalNodeBase,
@@ -298,9 +298,9 @@ class FoldTemporal extends TemporalNodeBase {
         this.aboveCount = ast.contents.length;
 
         const host = members[0];
-        this.mergeKey = host && host.mergeKey !== host.order ? host.mergeKey : DEFAULT_KEY;
+        this.mergeKey = host && host.mergeKey !== host.order ? host.mergeKey : MERGE_KEY_DEFAULT;
         // 普通组保留 `$p ^ 1` 的时值回退，专属组不借附属音符提前推进游标
-        const fallback = this.mergeKey === DEFAULT_KEY || this.mergeKey === ANCHOR_KEY;
+        const fallback = this.mergeKey === MERGE_KEY_DEFAULT || this.mergeKey === MERGE_KEY_ANCHOR;
         if (!fallback && host) this.T.copyFrom(host.T);
         this.initLayoutBox();
 
@@ -313,7 +313,7 @@ class FoldTemporal extends TemporalNodeBase {
         for (const member of members) {
             if (fallback && this.T.isZero()) this.T.copyFrom(member.T);
             // 锚点仍优先：`| ^ @text(A)` 得保持小节线语义
-            if (member.mergeKey === ANCHOR_KEY) this.mergeKey = ANCHOR_KEY;
+            if (member.mergeKey === MERGE_KEY_ANCHOR) this.mergeKey = MERGE_KEY_ANCHOR;
             // 时间同步在 onTimeState 里做，避免成员的时间被提前固化（后续时间可能会变）
             // 修饰已经提升到折叠体上，成员不再单独绘制，
             // 否则内部会出现多余的减时线或附点

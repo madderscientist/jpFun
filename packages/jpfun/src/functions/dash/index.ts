@@ -1,6 +1,6 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { DEFAULT_KEY, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
 import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
@@ -64,7 +64,7 @@ class DashTemporalNode extends TemporalNodeBase {
         super();
         this.ast = ast;
         this.T.set(1);
-        this.mergeKey = DEFAULT_KEY;
+        this.mergeKey = MERGE_KEY_DEFAULT;
         this.initLayoutBox();
     }
 

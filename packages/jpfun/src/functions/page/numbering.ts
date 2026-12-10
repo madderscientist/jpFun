@@ -1,6 +1,6 @@
 import type { LoweringResult } from "../../lowering/types.js";
 import { columnBreak, isPageStart } from "../../layout/page.js";
-import { ANCHOR_KEY, isVisualTemporalNode } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, isVisualTemporalNode } from "../temporal.js";
 import type {
     AttachmentGeometry,
     AttachmentLayoutContext,
@@ -138,7 +138,7 @@ class BarNumberAttachment implements LayoutAttachment {
 /**
  * 按需登记行首小节号：收尾时只记下每小节首个有内容的列及其序号，哪些位于行首由布局决定
  *
- * 小节边界仅在正时值事件之后遇到 ANCHOR_KEY 时推进（兼容 @rest 补入的虚拟边界，且曲首 |: 不多计）；
+ * 小节边界仅在正时值事件之后遇到 MERGE_KEY_ANCHOR 时推进（兼容 @rest 补入的虚拟边界，且曲首 |: 不多计）；
  * 若上一行末尾未写小节线，当前小节跨行延续，新行行首不是小节首列，不重复标号。
  */
 export function registerBarNumbers(result: LoweringResult) {
@@ -148,7 +148,7 @@ export function registerBarNumbers(result: LoweringResult) {
     let measureRecorded = false;
 
     for (const column of result.columns) {
-        if (column.mergeKey === ANCHOR_KEY) {
+        if (column.mergeKey === MERGE_KEY_ANCHOR) {
             if (column.t.compare(measureStart) > 0) {
                 measureNumber++;
                 measureStart.copyFrom(column.t);

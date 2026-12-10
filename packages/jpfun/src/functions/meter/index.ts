@@ -1,7 +1,7 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
 import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
-import { ANCHOR_KEY, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -140,7 +140,7 @@ export class MeterNode extends ASTFunctionNode {
                 measureStart.copyFrom(time);
                 sourceStart = change.end;
             }
-            if (column.mergeKey === ANCHOR_KEY) {
+            if (column.mergeKey === MERGE_KEY_ANCHOR) {
                 const end = column[0].ast.sourceSpan.end;
                 closeMeasure(time, end);
                 sourceStart = end;

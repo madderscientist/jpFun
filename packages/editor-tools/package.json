@@ -28,7 +28,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test \"test/*.test.mjs\""
   },
-  "peerDependencies": { "jpfun": "workspace:^" },
+  "peerDependencies": { "jpfun": "workspace:~" },
   "devDependencies": {
     "jpfun": "workspace:*",
     "tsx": "^4.23.15",

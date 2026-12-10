@@ -10,7 +10,7 @@ import {
     ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
     type LengthValue, type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { ANCHOR_KEY, isVisualTemporalNode, TemporalNodeBase, type TimeState, type VisualTemporalNode } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, isVisualTemporalNode, TemporalNodeBase, type TimeState, type VisualTemporalNode } from "../temporal.js";
 
 // 同刻状态先固化，休止只与休止合列，普通音符随后进入
 const REST_KEY = Number.MAX_VALUE;
@@ -129,7 +129,7 @@ export class RestNode extends ASTFunctionNode {
                 boundary.t.copyFrom(time);
                 boundary.track = longest.track;
                 boundary.order = order++;
-                boundary.mergeKey = ANCHOR_KEY;
+                boundary.mergeKey = MERGE_KEY_ANCHOR;
                 result.astToTemporal.set(boundary.ast, [boundary]);
                 columns.push(new TimeColumn(boundary, column.bpm));
             }
@@ -201,7 +201,7 @@ class RestTemporal extends TemporalNodeBase {
         const column = line.columnOf(host);
         if (column < 0) return;
         const barAt = (index: number) => line.columns[index]?.find(
-            node => node.track === host.track && node.mergeKey === ANCHOR_KEY) ?? host;
+            node => node.track === host.track && node.mergeKey === MERGE_KEY_ANCHOR) ?? host;
         const first = barAt(column - 1);
         const last = barAt(column + 1);
         if (first === last) return;

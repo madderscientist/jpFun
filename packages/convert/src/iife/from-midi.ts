@@ -8,7 +8,7 @@ import type { MidiJson } from "../midi/json.js";
 type CoreGlobal = Record<string, unknown> & {
     compileScore?: MidiLayoutCapability["compileScore"];
     chooseLineBreaks?: MidiLayoutCapability["chooseLineBreaks"];
-    ANCHOR_KEY?: number;
+    MERGE_KEY_ANCHOR?: number;
     DEFAULT_PAGE_CONFIG?: MidiLayoutCapability["page"];
 };
 
@@ -21,7 +21,7 @@ Object.assign(api, {
             ? {
                 compileScore: api.compileScore!,
                 chooseLineBreaks: api.chooseLineBreaks!,
-                anchorKey: api.ANCHOR_KEY!,
+                anchorKey: api.MERGE_KEY_ANCHOR!,
                 page: api.DEFAULT_PAGE_CONFIG!,
             }
             : undefined;

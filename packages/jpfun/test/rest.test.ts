@@ -2,7 +2,7 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
-import { ANCHOR_KEY, type TemporalNodeBase } from "../src/functions/temporal.js";
+import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../src/functions/temporal.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { renderLayoutPagesToSvg } from "../src/render/svg.js";
 import {
@@ -57,7 +57,7 @@ test("simultaneous rests add their maximum duration once and emit boundaries onc
         assert(column.every(node => node.t.equals(0)), "members of one rest column must start together");
         deepStrictEqual(column.map(node => node.T.toString()), ["8", "12"]);
         assert(compiled.lowering.duration.equals(12), "durations must not be summed across voices");
-        deepStrictEqual(compiled.lowering.columns.flat().filter(node => node.mergeKey === ANCHOR_KEY && !node.box)
+        deepStrictEqual(compiled.lowering.columns.flat().filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.box)
             .map(node => node.t.toString()), ["4", "8"]);
     }
 });
@@ -81,7 +81,7 @@ test("serial rests freeze onset meters and preserve exact fractional durations",
     assert(result.duration.equals(14), "serial offsets must accumulate");
     const fractional = compileValid("@meter(5,6) | @rest(3) |").lowering;
     assert(fractional.duration.equals(10), "fractional measures must remain exact");
-    deepStrictEqual(fractional.columns.flat().filter(node => node.mergeKey === ANCHOR_KEY && !node.box)
+    deepStrictEqual(fractional.columns.flat().filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.box)
         .map(node => node.t.toString()), ["10/3", "20/3"]);
 });
 

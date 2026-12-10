@@ -1,10 +1,11 @@
 import { test } from "node:test";
 
+import { BoxNode } from "../src/functions/box/index.js";
 import { GraceTemporal } from "../src/functions/grace/index.js";
 import { compileScore } from "../src/pipeline.js";
-import type { DocumentLayoutResult } from "../src/layout/engine.js";
+import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import type { Rect } from "../src/layout/types.js";
-import { assert, expectLayoutError, layoutOf, nearly } from "./helpers.js";
+import { assert, expectLayoutError, layoutContext, layoutOf, nearly } from "./helpers.js";
 
 test("关系对象向上让位，box 包含它们的完整范围", () => {
     const relationResult = layoutOf(`
@@ -93,6 +94,17 @@ test("固定宽度的 box 约束成员跨度并均匀分配余宽", () => {
     ).attachments;
     assert(nearly(nestedFixedBoxes[0].regions[0].w, 60), "the inner fixed box must keep its exact width");
     assert(nearly(nestedFixedBoxes[1].regions[0].w, 140), "the outer fixed box must preserve the nested constraint");
+});
+
+test("同一 lowering 改为自适应宽度后重排，不沿用上一轮的定宽结果", () => {
+    const compiled = compileScore(`@box({1 2 3},padding=0px,stroke=0px,width=120px)`);
+    const box = compiled.ast.content.find(node => node instanceof BoxNode);
+    assert(box, "expected a box node");
+    box.width = -1;
+    const relaid = layoutDocument(compiled.lowering, layoutContext).attachments[0].regions[0];
+    const fresh = layoutOf(`@box({1 2 3},padding=0px,stroke=0px)`).attachments[0].regions[0];
+    assert(nearly(relaid.x, fresh.x) && nearly(relaid.w, fresh.w),
+        `relayout must match a fresh adaptive box, got w=${relaid.w}, expected ${fresh.w}`);
 });
 
 test("矛盾、交叉与过窄的 box 各自报告到它的声明处", () => {

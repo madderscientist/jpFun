@@ -14,7 +14,7 @@ export { DivNode } from "./functions/div/index.js";
 export * from "./functions/dot/index.js";
 export * from "./functions/dyn/index.js";
 export * from "./functions/gliss/index.js";
-export * from "./functions/grace/index.js";
+export { GraceNode } from "./functions/grace/index.js";
 export * from "./functions/head/index.js";
 export * from "./functions/key/index.js";
 export { MeterNode } from "./functions/meter/index.js";
@@ -47,7 +47,13 @@ export {
 export * from "./functions/voice/lyrics.js";
 export * from "./functions/volta/index.js";
 
-export * from "./diagnostic.js";
+export {
+    Diagnostic,
+    ErrorDiagnostic,
+    WarningDiagnostic,
+    type DiagnosticParams,
+    type LineColRange,
+} from "./diagnostic.js";
 export * from "./fraction.js";
 export * from "./parser/types.js";
 export * from "./parser/grammarType.js";

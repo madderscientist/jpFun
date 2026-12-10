@@ -1,6 +1,6 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { LayoutBox, LayoutPrepareContext, Rect } from "../../layout/types.js";
-import { DEFAULT_KEY, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type {
     PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook,
@@ -233,7 +233,7 @@ class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
     constructor(ast: ResolvedSymbolNode) {
         super();
         this.ast = ast;
-        this.mergeKey = DEFAULT_KEY;
+        this.mergeKey = MERGE_KEY_DEFAULT;
         this.onTimeState = ast.definition.onTimeState;
         this.emitPlayback = ast.definition.emitPlayback;
         this.playbackMarks = ast.definition.playbackMarks;

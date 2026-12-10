@@ -22,7 +22,9 @@ sidebar: { order: 5 }
 
 只测宽度时，`horizontalOnly: true` 按显式页首的版心横排，`horizontalOnly: "natural"` 测不受版心约束的自然宽度。两者都不执行正文的纵向放置，`pages` 和 `attachments` 为空，不能拿来绘制完整谱面。
 
-`LayoutResources`（字体测量器、装饰处理器）可复用；传给钩子的 `LayoutPrepareContext` 带有**本次**布局的 `lineOf`。每次排版的行号索引独立，但 `objects` 引用可变的布局盒，不是历史几何快照。
+`LayoutResources`（字体测量器、装饰处理器）可复用；传给钩子的 `LayoutPrepareContext` 带有**本次**布局的 `lineOf`。
+
+`layoutDocument` 把几何原地写入 lowering 节点，返回结果的 `objects` 就是这些节点本身，不是快照。因此对同一份 lowering 再次排版会覆盖上一次的结果；需要并存两份不同排版时，各自重新 Lowering（`compileScore` 每次都会重新 Lowering）。
 
 ## 几何模型
 

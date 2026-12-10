@@ -78,7 +78,7 @@ export function compileScore(
  */
 export function analyzeScoreSyntax(
     source: string,
-    functions: BuiltinFunction[] = defaultFunctions,
+    { functions = defaultFunctions }: Pick<LowerScoreOptions, "functions"> = {},
 ) {
     const { maskedSource, commentSpans } = preprocessSource(source);
     const parser = new ParserContext({ source: maskedSource });

@@ -1,6 +1,6 @@
 import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { ANCHOR_KEY, isVisualTemporalNode, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, isVisualTemporalNode, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
 import type { HorizontalLineView, LayoutBox } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
@@ -90,7 +90,7 @@ class BarTemporalNode extends TemporalNodeBase {
     constructor(ast: BarNode) {
         super();
         this.ast = ast;
-        this.mergeKey = ANCHOR_KEY;
+        this.mergeKey = MERGE_KEY_ANCHOR;
         this.initLayoutBox();
     }
 
@@ -115,7 +115,7 @@ class BarTemporalNode extends TemporalNodeBase {
         }
         const right = run[index + 1];
         // 相邻两个 bar 的中间 gap 由右侧 bar 处理，避免重复增强
-        if (right && right.mergeKey !== ANCHOR_KEY) {
+        if (right && right.mergeKey !== MERGE_KEY_ANCHOR) {
             host.springConfig.mu_R! *= 4;
             right.springConfig.mu_L! *= 4;
         }

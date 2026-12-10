@@ -5,7 +5,7 @@ import { GraceTemporal } from "../src/functions/grace/index.js";
 import { getLayoutBounds, layoutDocument } from "../src/layout/engine.js";
 import { chooseLineBreaks } from "../src/layout/lineBreak.js";
 import { isLayoutAttachment, type LayoutAttachment } from "../src/layout/types.js";
-import { ANCHOR_KEY, isVisualTemporalNode } from "../src/functions/temporal.js";
+import { MERGE_KEY_ANCHOR, isVisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { assert, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
@@ -14,7 +14,7 @@ const result = compileScore(`1 #2'./ | - @text("进入")`, { rowGap: 12 }).layou
 
 /** 指定行内各小节线锚点的横坐标 */
 const barAnchors = (layout: ReturnType<typeof layoutOf>, line: number) => layout.objects
-    .filter(node => layout.lineOf(node) === line && node.mergeKey === ANCHOR_KEY)
+    .filter(node => layout.lineOf(node) === line && node.mergeKey === MERGE_KEY_ANCHOR)
     .map(node => node.box.x + node.box.anchor);
 const sameXs = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => nearly(x, b[i]));
 

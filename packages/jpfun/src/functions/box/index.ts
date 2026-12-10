@@ -200,6 +200,9 @@ class BoxLayoutAttachment implements LayoutAttachment {
                 }
                 this.fixedStart = first;
                 this.wallOffset = -regionX[0];
+            } else { // 同一 lowering 可重复排版；不能在注册时清空，折叠宿主的外层视图会在局部视图之后再注册一次
+                this.fixedStart = null;
+                this.wallOffset = 0;
             }
             const inset = padding + stroke / 2;
             for (const element of left) element.WL += inset;
