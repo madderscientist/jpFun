@@ -4,7 +4,7 @@ import { deepStrictEqual } from "node:assert/strict";
 import { preprocessSource } from "../src/parser/preprocess.js";
 import { compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import { assert, expectCompileError, recordCommands } from "./helpers.js";
+import { assert, expectCompileError, expectDiagnostic, recordCommands } from "./helpers.js";
 
 test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放计划", () => {
     const source = "@page(height=100px) 1 2";
@@ -16,6 +16,22 @@ test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放
     deepStrictEqual(plan.diagnostics, []);
     deepStrictEqual(plan.events.filter(event => event.kind === "note-on").map(event => event.midi), [60, 62]);
     deepStrictEqual(plan.durationSeconds, 1);
+});
+
+test("各阶段失败抛出的诊断附带中断前已收集的诊断", () => {
+    const codesOf = (run: () => unknown, fatal: string) => {
+        const error = expectDiagnostic(run, fatal);
+        assert(error.diagnostics.at(-1) === error && Boolean(JSON.stringify(error)), "fatal diagnostic must come last and serialize");
+        return error.diagnostics.map(item => item.code);
+    };
+    deepStrictEqual(codesOf(() => lowerScore("@tmepo(1) 1 2 @meter() @key()"), "E_MISSING_REQUIRED_ARG"),
+        ["W_UNKNOWN_FUNCTION", "E_MISSING_REQUIRED_ARG"]);
+    deepStrictEqual(codesOf(() => compileScore("@tmepo(1) @page(height=100px) 1 2"), "E_PAGE_OVERFLOW"),
+        ["W_UNKNOWN_FUNCTION", "E_PAGE_OVERFLOW"]);
+    const lowered = lowerScore("- 1").lowering;
+    lowered.columns[1][0].emitPlayback = emitter => emitter.scaleFollowingBpm({}, 0);
+    deepStrictEqual(codesOf(() => compilePlayback(lowered), "E_PLAYBACK_BPM_SCALE"),
+        ["W_PLAYBACK_SUSTAIN_WITHOUT_TARGET", "E_PLAYBACK_BPM_SCALE"]);
 });
 
 test("lowerScore 保留预处理偏移和解析诊断，并尊重替换的函数表", () => {

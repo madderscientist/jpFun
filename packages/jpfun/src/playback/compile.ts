@@ -1,4 +1,4 @@
-import { ErrorDiagnostic, WarningDiagnostic, type Diagnostic } from "../diagnostic.js";
+import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
 import type { LoweringResult } from "../lowering/types.js";
 import { DEFAULT_BPM, type TemporalNodeBase } from "../functions/temporal.js";
@@ -189,12 +189,14 @@ function linearizeColumns(lowering: LoweringResult, diagnostics: Diagnostic[], m
  *
  * 控制流展开 -> 音段结构 -> 连接及效果范围 -> 最终系统状态 -> 声音展开 -> 点事件
  * 结构处理不读取最终状态，声音展开不改变结构边界；每个声明只执行一次
+ * 失败时抛出中断编译的诊断，其 diagnostics 附带此前收集的诊断，不返回部分计划
  */
-export function compilePlayback(
-    lowering: LoweringResult,
-    options?: { maxFlowSteps?: number },
-): PlaybackPlan {
-    const maxFlowSteps = options?.maxFlowSteps ?? 1 << 16;
+export function compilePlayback(lowering: LoweringResult, options?: { maxFlowSteps?: number }): PlaybackPlan {
+    const diagnostics: Diagnostic[] = [];
+    return Diagnostic.capture(diagnostics, () => buildPlaybackPlan(lowering, options?.maxFlowSteps ?? 1 << 16, diagnostics));
+}
+
+function buildPlaybackPlan(lowering: LoweringResult, maxFlowSteps: number, diagnostics: Diagnostic[]): PlaybackPlan {
     if (!Number.isSafeInteger(maxFlowSteps) || maxFlowSteps <= 0) {
         throw new ErrorDiagnostic(
             "E_PLAYBACK_FLOW_LIMIT",
@@ -203,7 +205,6 @@ export function compilePlayback(
         );
     }
 
-    const diagnostics: Diagnostic[] = [];
     const events: PlaybackDraftEvent[] = [];
     // notes 是 spans 中有声对象的引用视图，结构修改只需维护同一份边界
     const spans: PlaybackSpan[] = [];

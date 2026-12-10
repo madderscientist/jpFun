@@ -8,7 +8,7 @@ import {
 } from "./layout/engine.js";
 import { LoweringContext } from "./lowering/loweringContext.js";
 import type { LoweringResult } from "./lowering/types.js";
-import { Diagnostic, isStackOverflow } from "./diagnostic.js";
+import { Diagnostic } from "./diagnostic.js";
 import { ParserContext } from "./parser/parserContext.js";
 import { preprocessSource } from "./parser/preprocess.js";
 import { collectSyntax } from "./parser/syntax.js";
@@ -35,15 +35,6 @@ export interface CompileScoreResult extends LowerScoreResult {
     layout: DocumentLayoutResult; // 最终几何结果
 }
 
-/** 嵌套只受调用栈限制：解析时由最内层就地转为诊断；AST 建成后的遍历（固化、排版）没有更细的位置，在此兜底 */
-function withinStack<T>(source: string, run: () => T): T {
-    try {
-        return run();
-    } catch (e) {
-        throw isStackOverflow(e) ? Diagnostic.error.ExpansionTooDeep({ start: 0, end: source.length }) : e;
-    }
-}
-
 /** 解析源码并固化音乐时间，不执行布局；播放或时间分析可直接使用 lowering */
 export function lowerScore(
     source: string,
@@ -52,18 +43,17 @@ export function lowerScore(
     const { maskedSource, lineStarts } = preprocessSource(source);
     const parser = new ParserContext({ source: maskedSource, variables });
     parser.registerFunctions(functions);
-    const ast = new ASTBraceNode(
-        { start: 0, end: source.length },
-        parser.parse(),
-    );
-
-    return {
-        lineStarts,
-        maskedSource,
-        diagnostics: parser.diagnostics,
-        ast,
-        lowering: withinStack(source, () => new LoweringContext().lowerDocument(ast, parser.diagnostics)),
-    };
+    const span = { start: 0, end: source.length };
+    return Diagnostic.capture(parser.diagnostics, () => {
+        const ast = new ASTBraceNode(span, parser.parse());
+        return {
+            lineStarts,
+            maskedSource,
+            diagnostics: parser.diagnostics,
+            ast,
+            lowering: new LoweringContext().lowerDocument(ast, parser.diagnostics),
+        };
+    }, span);
 }
 
 /** 完成从源码到布局的流水线，同时保留可供编辑器和播放器复用的中间结果 */
@@ -75,7 +65,8 @@ export function compileScore(
     const context = createLayoutPrepareContext(functions, { textMeasurer });
     return {
         ...result,
-        layout: withinStack(source, () => layoutDocument(result.lowering, context, layoutOptions)),
+        layout: Diagnostic.capture(result.diagnostics,
+            () => layoutDocument(result.lowering, context, layoutOptions), result.ast.sourceSpan),
     };
 }
 

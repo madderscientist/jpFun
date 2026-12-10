@@ -75,7 +75,7 @@ Webview 通信只传 SVG、源码范围或其他普通数据，不直接传包�
 | 自动断行重排 | `reflowLineBreaks(source, compiled, options)` | `DocumentRangeFormattingEditProvider` / `CodeActionProvider` |
 | 标签跳转定义 | `syntax.tokens` + `ASTLabelNode.target` | `DefinitionProvider` |
 | 标签重命名 | `syntax.tokens` | `RenameProvider` |
-| 诊断 | `compiled.diagnostics` + 抛出的错误 | `DiagnosticCollection` |
+| 诊断 | `compiled.diagnostics` + 抛出错误的 `diagnostics` | `DiagnosticCollection` |
 | 谱面预览 | `paintLayoutPages` + `RecordingPainter`，按页重放到 SVG / Canvas | Webview |
 | 源码 / 谱面双向定位 | `object.ast.sourceSpan + box`、`attachment.sourceSpan + regions` | Webview 消息 + `TextEditor.selection` |
 | 分页、缩放与打印 | `layout.pages` + 前端页面组装 | Webview / Webview 打印 |
@@ -298,7 +298,7 @@ playground 自行控制 CodeMirror 悬浮框的关闭时机：悬浮框优先放
 ## 诊断
 
 - **非致命诊断**包含警告和已处理、允许继续编译的错误，记录在 `compiled.diagnostics` 中，编译仍会完成。
-- **致命错误**由 `compileScore` 抛出，捕获到的 `Diagnostic` 单独展示。单行页面溢出在布局入口转换为带 span 的 `E_PAGE_OVERFLOW`。其他非 `Diagnostic` 异常没有 span，前端用一条「排版中断」文本行表示。
+- **致命错误**由 `compileScore` 抛出，捕获到的 `Diagnostic` 通过 `diagnostics` 附带中断前已收集的诊断（末尾是它自身），一并展示。单行页面溢出在布局入口转换为带 span 的 `E_PAGE_OVERFLOW`。其他非 `Diagnostic` 异常没有 span，前端用一条「排版中断」文本行表示。
 - `Diagnostic` 提供 `code`、`message`、`span`（offset）和 `toLineCol(lineStarts)`。没有编辑器时可用 `lineStarts` 转换行列；playground 直接使用 `doc.lineAt(offset)`，VS Code 使用 `document.positionAt(offset)`。后两种方式也适用于致命错误，此时无法取得 `compileScore` 的 `lineStarts`。
 - 空 span（`start === end`）在显示时扩展为 1 个字符，使波浪线可见。
 

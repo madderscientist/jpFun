@@ -60,7 +60,7 @@ const playback = compilePlayback(lowering);
 
 `lowerScore` accepts `functions` and `variables` and returns the same intermediate results as `compileScore`, without `layout`. If you already compiled a layout, reuse `compiled.lowering` as above.
 
-Check returned `diagnostics` for recoverable problems and catch compilation errors when processing user input. The host handles audio/MIDI devices, real-time scheduling, and MIDI byte encoding.
+Check returned `diagnostics` for recoverable problems. When processing user input, catch errors from `compileScore`, `lowerScore`, and `compilePlayback`: a compilation failure throws the fatal `Diagnostic`, whose `diagnostics` holds everything collected before the failure, ending with itself. The host handles audio/MIDI devices, real-time scheduling, and MIDI byte encoding.
 
 For Canvas, create and size one canvas per layout page; see the [rendering example](https://madderscientist.github.io/jpFun/docs/developer/use/#渲染结果). The default text measurer estimates widths; `CanvasTextMeasurer` measures browser font widths for both SVG and Canvas layout.
 

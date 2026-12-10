@@ -119,15 +119,18 @@ for (const diagnostic of compiled.diagnostics) {
 
 需要自定义多语言提示时，可在编译前替换静态格式化函数 `Diagnostic.format(code, message, params)`。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
 
-无法恢复的解析错误或非法编译选项会由 `compileScore` 抛出，因此处理用户输入时还应包住调用。抛出的值若是 `Diagnostic`，其 `span` 仍可用于定位；其他异常应当作为内部错误展示，而不要假定它带有源码位置。
+无法恢复的错误会让 `compileScore`、`lowerScore` 和 `compilePlayback` 抛出中断编译的那条 `Diagnostic`，因此处理用户输入时还应包住调用。它的 `diagnostics` 依次包含中断前已收集的诊断，末尾是它自身；单独抛出、未经编译入口的诊断只包含自身。中断点之后的源码没有被检查，修复后再次编译才会报告。其他异常属于内部错误，应原样展示，不要假定它带有源码位置。`Diagnostic` 的 `toString()` 返回 `code: message`。
 
 ```ts
+import { Diagnostic, compileScore } from "jpfun";
+
 try {
   const compiled = compileScore(source);
   showScore(compiled.layout);
   showDiagnostics(compiled.diagnostics);
 } catch (error) {
-  showCompileError(error);
+  if (error instanceof Diagnostic) showDiagnostics(error.diagnostics);
+  else showInternalError(error);
 }
 ```
 
@@ -194,7 +197,7 @@ console.log(plan.durationSeconds);
 
 `performanceDuration` 是总演奏时值，单位 QN；`durationSeconds` 是沿 Tempo 积分得到的秒数。休止符参与时值和速度效果计算，`tracks` 仅包含最终实际发声的轨道。编译期区间与音段留在核心内部，Web Audio、Web MIDI 和 MIDI 文件适配器共同消费 `events`。
 
-应用负责音频设备、实时调度和 MIDI 字节编码。可恢复问题保存在 `plan.diagnostics` 中；阻止编译的问题会抛出带源码位置的诊断，应用应分别处理这两种结果。
+应用负责音频设备、实时调度和 MIDI 字节编码。可恢复问题保存在 `plan.diagnostics` 中；阻止编译的问题会抛出带源码位置的诊断，其 `diagnostics` 同样保留中断前的诊断，应用应分别处理这两种结果。
 
 异常庞大的反复结构可以通过 `{ maxFlowSteps }` 显式提高默认的 65,536 列访问预算；超过预算会抛出错误，而不会返回截断的计划。时间映射、区间协议与事件结构见[播放](../playback/)，浏览器中的计划缓存和设备适配见[编辑器集成](../editor/)。
 

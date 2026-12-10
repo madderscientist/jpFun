@@ -44,6 +44,24 @@ export abstract class Diagnostic {
         this.message = Diagnostic.format(code, message, this.params);
     }
 
+    toString(): string { return `${this.code}: ${this.message}`; }
+
+    #diagnostics?: readonly Diagnostic[];
+    /** 编译中断时包含此前已收集的诊断（末尾是自身）；单独创建时只含自身 */
+    get diagnostics(): readonly Diagnostic[] { return this.#diagnostics ?? [this]; }
+
+    /**
+     * 运行编译阶段：抛出诊断时挂上此前已收集的诊断（以最近一次捕获为准），其他异常原样抛出
+     * @param span 栈溢出兜底的位置；不传则不转换栈溢出
+     */
+    static capture<T>(diagnostics: readonly Diagnostic[], run: () => T, span?: SourceSpan): T {
+        try { return run(); } catch (e) {
+            const err = span && isStackOverflow(e) ? Diagnostic.error.ExpansionTooDeep(span) : e;
+            if (err instanceof Diagnostic) err.#diagnostics = [...diagnostics, err];
+            throw err;
+        }
+    }
+
     toLineCol(lineStarts: ArrayLike<number>): LineColRange {
         const start = Diagnostic.offsetToLineCol(this.span.start, lineStarts);
         const end = Diagnostic.offsetToLineCol(this.span.end, lineStarts);

@@ -278,9 +278,8 @@ function updateSourceSize() {
     sourceSize.textContent = `${editor.state.doc.length} 字符`;
 }
 
+/** Diagnostic 与 Error 的 toString 都是「代码或类名: 消息」 */
 function formatError(error: unknown): string {
-    if (error instanceof Diagnostic) return `${error.code}: ${error.message}`;
-    if (error instanceof Error) return `${error.name}: ${error.message}`;
     return String(error);
 }
 
@@ -300,7 +299,7 @@ function showError(error: unknown) {
     playback?.setError("请先修复排版错误");
     preview.showError(text);
     publishSemanticAst(editor, null);
-    renderFailure([], error, "排版中断");
+    renderFailure(error instanceof Diagnostic ? error.diagnostics : [], error, "排版中断");
     statusMessage.dataset.state = "error";
     statusMessage.textContent = "排版失败";
     layoutStats.textContent = "布局 0 个对象";
@@ -332,7 +331,7 @@ function compilePlaybackPlan(compiled: CompileScoreResult, sourceText: string) {
         return true;
     } catch (error) {
         const hasDiagnostic = error instanceof Diagnostic;
-        if (hasDiagnostic) playbackDiagnostics = [error];
+        if (hasDiagnostic) playbackDiagnostics = [...error.diagnostics];
         playback?.setError(`播放编译失败：${formatError(error)}`, hasDiagnostic);
         updateDocumentStatus();
         return false;
