@@ -1,4 +1,4 @@
-import { SourceSpan } from "./parser/types.js";
+import type { SourceSpan } from "./parser/types.js";
 
 export interface LineColRange {
     startLine: number;

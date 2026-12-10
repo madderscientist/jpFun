@@ -5,13 +5,13 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
-    ASTFunctionNode, type ASTFunctionClass, type ASTNodeBase, type FunctionArgs,
+    ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { isVisualTemporalNode, type VisualTemporalNode } from "../temporal.js";
 
-class SlideFunction extends ASTFunctionNode {
-    static override def = {
+export class SlideNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["slide"],
         description: "滑入或滑出记号",
         details: `\
@@ -95,7 +95,7 @@ class SlideFunction extends ASTFunctionNode {
     }
 }
 
-export const SlideNode: ASTFunctionClass = SlideFunction;
+SlideNode satisfies ASTFunctionClass;
 
 interface SlideGroup extends LoweringGroup {
     host?: VisualTemporalNode;
@@ -107,7 +107,7 @@ class SlideAttachment implements LayoutAttachment {
     readonly endPoints: readonly VisualTemporalNode[];
     get sourceSpan() { return this.owner.sourceSpan; }
 
-    constructor(private readonly host: VisualTemporalNode, private readonly owner: SlideFunction) {
+    constructor(private readonly host: VisualTemporalNode, private readonly owner: SlideNode) {
         this.endPoints = [host];
     }
 

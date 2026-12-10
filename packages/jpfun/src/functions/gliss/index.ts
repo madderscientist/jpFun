@@ -6,7 +6,7 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
-    ASTFunctionNode, type ASTFunctionClass, type ASTNodeBase, type FunctionArgs,
+    ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { isVisualTemporalNode, type TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
@@ -28,8 +28,8 @@ function findPitchNode(
     }
 }
 
-class GlissFunction extends ASTFunctionNode {
-    static override def = {
+export class GlissNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["gliss"],
         description: "滑音连线",
         details: `\
@@ -43,12 +43,12 @@ class GlissFunction extends ASTFunctionNode {
         ],
     };
 
-    readonly from: ASTNodeBase;
-    readonly to: ASTNodeBase;
+    readonly from: ASTFunctionNode;
+    readonly to: ASTFunctionNode;
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        [this.from, this.to] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase];
+        [this.from, this.to] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode];
     }
 
     override loweringEnter(ctx: LoweringContext) {
@@ -71,7 +71,7 @@ class GlissFunction extends ASTFunctionNode {
     }
 }
 
-export const GlissNode: ASTFunctionClass = GlissFunction;
+GlissNode satisfies ASTFunctionClass;
 
 function layoutHost(node: VisualTemporalNode, line?: HorizontalLineView): VisualTemporalNode {
     while (node.foldedInto && isVisualTemporalNode(node.foldedInto) && (!line || line.columnOf(node) < 0)) {

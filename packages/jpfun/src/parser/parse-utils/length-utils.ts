@@ -1,4 +1,4 @@
-import { LengthValue } from "../types.js";
+import type { LengthValue } from "../types.js";
 
 const LENGTH_RE = /^(-?(?:\d+(?:\.\d*)?|\.\d+))(em|px)?$/i;
 const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });

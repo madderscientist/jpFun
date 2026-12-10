@@ -6,9 +6,10 @@
  */
 import {
     Fraction,
-    type ASTFunctionNode,
-    type ASTNodeBase,
     type CompileScoreResult,
+    type DivNode,
+    type GraceNode,
+    type NoteNode,
     type Rect,
     type SourceEdit,
     type SourceSpan,
@@ -22,7 +23,8 @@ export interface RhythmSpec {
 }
 
 /** 支持可视化拾取与删除的多音关系命令类别 */
-export type RelationKind = "tie" | "gliss" | "tuplet" | "dyn" | "ottava" | "volta" | "beam";
+export const RELATION_KINDS = ["tie", "gliss", "tuplet", "dyn", "ottava", "volta", "beam"] as const;
+export type RelationKind = (typeof RELATION_KINDS)[number];
 
 /** 所有谱面可编辑目标共享的基础几何与源码定位字段 */
 export interface BaseEditTarget {
@@ -48,7 +50,7 @@ export interface BaseEditTarget {
 export interface NoteEditTarget extends BaseEditTarget {
     readonly kind: "note";
     /** 音符对应的底层 AST 节点 */
-    readonly noteAst: ASTFunctionNode;
+    readonly noteAst: NoteNode;
     /** 仅包裹音高/八度/变音本体的区间（不含外层 `/`、`.` 与符号） */
     readonly noteSpan: SourceSpan;
     /** 包裹音符本体及其独占 `/`、`.` 时值后缀的区间（后倚音 `<` 需包裹此区间以保留宿主时值） */
@@ -56,11 +58,11 @@ export interface NoteEditTarget extends BaseEditTarget {
     /** 若挂载了 `^$symbol` 或和弦 `@up/@down`，记录该折叠节点区间 */
     readonly foldSpan?: SourceSpan;
     /** 若位于 `{1 2}/` 等多音共享减时线块内，指向最外层共享 `@div` AST 节点 */
-    readonly outerSharedDiv?: ASTFunctionNode & { content: ASTNodeBase; n: number };
+    readonly outerSharedDiv?: DivNode;
     /** 若自身是倚音分支中的音符，指向所属 `@grace` 节点 */
-    readonly graceBranchParent?: ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase };
+    readonly graceBranchParent?: GraceNode;
     /** 若自身是挂载了倚音的宿主音符，指向所属 `@grace` 节点（删除宿主时一并清理倚音） */
-    readonly graceHostParent?: ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase };
+    readonly graceHostParent?: GraceNode;
     /** 是否存在包裹在 `@up/@down` 之外的单音 `@div/@dot` 包装（如 `{1^$accent}/`） */
     readonly hasOuterWrapper: boolean;
     /** 是否由 `@set(note.acc=...)` 注入了默认变音记号 */
@@ -80,7 +82,7 @@ export interface NoteEditTarget extends BaseEditTarget {
 export interface DashEditTarget extends BaseEditTarget {
     readonly kind: "dash";
     readonly stemSpan: SourceSpan;
-    readonly outerSharedDiv?: ASTFunctionNode & { content: ASTNodeBase; n: number };
+    readonly outerSharedDiv?: DivNode;
     readonly labelInsertOffset: number;
     readonly rhythm: RhythmSpec;
     readonly label?: string;
@@ -197,10 +199,10 @@ export interface ScoreEditResult {
 }
 
 export const BAR_SUGAR = ["|", "||", "|||", "|:", ":|", ":|:"] as const;
-const RELATION_KINDS = new Set<string>(["tie", "gliss", "tuplet", "dyn", "ottava", "volta", "beam"]);
+const RELATION_KIND_SET = new Set<string>(RELATION_KINDS);
 
 export function isRelationKind(value: string): value is RelationKind {
-    return RELATION_KINDS.has(value);
+    return RELATION_KIND_SET.has(value);
 }
 
 /** 交互编辑可步进到的最大八度 */

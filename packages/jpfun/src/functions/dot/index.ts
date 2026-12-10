@@ -1,6 +1,6 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass, functionAddonKey } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, functionAddonKey } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
@@ -15,8 +15,8 @@ function durationFactor(count: number): [number, number] {
     return [2 * denominator - 1, denominator];
 }
 
-class DotFunction extends ASTFunctionNode {
-    static override def = {
+export class DotNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: [DOT_FUNC_NAME, "."],
         description: "附点",
         details: `\
@@ -55,7 +55,7 @@ class DotFunction extends ASTFunctionNode {
             kind: "sugar",
             data: dotCnt,
             span: { start, end: pos },
-            relation: DotFunction.deSugarRelation,
+            relation: DotNode.deSugarRelation,
         };
         return { next: pos, node };
     };
@@ -65,7 +65,7 @@ class DotFunction extends ASTFunctionNode {
         const prevIndex = ctx.findLastOperandIndex();
         if (prevIndex < 0) return at;   // 没有了 直接当作无效文本跳过
         const prev = ctx.nodes[prevIndex];
-        if (prev instanceof DotFunction) {
+        if (prev instanceof DotNode) {
             // 已经是dot了 继续加深
             prev.n += n.data;
             prev.sourceSpan.end = Math.max(prev.sourceSpan.end, n.span.end);
@@ -76,7 +76,7 @@ class DotFunction extends ASTFunctionNode {
         argMap.set(0, prev);
         argMap.set("n", n.data);
         const spanPrev = prev.sourceSpan;
-        ctx.nodes[prevIndex] = new DotFunction({
+        ctx.nodes[prevIndex] = new DotNode({
             start: Math.min(spanPrev.start, n.span.start),
             end: Math.max(spanPrev.end, n.span.end),
         }, argMap, ctx, null);
@@ -177,4 +177,4 @@ class DotFunction extends ASTFunctionNode {
     }
 }
 
-export const DotNode: ASTFunctionClass = DotFunction;
+DotNode satisfies ASTFunctionClass;

@@ -12,18 +12,18 @@ import {
     type TimeState,
     type VisualTemporalNode,
 } from "../temporal.js";
-import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { ParserContext } from "../../parser/parserContext.js";
+import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { ParserContext } from "../../parser/parserContext.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import {
-    ASTFunctionClass,
+    type ASTFunctionClass,
     ASTFunctionNode,
-    ASTNodeBase,
-    FunctionArgs,
-    FunctionDef,
-    SourceSpan,
+    type ASTNodeBase,
+    type FunctionArgs,
+    type FunctionDef,
+    type SourceSpan,
 } from "../ASTtypes.js";
 import { createBeamLayoutAttachment } from "../beam/layout.js";
 import { DIV_ADDON_KEY } from "../div/index.js";
@@ -56,7 +56,7 @@ function scaleFontSize(node: ASTNodeBase, factor: number) {
     for (const child of node.children ?? []) scaleFontSize(child, factor);
 }
 
-class GraceFunction extends ASTFunctionNode {
+export class GraceNode extends ASTFunctionNode {
     static override def: FunctionDef = {
         name: ["grace"],
         description: "倚音",
@@ -110,7 +110,7 @@ class GraceFunction extends ASTFunctionNode {
                 kind: "sugar",
                 data: char as GraceSide,
                 span: { start, end: start + 1 },
-                relation: GraceFunction.deSugarRelation,
+                relation: GraceNode.deSugarRelation,
             } as GrammarSugarNode
         };
     }
@@ -120,7 +120,7 @@ class GraceFunction extends ASTFunctionNode {
         const n = nodes[at++] as GrammarSugarNode;
         const side: GraceSide = n.data;
         // 箭头指向宿主：`1>2>3` 是 `{1>2}>3`，所以 `>` 登记 chain 左结合；`1<2<3` 是 `1<{2<3}`，`<` 保持右结合
-        const chain = side === "pre" ? GraceFunction : undefined;
+        const chain = side === "pre" ? GraceNode : undefined;
         const leftNode = ctx.takeLeftOperand(chain);
         if (!leftNode) {
             throw new ErrorDiagnostic("E_GRACE_NO_TARGET", "@grace 语法糖错误：左边没有找到目标", n.span);
@@ -130,7 +130,7 @@ class GraceFunction extends ASTFunctionNode {
             if (!right) throw new ErrorDiagnostic("E_GRACE_NO_TARGET", "@grace 语法糖错误：右边没有找到目标", n.span);
             const [host, grace] = side === "pre" ? [right, leftNode] : [leftNode, right];
             const args: FunctionArgs = new Map<string | number, ASTNodeBase | GraceSide>([[0, host], [1, grace], ["side", side]]);
-            return Object.assign(new GraceFunction(n.span, args, ctx), { size });
+            return Object.assign(new GraceNode(n.span, args, ctx), { size });
         }, chain);
         return at;
     }
@@ -213,7 +213,7 @@ class GraceFunction extends ASTFunctionNode {
     }
 }
 
-export const GraceNode: ASTFunctionClass = GraceFunction;
+GraceNode satisfies ASTFunctionClass;
 
 //==== 倚音线 ====
 // 固定形状的小钩，起点在最靠近宿主的那个倚音的 anchor、盒底边（后倚音镜像），
@@ -228,7 +228,7 @@ const GRACE_RISE = 0.18;
 
 /** 倚音复合体：宿主与倚音都折叠在这一个盒子里，对外只是一个可见事件 */
 export class GraceTemporal extends TemporalNodeBase {
-    declare ast: GraceFunction;
+    declare ast: GraceNode;
     declare box: LayoutBox;
 
     readonly host: VisualTemporalNode;
@@ -253,7 +253,7 @@ export class GraceTemporal extends TemporalNodeBase {
     private hookOrigin: LayoutPoint | null = null;
 
     constructor(
-        ast: GraceFunction,
+        ast: GraceNode,
         host: VisualTemporalNode,
         columns: readonly (readonly TemporalNodeBase[])[],
         root: Track,

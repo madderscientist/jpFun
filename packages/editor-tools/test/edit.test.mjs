@@ -281,6 +281,12 @@ test("barline reflow uses the nearest preceding meter of the selection or insert
     ]) assert.equal(runEdit(source, target, action).nextSource, expected);
 });
 
+test("rest target reports the measure count of @rest", () => {
+    const source = "@meter(4,4) 1 2 3 4 | @rest(3) |";
+    const rest = createScoreEditIndex(source, compileScore(source)).streamTargets.find(t => t.kind === "rest");
+    assert.equal(rest?.measures, 3);
+});
+
 test("span mapping absorbs the replacement text of partially overlapping edits", () => {
     const span = { start: 5, end: 10 };
     assert.deepEqual(mapSpanThroughEdits(span, [{ span: { start: 3, end: 7 }, text: "" }]), { start: 3, end: 6 });

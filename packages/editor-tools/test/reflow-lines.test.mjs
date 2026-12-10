@@ -191,7 +191,7 @@ test("sequential explicit @voices followed by V[]: without blank line stays sequ
 });
 
 test("single-node @voice content, chord @tie(), $symbol @label spacing, and named/shadowed relations all preserve semantics", () => {
-    // 1. Unwrapped single-node @voice arguments (NoteFunction, RestFunction, DivFunction)
+    // 1. Unwrapped single-node @voice arguments (NoteNode, RestNode, DivNode)
     assert.equal(runReflow('@voice(1, Solo, "ah")').next, "N(Solo): 1\nL: ah");
     assert.equal(runReflow("@meter(4, 4)\n@voice(@rest(1), Solo)").next, "@meter(4, 4)\nN(Solo): @rest(1)");
     assert.equal(runReflow('@voice({1 2 3 4}/, Solo, "a b c d")').next, "N(Solo): {1 2 3 4}/\nL: a b c d");

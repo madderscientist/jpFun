@@ -11,15 +11,23 @@ import {
     ASTBraceNode,
     ASTFunctionNode,
     ASTLabelNode,
-    ASTNodeBase,
+    type ASTNodeBase,
     ASTTextNode,
+    BarNode,
+    BeamNode,
+    DynNode,
     ErrorDiagnostic,
     Fraction,
+    GlissNode,
     LYRIC_OPENING_PUNCTUATION,
     LYRIC_SILENT_PUNCTUATION,
-    VoiceFunction,
+    NoteNode,
+    OttavaNode,
+    TieNode,
+    VoiceNode,
     VoiceNameTemporal,
-    VoicesFunction,
+    VoicesNode,
+    VoltaNode,
     callArgName,
     chooseLineBreaks,
     compileScore,
@@ -42,7 +50,6 @@ import {
 } from "jpfun";
 import { callNameOf, climbSingleWrappers } from "./index-targets.js";
 import { allocateLabels, applySourceEditsToText } from "./spans.js";
-import { isRelationKind } from "./types.js";
 
 export interface ReflowLineBreaksOptions {
     readonly barsPerLine?: number;
@@ -142,11 +149,13 @@ function createTemporalLookup(astToTemporal: ReadonlyMap<ASTNodeBase, TemporalNo
     return get;
 }
 
-function endpointsOf(rel: ASTFunctionNode): ASTFunctionNode[] {
-    const m = (rel as ASTFunctionNode & { endPoints?: ASTFunctionNode[] }).endPoints;
-    if (m) return m;
-    const { from, to } = rel as ASTFunctionNode & { from?: ASTFunctionNode; to?: ASTFunctionNode };
-    return from && to ? [from, to] : [];
+/** 能读出端点的才按关系提取重排；未覆盖的类型返回空，留在原位 */
+function endpointsOf(rel: ASTFunctionNode): readonly ASTFunctionNode[] {
+    if (rel instanceof TieNode || rel instanceof BeamNode) return rel.endPoints;
+    if (rel instanceof GlissNode || rel instanceof DynNode || rel instanceof OttavaNode || rel instanceof VoltaNode) {
+        return [rel.from, rel.to];
+    }
+    return [];
 }
 
 function collapseNewlines(text: string): string {
@@ -348,7 +357,7 @@ function extractStream(
         const item = items[i], name = callNameOf(item);
         if (name === "br") { if (isFixedBreak(masked, item, lastBr === pieces.length)) blocked = true; lastBr = pieces.length; continue; }
         if (name === "page") { blocked = true; continue; }
-        if (name && isRelationKind(name) && name !== "tuplet") { rels.push(item as ASTFunctionNode); continue; }
+        if (item instanceof ASTFunctionNode && endpointsOf(item).length) { rels.push(item); continue; }
         if (item instanceof ASTLabelNode) { pieces.at(-1)?.labels.push(item); continue; }
 
         const je0 = je;
@@ -365,10 +374,7 @@ function extractStream(
         }
         if (name === "set") blocked = true;
         je += jeDelta(masked, item.sourceSpan.start, item.sourceSpan.end);
-        if (name === "note") {
-            const nj = (item as ASTFunctionNode & { jeOctaveOffset?: number }).jeOctaveOffset;
-            if (typeof nj === "number") je = nj;
-        }
+        if (item instanceof NoteNode) je = item.jeOctaveOffset;
         const labels: ASTLabelNode[] = [];
         let adj = item.sourceSpan.end;
         while (i + 1 < items.length && items[i + 1] instanceof ASTLabelNode && items[i + 1].sourceSpan.start === adj) {
@@ -386,7 +392,7 @@ function extractStream(
         if (t1.compare(maxEnd) > 0) maxEnd = t1.clone();
         pieces.push({
             span: item.sourceSpan, labels, isText: false,
-            barType: name === "bar" ? ((item as ASTFunctionNode & { type?: number }).type ?? 0) : -1,
+            barType: item instanceof BarNode ? item.type : -1,
             t: t0, end: t1, je0, je1: je,
         });
     }
@@ -423,8 +429,8 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
         if (name === "br") { if (isFixedBreak(masked, node, lastBr === systems.length)) barrier = true; lastBr = systems.length; i++; continue; }
         if (BARRIER_CALLS.has(name)) { barrier = true; i++; continue; }
 
-        if (node instanceof VoiceFunction || node instanceof VoicesFunction) {
-            const multi = node instanceof VoicesFunction, vNodes = multi ? node.voices : [node];
+        if (node instanceof VoiceNode || node instanceof VoicesNode) {
+            const multi = node instanceof VoicesNode, vNodes = multi ? node.voices : [node];
             const specs = multi ? node.connectionSpecs : [], conns = multi ? resolveConnections(specs, vNodes.length, node.sourceSpan) : [];
             let explicitConn = false, customGap = false;
             if (multi) {
@@ -461,10 +467,9 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
             while (idx < top.length) {
                 const c = top[idx];
                 if (c instanceof ASTTextNode && !src.slice(c.sourceSpan.start, c.sourceSpan.end).trim()) { idx++; continue; }
-                const cn = callNameOf(c);
-                if (!cn || !isRelationKind(cn) || cn === "tuplet") break;
+                if (!(c instanceof ASTFunctionNode) || !endpointsOf(c).length) break;
                 if (hasComment(comments, endOff, c.sourceSpan.start) || /\r?\n[ \t]*\r?\n/.test(masked.slice(endOff, c.sourceSpan.start))) break;
-                rels.push(c as ASTFunctionNode);
+                rels.push(c);
                 endOff = c.sourceSpan.end;
                 idx++;
             }
@@ -486,7 +491,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
         let b0 = node.sourceSpan.start, b1 = node.sourceSpan.end, j = i;
         while (j < top.length) {
             const cur = top[j], cn = callNameOf(cur);
-            if (cn === "br" || BARRIER_CALLS.has(cn) || cur instanceof VoiceFunction || cur instanceof VoicesFunction) break;
+            if (cn === "br" || BARRIER_CALLS.has(cn) || cur instanceof VoiceNode || cur instanceof VoicesNode) break;
             if (bare.length && hasComment(comments, b1, cur.sourceSpan.start)) break;
             if (!bare.length) b0 = cur.sourceSpan.start;
             bare.push(cur); b1 = cur.sourceSpan.end; j++;

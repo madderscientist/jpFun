@@ -1,4 +1,4 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import {
@@ -53,8 +53,8 @@ const AUTO_SPAN_RATIO = 2.5;
 const AUTO_HEIGHT_RATIO = 0.5;
 const CROSS_LINE_HEIGHT_RATIO = 0.45;
 
-class TieFunction extends ASTFunctionNode {
-    static override def = {
+export class TieNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["tie"],
         description: "连音线",
         details: `\
@@ -80,7 +80,7 @@ class TieFunction extends ASTFunctionNode {
         }]
     };
 
-    endPoints: ASTNodeBase[] = [];
+    endPoints: ASTFunctionNode[] = [];
     readonly height: number;
     readonly level: number;
 
@@ -119,13 +119,13 @@ class TieFunction extends ASTFunctionNode {
     }
 
     override toString(source: string) {
-        const labels = this.endPoints.map(endpoint => (endpoint as ASTFunctionNode).label);
+        const labels = this.endPoints.map(endpoint => endpoint.label);
         if (labels.some(label => label === undefined)) return source.slice(this.sourceSpan.start, this.sourceSpan.end);
         return `@tie(${labels.join(", ")}, height=${this.height}px, level=${this.level}px)`;
     }
 }
 
-export const TieNode: ASTFunctionClass = TieFunction;
+TieNode satisfies ASTFunctionClass;
 
 interface TieSegment extends Rect {
     commands: PathCommand[];

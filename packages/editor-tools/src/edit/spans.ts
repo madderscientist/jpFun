@@ -100,7 +100,7 @@ export function formatStemSlice(source: string, member: NoteEditTarget | DashEdi
 
 /**
  * 判定指定位置是否可以使用顶层双回车 `\n\n` 换行语法糖：
- * `BrFunction.deSugarAtom` 仅在括号深度为 0 且不处于 `N:` / `L:` 声部行内时才将 `\n\n` 解析为换行。
+ * `BrNode.deSugarAtom` 仅在括号深度为 0 且不处于 `N:` / `L:` 声部行内时才将 `\n\n` 解析为换行。
  */
 export function isTopLevelLineBreakAllowed(masked: string, pos: number): boolean {
     let depth = 0;

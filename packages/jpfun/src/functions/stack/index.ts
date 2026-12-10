@@ -1,6 +1,6 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass } from "../ASTtypes.js";
-import { ParserContext } from "../../parser/parserContext.js";
-import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import type { ParserContext } from "../../parser/parserContext.js";
+import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { MeasureFn, PlaceFn, TrackPlacement } from "../../lowering/track.js";
 
@@ -44,8 +44,8 @@ const STACK_TRACKS = {
     place: placeAbove,
 };
 
-class StackFunction extends ASTFunctionNode {
-    static override def = {
+export class StackNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["stack"],
         description: "临时多声部",
         details: `\
@@ -64,7 +64,7 @@ class StackFunction extends ASTFunctionNode {
             const node: GrammarSugarNode = {
                 kind: "sugar",
                 span: { start, end: start + 1 },
-                relation: StackFunction.deSugarRelation,
+                relation: StackNode.deSugarRelation,
             }; return { next: start + 1, node };
         } return null;
     }
@@ -75,9 +75,9 @@ class StackFunction extends ASTFunctionNode {
         if (!leftNode) {
             throw new ErrorDiagnostic("E_STACK_NO_TARGET", "@stack 语法糖错误：左边没有找到可叠加的目标", n.span);
         }
-        const host = leftNode instanceof StackFunction
+        const host = leftNode instanceof StackNode
             ? leftNode
-            : new StackFunction(n.span, new Map(), ctx).addContent(leftNode);
+            : new StackNode(n.span, new Map(), ctx).addContent(leftNode);
         ctx.deferRightOperand(right => {
             if (!right) throw new ErrorDiagnostic("E_STACK_NO_TARGET", "@stack 语法糖错误：右边没有找到可叠加的目标", n.span);
             return host.addContent(right);
@@ -103,15 +103,15 @@ class StackFunction extends ASTFunctionNode {
     }
 
     /** 遇到另一个 stack 就展平；接收者存活，被吞并的成员列表最后清空 */
-    addContent(node: ASTNodeBase): StackFunction {
-        const contents = node instanceof StackFunction ? node.contents : [node];
+    addContent(node: ASTNodeBase): StackNode {
+        const contents = node instanceof StackNode ? node.contents : [node];
         const s = node.sourceSpan;
         this.sourceSpan.start = Math.min(this.sourceSpan.start, s.start);
         this.sourceSpan.end = Math.max(this.sourceSpan.end, s.end);
         for (const c of contents) c.parent = this;
         this.contents.push(...contents);
         // stack 不实现 labelable、不进候选表，所以被吞并的空壳不会被 @tie() 取到，无需像 up 那样撤销登记
-        if (node instanceof StackFunction) node.contents.length = 0;
+        if (node instanceof StackNode) node.contents.length = 0;
         return this;
     }
 
@@ -121,4 +121,4 @@ class StackFunction extends ASTFunctionNode {
     }
 }
 
-export const StackNode: ASTFunctionClass = StackFunction;
+StackNode satisfies ASTFunctionClass;

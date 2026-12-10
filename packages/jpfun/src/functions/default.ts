@@ -1,4 +1,4 @@
-import { BuiltinFunction } from "./ASTtypes.js";
+import type { BuiltinFunction } from "./ASTtypes.js";
 import { AdjustNode } from "./adjust/index.js";
 import { ArpeggioNode } from "./arpeggio/index.js";
 import { BarNode } from "./bar/index.js";

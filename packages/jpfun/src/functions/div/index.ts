@@ -1,5 +1,5 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass, functionAddonKey } from "../ASTtypes.js";
-import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, functionAddonKey } from "../ASTtypes.js";
+import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
@@ -10,8 +10,8 @@ const DIV_FUNC_NAME = "div";
 export const DIV_ADDON_KEY = functionAddonKey(DIV_FUNC_NAME);
 const DIV_OWNER_KEY = Symbol("div.owner");
 
-export function getDivOwner(node: TemporalNodeBase): DivFunction | undefined {
-    return (node.addon as { [DIV_OWNER_KEY]?: DivFunction } | undefined)?.[DIV_OWNER_KEY];
+export function getDivOwner(node: TemporalNodeBase): DivNode | undefined {
+    return (node.addon as { [DIV_OWNER_KEY]?: DivNode } | undefined)?.[DIV_OWNER_KEY];
 }
 
 /** div 暴露自己的线段端口，不依赖任何关系函数 */
@@ -60,8 +60,8 @@ export function* divLineRuns(hosts: readonly LayoutHost[]) {
     }
 }
 
-class DivFunction extends ASTFunctionNode {
-    static override def = {
+export class DivNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: [DIV_FUNC_NAME, "/"],
         description: "减时线",
         details: `\
@@ -104,7 +104,7 @@ class DivFunction extends ASTFunctionNode {
             kind: "sugar",
             data: divCnt,
             span: { start, end: pos },
-            relation: DivFunction.deSugarRelation,
+            relation: DivNode.deSugarRelation,
         };
         return { next: pos, node };
     };
@@ -114,7 +114,7 @@ class DivFunction extends ASTFunctionNode {
         const prevIndex = ctx.findLastOperandIndex();
         if (prevIndex < 0) return at;   // 没有了 直接当作无效文本跳过
         const prev = ctx.nodes[prevIndex];
-        if (prev instanceof DivFunction) {
+        if (prev instanceof DivNode) {
             // 已经是div了 继续加深
             prev.n += n.data;
             prev.sourceSpan.end = Math.max(prev.sourceSpan.end, n.span.end);
@@ -124,7 +124,7 @@ class DivFunction extends ASTFunctionNode {
         argMap.set(0, prev);
         argMap.set("n", n.data);
         const spanPrev = prev.sourceSpan;
-        ctx.nodes[prevIndex] = new DivFunction({
+        ctx.nodes[prevIndex] = new DivNode({
             start: Math.min(spanPrev.start, n.span.start),
             end: Math.max(spanPrev.end, n.span.end),
         }, argMap, ctx, null);
@@ -194,7 +194,7 @@ class DivFunction extends ASTFunctionNode {
         ctx.deferFinalize(registerAutomaticBeams, -5);
         ctx.beginLoweringGroup(this, {
             onTemporal(node) {
-                const addon = (node.addon ??= {}) as typeof node.addon & { [DIV_OWNER_KEY]?: DivFunction };
+                const addon = (node.addon ??= {}) as typeof node.addon & { [DIV_OWNER_KEY]?: DivNode };
                 addon[DIV_ADDON_KEY] = (Number(addon[DIV_ADDON_KEY]) || 0) + count;
                 addon[DIV_OWNER_KEY] = self;
                 node.T.divPow2(count);
@@ -236,4 +236,4 @@ class DivFunction extends ASTFunctionNode {
     }
 }
 
-export const DivNode = DivFunction satisfies ASTFunctionClass;
+DivNode satisfies ASTFunctionClass;

@@ -24,8 +24,8 @@ interface AutoBeamGroup {
 }
 
 /** 按最外层 div 作用域收集可见事件，顺序与最终时间列一致 */
-function collectDivScopes(result: LoweringResult): Map<InstanceType<typeof DivNode>, VisualTemporalNode[]> {
-    const scopes = new Map<InstanceType<typeof DivNode>, VisualTemporalNode[]>();
+function collectDivScopes(result: LoweringResult): Map<DivNode, VisualTemporalNode[]> {
+    const scopes = new Map<DivNode, VisualTemporalNode[]>();
     for (const column of result.columns) {
         for (let i = 0; i < column.length; i++) {
             const node = column[i];
@@ -90,7 +90,7 @@ function createScopeBeams(
  */
 function createAdjacentBeams(
     result: LoweringResult,
-    scopes: ReadonlyMap<InstanceType<typeof DivNode>, readonly VisualTemporalNode[]>,
+    scopes: ReadonlyMap<DivNode, readonly VisualTemporalNode[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];

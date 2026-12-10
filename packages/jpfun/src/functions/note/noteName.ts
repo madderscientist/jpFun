@@ -1,4 +1,4 @@
-import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
+import { type Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 
 export interface ParsedNoteName {
     name: string;

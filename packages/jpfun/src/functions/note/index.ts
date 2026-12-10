@@ -1,7 +1,7 @@
-import { ASTNodeBase, ASTTextNode, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass } from "../ASTtypes.js";
+import { type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "./noteName.js";
-import { GrammarCallNodeTyped, type GrammarNode, type GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarCallNodeTyped, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutBox, LayoutDecoration, LayoutPrepareContext } from "../../layout/types.js";
 import { getLayoutBounds } from "../../layout/engine.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -94,8 +94,8 @@ function pinnedSemitone(source: string, notes: readonly NoteTemporalNode[], oper
 
 const JE_OCTAVE_OFFSET = "note.jeOctaveOffset";
 
-class NoteFunction extends ASTFunctionNode {
-    static override def = {
+export class NoteNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["note", "n"],
         description: "创建音符",
         details: `\
@@ -170,7 +170,7 @@ class NoteFunction extends ASTFunctionNode {
                 data: jeOffset,
                 span: { start, end: start + 1 },
                 syntaxKind: "punctuation" as const,
-                relation: NoteFunction.deSugarRelation,
+                relation: NoteNode.deSugarRelation,
             },
         };
         // 解析音符名
@@ -288,7 +288,7 @@ class NoteFunction extends ASTFunctionNode {
     }
 }
 
-export const NoteNode: ASTFunctionClass = NoteFunction;
+NoteNode satisfies ASTFunctionClass;
 
 import { DEFAULT_KEY, DEFAULT_TONALITY, DEFAULT_VELOCITY, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
@@ -304,7 +304,7 @@ import {
 const NOTE_GLYPH: Record<string, string> = { "8": "", "9": "X" };
 
 class NoteTemporalNode extends TemporalNodeBase {
-    declare ast: NoteFunction;
+    declare ast: NoteNode;
     declare box: LayoutBox;
 
     // 时间固化后的参数
@@ -325,7 +325,7 @@ class NoteTemporalNode extends TemporalNodeBase {
 
     private numberY = 0;
 
-    constructor(ast: NoteFunction) {
+    constructor(ast: NoteNode) {
         super();
         this.ast = ast;
         this.T.set(1);

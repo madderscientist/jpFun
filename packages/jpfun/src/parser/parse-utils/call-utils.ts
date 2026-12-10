@@ -1,4 +1,4 @@
-import { SourceSpan } from "../types.js";
+import type { SourceSpan } from "../types.js";
 import type { CallArgumentInfo, CallInfo } from "../grammarType.js";
 import { Diagnostic } from "../../diagnostic.js";
 import { findClosingQuote } from "./string-utils.js";

@@ -2,15 +2,15 @@ import { ErrorDiagnostic } from "../../diagnostic.js";
 import { TemporalNodeBase, type TimeState } from "../temporal.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type ParserContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 
-class ProgramFunction extends ASTFunctionNode {
-    static override def = {
+export class ProgramNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["program", "instrument"],
         description: "设置当前音轨的 MIDI 音色",
         details: `\
@@ -47,4 +47,4 @@ class ProgramFunction extends ASTFunctionNode {
     override toString() { return `@program(${this.program})`; }
 }
 
-export const ProgramNode: ASTFunctionClass = ProgramFunction;
+ProgramNode satisfies ASTFunctionClass;

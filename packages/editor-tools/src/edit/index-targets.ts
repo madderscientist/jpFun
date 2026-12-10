@@ -9,9 +9,18 @@ import {
     ASTBraceNode,
     ASTFunctionNode,
     ASTLabelNode,
-    ASTNodeBase,
+    type ASTNodeBase,
     ASTTextNode,
+    BarNode,
+    DivNode,
     Fraction,
+    GraceNode,
+    KeyNode,
+    MeterNode,
+    NoteNode,
+    RestNode,
+    SymbolNode,
+    TempoNode,
     getLayoutBounds,
     isPageStart,
     DEFAULT_PAGE_CONFIG,
@@ -62,9 +71,9 @@ interface AncestorContext {
     inHeader: boolean;
     isChordMember: boolean;
     enclosingTupletSpan?: SourceSpan;
-    graceBranchParent?: ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase };
-    graceHostParent?: ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase };
-    outerSharedDiv?: ASTFunctionNode & { content: ASTNodeBase; n: number };
+    graceBranchParent?: GraceNode;
+    graceHostParent?: GraceNode;
+    outerSharedDiv?: DivNode;
 }
 
 /**
@@ -79,9 +88,9 @@ function analyzeAncestors(node: ASTNodeBase, astToTemporal: ReadonlyMap<ASTNodeB
     let inHeader = false;
     let isChordMember = false;
     let enclosingTupletSpan: SourceSpan | undefined;
-    let graceBranchParent: (ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase }) | undefined;
-    let graceHostParent: (ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase }) | undefined;
-    let outerSharedDiv: (ASTFunctionNode & { content: ASTNodeBase; n: number }) | undefined;
+    let graceBranchParent: GraceNode | undefined;
+    let graceHostParent: GraceNode | undefined;
+    let outerSharedDiv: DivNode | undefined;
 
     for (let cur: ASTNodeBase | null = node; cur?.parent; cur = cur.parent) {
         const p: ASTNodeBase = cur.parent;
@@ -90,12 +99,11 @@ function analyzeAncestors(node: ASTNodeBase, astToTemporal: ReadonlyMap<ASTNodeB
         if (name === "head") inHeader = true;
         else if (name === "tuplet") enclosingTupletSpan = { ...p.sourceSpan };
         else if ((name === "up" || name === "down") && p.children && p.children[0] !== cur) isChordMember = true;
-        else if (name === "grace") {
-            const g = p as ASTFunctionNode & { host: ASTNodeBase; grace: ASTNodeBase };
-            if (g.grace === cur) graceBranchParent = g;
-            else if (g.host === cur) graceHostParent = g;
-        } else if (name === "div" && countTemporalsInSubtree(p, astToTemporal, 2) > 1) {
-            outerSharedDiv = p as ASTFunctionNode & { content: ASTNodeBase; n: number };
+        else if (p instanceof GraceNode) {
+            if (p.grace === cur) graceBranchParent = p;
+            else if (p.host === cur) graceHostParent = p;
+        } else if (p instanceof DivNode && countTemporalsInSubtree(p, astToTemporal, 2) > 1) {
+            outerSharedDiv = p;
         }
     }
     return { inHeader, isChordMember, enclosingTupletSpan, graceBranchParent, graceHostParent, outerSharedDiv };
@@ -168,10 +176,7 @@ function resolveNoteAst(
 
     const symbols: string[] = [];
     for (const child of (foldAst?.children ?? []).slice(1)) {
-        if (child instanceof ASTFunctionNode && child.callName === "symbol") {
-            const def = (child as ASTFunctionNode & { definition?: { name: string } }).definition;
-            if (def?.name) symbols.push(def.name);
-        }
+        if (child instanceof SymbolNode && child.definition?.name) symbols.push(child.definition.name);
     }
 
     const labelNode = findLabelNodeFor(outerAst, labelTargets) ?? findLabelNodeFor(stemAst, labelTargets);
@@ -275,8 +280,8 @@ function computeMeterStateAtOffset(compiled: CompileScoreResult, offset: number,
     for (const column of compiled.lowering.columns) {
         if (Math.min(...column.map(n => n.ast.sourceSpan.start)) >= offset) break;
         for (const node of column) {
-            if (node.ast.sourceSpan.start < offset && node.ast instanceof ASTFunctionNode && node.ast.callName === "meter") {
-                const m = node.ast as ASTFunctionNode & { numerator: number; denominator: number; measureDuration?: Fraction };
+            if (node.ast.sourceSpan.start < offset && node.ast instanceof MeterNode) {
+                const m = node.ast;
                 activeMeter = m.measureDuration
                     ? { numerator: m.numerator, denominator: m.denominator, measureDuration: m.measureDuration.clone() }
                     : null;
@@ -403,39 +408,37 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
                 label: resolved.label,
                 sharedDiv: Boolean(anc.outerSharedDiv),
             };
-            if (callName === "note") {
+            if (ast instanceof NoteNode) {
                 const nt = temporal as VisualTemporalNode & { name: string; acc: string; displayAcc?: string; octave: number };
                 streamTargets.push({
                     ...common,
                     kind: "note",
-                    noteAst: resolved.noteAst,
-                    noteSpan: { ...resolved.noteAst.sourceSpan },
+                    noteAst: ast,
+                    noteSpan: { ...ast.sourceSpan },
                     foldSpan: resolved.foldAst ? { ...resolved.foldAst.sourceSpan } : undefined,
                     graceBranchParent: anc.graceBranchParent,
                     graceHostParent: anc.graceHostParent,
                     hasOuterWrapper: Boolean(resolved.foldAst && resolved.outerAst !== resolved.foldAst),
-                    hasDefaultAcc: Boolean((resolved.noteAst as ASTFunctionNode & { hasDefaultAcc?: boolean }).hasDefaultAcc),
+                    hasDefaultAcc: ast.hasDefaultAcc,
                     pitch: nt.name,
                     acc: nt.displayAcc ?? nt.acc,
                     octave: nt.octave,
                     symbols: resolved.symbols,
                     isGrace,
                 });
-            } else {
+            } else if (callName === "dash") {
                 streamTargets.push({ ...common, kind: "dash" });
             }
-        } else if (callName === "bar") {
-            streamTargets.push({ ...base, kind: "bar", barType: (ast as ASTFunctionNode & { type?: number }).type ?? 0 });
-        } else if (callName === "meter") {
-            const m = ast as ASTFunctionNode & { numerator: number; denominator: number };
-            streamTargets.push({ ...base, kind: "meter", numerator: m.numerator, denominator: m.denominator, inHeader: anc.inHeader });
-        } else if (callName === "key") {
-            const k = ast as ASTFunctionNode & { tonality: string; displayName: string; displayAcc: string };
-            streamTargets.push({ ...base, kind: "key", tonality: k.tonality, displayName: k.displayName, displayAcc: k.displayAcc, inHeader: anc.inHeader });
-        } else if (callName === "tempo") {
-            streamTargets.push({ ...base, kind: "tempo", bpm: (ast as ASTFunctionNode & { bpm: number }).bpm, inHeader: anc.inHeader });
-        } else if (callName === "rest") {
-            streamTargets.push({ ...base, kind: "rest", measures: (ast as ASTFunctionNode & { n?: number }).n ?? 1 });
+        } else if (ast instanceof BarNode) {
+            streamTargets.push({ ...base, kind: "bar", barType: ast.type });
+        } else if (ast instanceof MeterNode) {
+            streamTargets.push({ ...base, kind: "meter", numerator: ast.numerator, denominator: ast.denominator, inHeader: anc.inHeader });
+        } else if (ast instanceof KeyNode) {
+            streamTargets.push({ ...base, kind: "key", tonality: ast.tonality, displayName: ast.displayName, displayAcc: ast.displayAcc, inHeader: anc.inHeader });
+        } else if (ast instanceof TempoNode) {
+            streamTargets.push({ ...base, kind: "tempo", bpm: ast.bpm, inHeader: anc.inHeader });
+        } else if (ast instanceof RestNode) {
+            streamTargets.push({ ...base, kind: "rest", measures: ast.count });
         }
     }
 

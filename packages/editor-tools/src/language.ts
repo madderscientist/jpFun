@@ -43,7 +43,7 @@ const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = 
     }]),
 );
 
-/** 与 `SetFunction.resolveTarget` 保持同一规则：内容块、标签和原始参数不能作为 `@set` 的默认参数 */
+/** 与 `SetNode.resolveTarget` 保持同一规则：内容块、标签和原始参数不能作为 `@set` 的默认参数 */
 const isSettable = (arg: FunctionArgDef): arg is FunctionArgDef & { name: string } =>
     Boolean(arg.name) && arg.type !== "content" && arg.type !== "label" && arg.type !== "raw";
 

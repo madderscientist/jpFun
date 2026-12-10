@@ -11,7 +11,7 @@ import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type ParserContext,
@@ -23,8 +23,8 @@ import {
  * actual = 内容原总时值 / 最短正时值
  * 目标总时值 = 最短正时值 * normal
  */
-class TupletFunction extends ASTFunctionNode {
-    static override def = {
+export class TupletNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["tuplet"],
         description: "多连音",
         details: `\
@@ -160,7 +160,7 @@ class TupletFunction extends ASTFunctionNode {
     }
 }
 
-export const TupletNode: ASTFunctionClass = TupletFunction;
+TupletNode satisfies ASTFunctionClass;
 
 /**
  * 多连音括线是跨多个宿主的前景 attachment。lowering 冻结端点与 actual，

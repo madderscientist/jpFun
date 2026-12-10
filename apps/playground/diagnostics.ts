@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { Diagnostic, ErrorDiagnostic } from "jpfun";
+import { type Diagnostic, ErrorDiagnostic } from "jpfun";
 import { revealSourcePosition, setSourceDiagnostics, type SourceRange } from "./editor.js";
 import { requiredElement } from "./platform.js";
 

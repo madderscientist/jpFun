@@ -6,13 +6,13 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import {
-    ASTFunctionNode, type ASTFunctionClass, type ASTNodeBase, type FunctionArgs,
+    ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { isVisualTemporalNode, type TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
 
-class OttavaFunction extends ASTFunctionNode {
-    static override def = {
+export class OttavaNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["ottava"],
         description: "八度号",
         details: `\
@@ -78,15 +78,15 @@ class OttavaFunction extends ASTFunctionNode {
         }
     }
 
-    readonly from: ASTNodeBase;
-    readonly to: ASTNodeBase;
+    readonly from: ASTFunctionNode;
+    readonly to: ASTFunctionNode;
     readonly shift: number;
     readonly size: number;
     readonly font: string;
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, shift] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number];
+        const [from, to, shift] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number];
         if (!Number.isSafeInteger(shift) || shift === 0 || !Number.isSafeInteger(shift * 12)) {
             throw new ErrorDiagnostic("E_OTTAVA_INVALID_SHIFT", "@ottava 的 shift 必须为有效的非零整数", span);
         }
@@ -108,7 +108,7 @@ class OttavaFunction extends ASTFunctionNode {
             throw new ErrorDiagnostic("E_OTTAVA_CROSS_TRACK", "@ottava 的两个端点必须位于同一音轨", this.sourceSpan);
         }
         ctx.addAttachment(new OttavaAttachment(this, head, tail));
-        ctx.deferFinalize(OttavaFunction.loweringFinalize);
+        ctx.deferFinalize(OttavaNode.loweringFinalize);
         return [];
     }
 
@@ -119,7 +119,7 @@ class OttavaFunction extends ASTFunctionNode {
     }
 }
 
-export const OttavaNode: ASTFunctionClass = OttavaFunction;
+OttavaNode satisfies ASTFunctionClass;
 
 class OttavaAttachment implements LayoutAttachment {
     readonly kind = "ottava";
@@ -127,7 +127,7 @@ class OttavaAttachment implements LayoutAttachment {
     readonly endPoints: readonly [VisualTemporalNode, VisualTemporalNode];
 
     constructor(
-        readonly ast: OttavaFunction,
+        readonly ast: OttavaNode,
         from: VisualTemporalNode,
         to: VisualTemporalNode,
     ) {

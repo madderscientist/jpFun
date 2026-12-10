@@ -8,7 +8,7 @@ import type {
 import type { Painter, TextStyle } from "../../render/types.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type LengthValue,
@@ -129,8 +129,8 @@ export const symbols = Object.freeze({
 
 symbols.reset();
 
-class SymbolFunction extends ASTFunctionNode {
-    static override def = {
+export class SymbolNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["symbol", "$"],
         description: "创建一个乐谱符号",
         get details() {
@@ -206,7 +206,7 @@ ${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.descriptio
 
     override loweringEnter(): TemporalNodeBase[] {
         return [this.definition
-            ? new SymbolTemporal(this as ResolvedSymbolFunction)
+            ? new SymbolTemporal(this as ResolvedSymbolNode)
             : new TemporalNodeBase()];
     }
     override toString(source: string) {
@@ -214,12 +214,12 @@ ${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.descriptio
     }
 }
 
-export const SymbolNode: ASTFunctionClass = SymbolFunction;
+SymbolNode satisfies ASTFunctionClass;
 
-type ResolvedSymbolFunction = SymbolFunction & { readonly definition: SymbolDefinition };
+type ResolvedSymbolNode = SymbolNode & { readonly definition: SymbolDefinition };
 
 class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
-    declare ast: ResolvedSymbolFunction;
+    declare ast: ResolvedSymbolNode;
     declare box: LayoutBox;
 
     /** 符号自身坐标系里的固有包围盒，与布局轮次无关 */
@@ -230,7 +230,7 @@ class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
     private scale = 1;
     private baseline = 0;
 
-    constructor(ast: ResolvedSymbolFunction) {
+    constructor(ast: ResolvedSymbolNode) {
         super();
         this.ast = ast;
         this.mergeKey = DEFAULT_KEY;

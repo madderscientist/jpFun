@@ -1,7 +1,7 @@
-import { deSugarAtomFunction, LengthValue, SourceSpan } from "./types.js";
+import type { deSugarAtomFunction, LengthValue, SourceSpan } from "./types.js";
 import { Diagnostic, isStackOverflow } from "../diagnostic.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../render/text.js";
-import { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, type CallArgumentInfo, type CallInfo } from "./grammarType.js";
+import type { GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarLabelNode, GrammarNode, CallArgumentInfo, CallInfo } from "./grammarType.js";
 import { isNonLineWhitespace } from "./preprocess.js";
 import { callArgName, checkCall, readCall, trimRange } from "./parse-utils/call-utils.js";
 import { findClosingQuote, isQuotedString, parseString } from "./parse-utils/string-utils.js";
@@ -9,7 +9,7 @@ import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
 import { invoke, evalArg, getVariable } from "./evalExpr.js";
-import { ArgsDef, ASTBraceNode, ASTFunctionNode, ASTNodeBase, BuiltinFunction, ContentValue, FunctionArgs, ASTLabelNode, ParamValueMap, paramType, paramValue, ASTTextNode, resolveArgDef, resolveArgType, Value } from "../functions/ASTtypes.js";
+import { type ArgsDef, ASTBraceNode, type ASTFunctionNode, type ASTNodeBase, type BuiltinFunction, type ContentValue, type FunctionArgs, ASTLabelNode, type ParamValueMap, type paramType, type paramValue, ASTTextNode, resolveArgDef, resolveArgType, type Value } from "../functions/ASTtypes.js";
 
 // bool 字面量 严格要求小写
 export const BOOL_RE = /^(true|false)$/;

@@ -1,13 +1,13 @@
 import { Diagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
-import { ASTNodeBase } from "../functions/ASTtypes.js";
+import type { ASTNodeBase } from "../functions/ASTtypes.js";
 import {
     ANCHOR_KEY,
     DEFAULT_BPM,
     DEFAULT_PROGRAM,
     DEFAULT_TONALITY,
     DEFAULT_VELOCITY,
-    TemporalNodeBase,
+    type TemporalNodeBase,
     type TimeState,
 } from "../functions/temporal.js";
 import type {

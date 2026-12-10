@@ -14,7 +14,7 @@ import type { Painter } from "../../render/types.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type ParserContext,
@@ -85,8 +85,8 @@ function settle({ records, times, increments, offset, slope }: TrackVelocities) 
     slope.fill(0);
 }
 
-class DynFunction extends ASTFunctionNode {
-    static override def = {
+export class DynNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["dyn"],
         description: "渐强渐弱",
         details: `\
@@ -198,8 +198,8 @@ class DynFunction extends ASTFunctionNode {
             });
         }
     }
-    readonly from: ASTNodeBase;
-    readonly to: ASTNodeBase;
+    readonly from: ASTFunctionNode;
+    readonly to: ASTFunctionNode;
     readonly dv: number;
     readonly size: number;
 
@@ -222,13 +222,13 @@ class DynFunction extends ASTFunctionNode {
         ctx.addAttachment(order > 0
             ? new DynAttachment(this, toHost, fromHost, false)
             : new DynAttachment(this, fromHost, toHost, order === 0));
-        ctx.deferFinalize(DynFunction.loweringFinalize);
+        ctx.deferFinalize(DynNode.loweringFinalize);
         return [];
     }
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, inputDv] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number];
+        const [from, to, inputDv] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number];
         let dv = inputDv;
         if (!Number.isFinite(dv) || dv === 0) {
             throw new ErrorDiagnostic(
@@ -253,12 +253,12 @@ class DynFunction extends ASTFunctionNode {
     }
 
     override toString(source: string) {
-        const name = (node: ASTNodeBase) => (node as ASTFunctionNode).label ?? node.toString(source);
+        const name = (node: ASTFunctionNode) => node.label ?? node.toString(source);
         return `@dyn(${name(this.from)}, ${name(this.to)}, ${this.dv})`;
     }
 }
 
-export const DynNode: ASTFunctionClass = DynFunction;
+DynNode satisfies ASTFunctionClass;
 
 interface HairpinRange {
     line: number;
@@ -271,7 +271,7 @@ class DynAttachment implements LayoutAttachment {
     readonly layer = "foreground" as const;
 
     constructor(
-        private readonly ast: DynFunction,
+        private readonly ast: DynNode,
         public fromHost: VisualTemporalNode,
         public toHost: VisualTemporalNode,
         /** lowering 时两端同刻，方向要等时间固化后才能确定 */

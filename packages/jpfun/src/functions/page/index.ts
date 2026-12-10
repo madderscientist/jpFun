@@ -9,7 +9,7 @@ import { formatLength } from "../../parser/parse-utils/length-utils.js";
 import { PAGE_NUMBER_FONT_SIZE, registerBarNumbers, registerPageNumbers } from "./numbering.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type FunctionArgDef,
@@ -20,8 +20,8 @@ import {
 
 const px = (value: number): LengthValue => ({ px: value, em: 0 });
 
-class PageFunction extends ASTFunctionNode implements PageStart {
-    static override def = {
+export class PageNode extends ASTFunctionNode implements PageStart {
+    static override def: FunctionDef = {
         name: ["page"],
         description: "开启一页，可同时改变页面设置",
         details: `\
@@ -76,9 +76,9 @@ class PageFunction extends ASTFunctionNode implements PageStart {
         this.config = Object.freeze({ width, height, marginTop, marginBottom, marginLeft, marginRight, numbering, barNumbering, numberingFont: font || ctx.variables.font, fillRatio });
         this.justify = justify;
 
-        if (!once) for (const [i, { name }] of PageFunction.def.args.entries()) {
-            const argName = name.toLowerCase();
-            if (args.has(i) || args.has(argName)) ctx.setVariable(`page.${argName}`, values[i]);
+        if (!once) for (const [i, { name }] of PageNode.def.args.entries()) {
+            const argName = name?.toLowerCase();
+            if (argName && (args.has(i) || args.has(argName))) ctx.setVariable(`page.${argName}`, values[i]);
         }
     }
 
@@ -112,4 +112,4 @@ class PageFunction extends ASTFunctionNode implements PageStart {
     }
 }
 
-export const PageNode: ASTFunctionClass = PageFunction;
+PageNode satisfies ASTFunctionClass;

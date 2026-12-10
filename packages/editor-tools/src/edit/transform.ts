@@ -6,8 +6,8 @@
  */
 import {
     ASTBraceNode,
-    ASTFunctionNode,
-    ASTNodeBase,
+    type ASTNodeBase,
+    DivNode,
     ErrorDiagnostic,
     Fraction,
     analyzeScoreSyntax,
@@ -96,11 +96,9 @@ function rewriteNotePitchInPlace(
 function collectNestedSharedDivs(
     root: ASTNodeBase,
     astToTemporal: ReadonlyMap<ASTNodeBase, TemporalNodeBase[]>,
-    out: (ASTFunctionNode & { content: ASTNodeBase; n: number })[] = [],
+    out: DivNode[] = [],
 ) {
-    if (root instanceof ASTFunctionNode && root.callName === "div" && countTemporalsInSubtree(root, astToTemporal) > 1) {
-        out.push(root as ASTFunctionNode & { content: ASTNodeBase; n: number });
-    }
+    if (root instanceof DivNode && countTemporalsInSubtree(root, astToTemporal) > 1) out.push(root);
     for (const child of root.children ?? []) collectNestedSharedDivs(child, astToTemporal, out);
     return out;
 }

@@ -7,7 +7,7 @@ import type { Track } from "../../lowering/track.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import type { GlyphMetrics, Painter, TextStyle } from "../../render/types.js";
 import {
-    ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionArgs,
+    ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
     type LengthValue, type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { ANCHOR_KEY, isVisualTemporalNode, TemporalNodeBase, type TimeState, type VisualTemporalNode } from "../temporal.js";
@@ -17,8 +17,8 @@ const REST_KEY = Number.MAX_VALUE;
 const REST_HOST = Symbol("rest.host");
 type RestHost = { [REST_HOST]?: RestTemporal };
 
-class RestFunction extends ASTFunctionNode {
-    static override def = {
+export class RestNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["rest"],
         description: "多小节休止",
         details: `\
@@ -75,7 +75,7 @@ class RestFunction extends ASTFunctionNode {
 
     override loweringEnter(ctx: LoweringContext) {
         // 先于拍号校验（默认 order=0）补入多小节休止内部的虚拟小节边界
-        ctx.deferFinalize(RestFunction.loweringFinalize, -10);
+        ctx.deferFinalize(RestNode.loweringFinalize, -10);
         return [new RestTemporal(this)];
     }
 
@@ -140,17 +140,17 @@ class RestFunction extends ASTFunctionNode {
     override toString() { return `@rest(${this.count})`; }
 }
 
-export const RestNode: ASTFunctionClass = RestFunction;
+RestNode satisfies ASTFunctionClass;
 
 class RestTemporal extends TemporalNodeBase {
-    declare ast: RestFunction;
+    declare ast: RestNode;
     declare box: LayoutBox;
     readonly measureDuration = new Fraction();
     private metrics!: GlyphMetrics;
     private lineWidth = 0;
     private readonly textStyle: TextStyle;
 
-    constructor(ast: RestFunction) {
+    constructor(ast: RestNode) {
         super();
         this.ast = ast;
         this.mergeKey = REST_KEY;

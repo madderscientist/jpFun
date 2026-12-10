@@ -1,10 +1,10 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
-import { ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
+import { type ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
 import { TemporalNodeBase } from "../temporal.js";
-import { GrammarCallNodeTyped } from "../../parser/grammarType.js";
+import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 
-class BrFunction extends ASTFunctionNode {
-    static override def = {
+export class BrNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["br"],
         description: "换行",
         details: `\
@@ -67,4 +67,4 @@ class BrFunction extends ASTFunctionNode {
     override toString() { return `@br(gap=${this.lineGap.gap}px, minGap=${this.lineGap.minGap}px)`; }
 }
 
-export const BrNode = BrFunction satisfies ASTFunctionClass;
+BrNode satisfies ASTFunctionClass;

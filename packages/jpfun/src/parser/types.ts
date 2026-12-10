@@ -1,5 +1,5 @@
-import { GrammarNode } from "./grammarType.js";
-import { ParserContext } from "./parserContext.js";
+import type { GrammarNode } from "./grammarType.js";
+import type { ParserContext } from "./parserContext.js";
 
 /**
  * 源码区间（左闭右开）

@@ -1,6 +1,6 @@
-import { FunctionDef, ASTNodeBase, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
-import { ParserContext } from "../../parser/parserContext.js";
-import { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import { type FunctionDef, type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
+import type { ParserContext } from "../../parser/parserContext.js";
+import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import {
     ANCHOR_KEY,
@@ -74,7 +74,7 @@ function formatStack(
  * 所以混写的 `^` / `_` 会全部绑到同一个宿主，不需要括号分组。
  * 每个参数只能产生一个 VisualTemporalNode，外层统一承担对齐、时值和合列
  */
-class FoldFunction extends ASTFunctionNode {
+export class FoldNode extends ASTFunctionNode {
     declare static readonly side: FoldSide;
 
     contents: ASTNodeBase[] = [];
@@ -85,7 +85,7 @@ class FoldFunction extends ASTFunctionNode {
     gap: number;
 
     /** 静态而不是实例字段：子类的字段初始化器晚于基类构造器，构造期读不到 */
-    private get side(): FoldSide { return (this.constructor as typeof FoldFunction).side; }
+    private get side(): FoldSide { return (this.constructor as typeof FoldNode).side; }
 
     override get children(): ASTNodeBase[] {
         return this.belows.length ? [...this.contents, ...this.belows] : this.contents;
@@ -111,9 +111,9 @@ class FoldFunction extends ASTFunctionNode {
     }
 
     /** 遇到另一个折叠体就展平到自己身上；返回 this 只是为了链式写法 */
-    addContent(node: ASTNodeBase, side: FoldSide, ctx: ParserContext, gap: number = this.gap): FoldFunction {
+    addContent(node: ASTNodeBase, side: FoldSide, ctx: ParserContext, gap: number = this.gap): FoldNode {
         if (this.contents.length === 0) side = "above"; // 还没有宿主，来者即宿主
-        if (node instanceof FoldFunction) return this.flatten(node, side, ctx, gap);
+        if (node instanceof FoldNode) return this.flatten(node, side, ctx, gap);
         if (side === "above") {
             if (this.contents.length > 0) this.aboveGaps.push(gap);
             this.contents.push(node);
@@ -170,10 +170,10 @@ class FoldFunction extends ASTFunctionNode {
      *
      * 被掏空的一方必须撤销候选登记：空壳已不在 AST 里，留在表中会让 @tie() 取到孤儿端点。
      */
-    private flatten(drop: FoldFunction, side: FoldSide, ctx: ParserContext, gap: number = this.gap, registered = true): FoldFunction {
+    private flatten(drop: FoldNode, side: FoldSide, ctx: ParserContext, gap: number = this.gap, registered = true): FoldNode {
         // 成员顺序跟随源码；比较必须在 growSpan 之前
-        const front: FoldFunction = drop.sourceSpan.start < this.sourceSpan.start ? drop : this;
-        const back: FoldFunction = front === drop ? this : drop;
+        const front: FoldNode = drop.sourceSpan.start < this.sourceSpan.start ? drop : this;
+        const back: FoldNode = front === drop ? this : drop;
         const [backHost, ...backAbove] = back.contents;
         const hasHost = front.contents.length > 0;
         const demoted = backHost ? [backHost] : [];
@@ -195,7 +195,7 @@ class FoldFunction extends ASTFunctionNode {
     /** `^` / `_` 共用的关系去糖；sugar 的 data 是发出它的子类，方向和构造都从它取 */
     protected static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
-        const cls: typeof FoldFunction = n.data;
+        const cls: typeof FoldNode = n.data;
         const label = cls.side === "above" ? "@up" : "@down";
         const leftNode = ctx.takeLeftOperand();
         if (!leftNode) throw new ErrorDiagnostic(
@@ -204,7 +204,7 @@ class FoldFunction extends ASTFunctionNode {
             n.span, { fn: label }
         );
         const wrapper = new cls({ ...n.span }, new Map(), ctx);
-        const host = leftNode instanceof FoldFunction
+        const host = leftNode instanceof FoldNode
             ? leftNode
             : wrapper.addContent(leftNode, "above", ctx);
         ctx.deferRightOperand(right => {
@@ -215,7 +215,7 @@ class FoldFunction extends ASTFunctionNode {
             );
             // 右操作数可能已被 @tie() 等按引用取走（它就在本层剩余部分里，先于合成解析），
             // 而新建的左包装无人引用，所以合并时让右边存活；接收者就是存活的那一方
-            const merged = right instanceof FoldFunction
+            const merged = right instanceof FoldNode
                 ? right.flatten(host, cls.side, ctx, wrapper.gap, host !== wrapper)
                 : host.addContent(right, cls.side, ctx, wrapper.gap);
             // 语法糖不走 pushNode，这里补登记；null 同样入表，和显式调用一样成为边界
@@ -226,7 +226,7 @@ class FoldFunction extends ASTFunctionNode {
     }
 }
 
-class UpFunction extends FoldFunction {
+export class UpNode extends FoldNode {
     static override readonly side = "above" as const;
 
     static override def: FunctionDef = {
@@ -246,12 +246,12 @@ class UpFunction extends FoldFunction {
 
     static override deSugarAtom(source: string, start: number, _end: number) {
         if (source[start] !== "^") return null;
-        const node: GrammarSugarNode = { kind: "sugar", data: UpFunction, span: { start, end: start + 1 }, relation: FoldFunction.deSugarRelation };
+        const node: GrammarSugarNode = { kind: "sugar", data: UpNode, span: { start, end: start + 1 }, relation: FoldNode.deSugarRelation };
         return { next: start + 1, node };
     }
 }
 
-class DownFunction extends FoldFunction {
+export class DownNode extends FoldNode {
     static override readonly side = "below" as const;
 
     static override def: FunctionDef = {
@@ -270,16 +270,16 @@ class DownFunction extends FoldFunction {
 
     static override deSugarAtom(source: string, start: number, _end: number) {
         if (source[start] !== "_") return null;
-        const node: GrammarSugarNode = { kind: "sugar", data: DownFunction, span: { start, end: start + 1 }, relation: FoldFunction.deSugarRelation };
+        const node: GrammarSugarNode = { kind: "sugar", data: DownNode, span: { start, end: start + 1 }, relation: FoldNode.deSugarRelation };
         return { next: start + 1, node };
     }
 }
 
-export const UpNode: ASTFunctionClass = UpFunction;
-export const DownNode: ASTFunctionClass = DownFunction;
+UpNode satisfies ASTFunctionClass;
+DownNode satisfies ASTFunctionClass;
 
 class FoldTemporal extends TemporalNodeBase {
-    declare ast: FoldFunction;
+    declare ast: FoldNode;
     declare box: LayoutBox;
 
     readonly members: readonly VisualTemporalNode[];
@@ -290,7 +290,7 @@ class FoldTemporal extends TemporalNodeBase {
     /** 每个成员相对本盒顶部的纵向偏移，onPlaced 时同步为绝对坐标 */
     private readonly verticalOffsets: number[] = [];
 
-    constructor(ast: FoldFunction, members: readonly VisualTemporalNode[]) {
+    constructor(ast: FoldNode, members: readonly VisualTemporalNode[]) {
         super();
         this.ast = ast;
         this.members = members;

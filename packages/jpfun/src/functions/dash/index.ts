@@ -1,13 +1,13 @@
-import { ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass } from "../ASTtypes.js";
-import { GrammarCallNodeTyped } from "../../parser/grammarType.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { DEFAULT_KEY, TemporalNodeBase } from "../temporal.js";
 import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import type { PlaybackEmitter, PlaybackOrigin } from "../../playback/types.js";
 
-class DashFunction extends ASTFunctionNode {
-    static override def = {
+export class DashNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["dash", "-"],
         description: "增时线",
         details: `\
@@ -54,13 +54,13 @@ class DashFunction extends ASTFunctionNode {
     override toString() { return "-"; }
 }
 
-export const DashNode: ASTFunctionClass = DashFunction;
+DashNode satisfies ASTFunctionClass;
 
 class DashTemporalNode extends TemporalNodeBase {
-    declare ast: DashFunction;
+    declare ast: DashNode;
     declare box: LayoutBox;
 
-    constructor(ast: DashFunction) {
+    constructor(ast: DashNode) {
         super();
         this.ast = ast;
         this.T.set(1);

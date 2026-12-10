@@ -1,12 +1,12 @@
-import { LengthValue, ASTNodeBase, FunctionArgs, SourceSpan, ParserContext, ASTFunctionNode, ASTFunctionClass } from "../ASTtypes.js";
-import { GrammarCallNodeTyped } from "../../parser/grammarType.js";
+import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { ANCHOR_KEY, isVisualTemporalNode, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
 import type { HorizontalLineView, LayoutBox } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 
-class BarFunction extends ASTFunctionNode {
-    static override def = {
+export class BarNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["bar", "|"],
         description: "小节线",
         details: `\
@@ -78,16 +78,16 @@ class BarFunction extends ASTFunctionNode {
     }
 }
 
-export const BarNode: ASTFunctionClass = BarFunction;
+BarNode satisfies ASTFunctionClass;
 
 class BarTemporalNode extends TemporalNodeBase {
-    declare ast: BarFunction;
+    declare ast: BarNode;
     declare box: LayoutBox;
 
     private lines: { x: number; w: number }[] = [];
     private repeatDots: { x: number; y: number; r: number }[] = [];
 
-    constructor(ast: BarFunction) {
+    constructor(ast: BarNode) {
         super();
         this.ast = ast;
         this.mergeKey = ANCHOR_KEY;

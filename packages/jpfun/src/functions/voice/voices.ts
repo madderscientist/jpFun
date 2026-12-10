@@ -1,4 +1,4 @@
-import { ASTFunctionClass, ASTFunctionNode, ASTNodeBase, ASTTextNode, FunctionArgs, SourceSpan, type LengthValue } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { Extent, LayoutAttachment, LayoutPrepareContext, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -14,7 +14,7 @@ import {
     parseConnections, resolveConnections, serializeConnections,
     type ConnectionSpec, type VoiceConnection,
 } from "./connections.js";
-import { VoiceFunction, type VoiceNameTemporal, voiceNameStyle } from "./voice.js";
+import { VoiceNode, type VoiceNameTemporal, voiceNameStyle } from "./voice.js";
 
 const MIN_CONNECTOR_STEM = 2.5;
 const CONNECTOR_LABEL_GAP_RATIO = 0.3;
@@ -69,8 +69,8 @@ function findClosingGroupName(source: string, start: number, end: number, open: 
     return -1;
 }
 
-export class VoicesFunction extends ASTFunctionNode {
-    static override def = {
+export class VoicesNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["voices", "vs"],
         description: "多个声部",
         details: `\
@@ -130,7 +130,7 @@ N(女低): 1 2 3
                     kind: "sugar" as const,
                     data: { kind: "line" as const },
                     span: { start, end: start + 3 },
-                    relation: VoicesFunction.deSugarGroup,
+                    relation: VoicesNode.deSugarGroup,
                 },
             };
         }
@@ -147,7 +147,7 @@ N(女低): 1 2 3
                     name: { start: start + 2, end: at },
                 },
                 span: { start, end: at + 2 },
-                relation: VoicesFunction.deSugarGroup,
+                relation: VoicesNode.deSugarGroup,
             },
         };
     }
@@ -164,14 +164,14 @@ N(女低): 1 2 3
             previousIndex--;
         }
         const previous = ctx.nodes[previousIndex];
-        const members = previous instanceof VoiceFunction ? [previous]
-            : previous instanceof VoicesFunction && previous.createdBySugar ? [...previous.voices] : [];
+        const members = previous instanceof VoiceNode ? [previous]
+            : previous instanceof VoicesNode && previous.createdBySugar ? [...previous.voices] : [];
         const mergePrevious = members.length > 0;
         const connections: ConnectionSpec[] = [];
         let cursor = at;
         while (cursor < nodes.length) {
             const marker = nodes[cursor];
-            if (typeof marker === "number" || marker.kind !== "sugar" || marker.relation !== VoicesFunction.deSugarGroup) break;
+            if (typeof marker === "number" || marker.kind !== "sugar" || marker.relation !== VoicesNode.deSugarGroup) break;
             cursor++;
             const carriageReturn = nodes[cursor];
             if (typeof carriageReturn === "number" && ctx.source[carriageReturn] === "\r") cursor++;
@@ -183,8 +183,8 @@ N(女低): 1 2 3
             const from = members.length + 1;
             while (cursor < nodes.length) {
                 const node = nodes[cursor];
-                if (typeof node === "number" || node.kind !== "sugar" || node.relation !== VoiceFunction.deSugarLine) break;
-                cursor = VoiceFunction.deSugarLine(section, nodes, cursor, members);
+                if (typeof node === "number" || node.kind !== "sugar" || node.relation !== VoiceNode.deSugarLine) break;
+                cursor = VoiceNode.deSugarLine(section, nodes, cursor, members);
             }
             if (members.length < from) {
                 throw new ErrorDiagnostic("E_VOICES_GROUP_EMPTY", "V 声部分组必须至少包含一条 N: 声部声明", marker.span);
@@ -202,7 +202,7 @@ N(女低): 1 2 3
         const args: FunctionArgs = new Map();
         members.forEach((member, index) => args.set(index, member));
         args.set("connect", serializeConnections(connections));
-        const voices = new VoicesFunction({
+        const voices = new VoicesNode({
             start: mergePrevious ? previous.sourceSpan.start : first.span.start,
             end: members.at(-1)!.sourceSpan.end,
         }, args, ctx);
@@ -212,7 +212,7 @@ N(女低): 1 2 3
         return cursor;
     }
 
-    voices: VoiceFunction[];
+    voices: VoiceNode[];
     createdBySugar: boolean = false;    // 不同创建方式的不能合并
     size: number;                       // parse 期冻结的字号，px
     readonly font: string;              // parse 期冻结的字体
@@ -283,7 +283,7 @@ N(女低): 1 2 3
         }
         for (const [key, value] of args) {
             if (typeof key === "string") continue;
-            if (!(value instanceof VoiceFunction)) {
+            if (!(value instanceof VoiceNode)) {
                 throw new ErrorDiagnostic(
                     "E_VOICES_INVALID_CHILD",
                     "@voices 的参数必须是 @voice 函数，但发现了其他类型 {actual}",
@@ -302,7 +302,7 @@ N(女低): 1 2 3
         }
     }
 
-    addVoice(v: VoiceFunction) {
+    addVoice(v: VoiceNode) {
         this.voices.push(v);
         v.parent = this;
         this.sourceSpan.start = Math.min(v.sourceSpan.start, this.sourceSpan.start);
@@ -337,7 +337,7 @@ class VoicesBraceAttachment implements LayoutAttachment {
 
     constructor(
         private readonly names: readonly VoiceNameTemporal[],
-        private readonly ast: VoicesFunction,
+        private readonly ast: VoicesNode,
         private readonly connections: readonly VoiceConnection[],
     ) {
         const first = names[0];
@@ -469,4 +469,4 @@ class VoicesBraceAttachment implements LayoutAttachment {
     }
 }
 
-export const VoicesNode: ASTFunctionClass = VoicesFunction;
+VoicesNode satisfies ASTFunctionClass;

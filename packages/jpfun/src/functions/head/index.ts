@@ -14,7 +14,7 @@ import {
     ASTBraceNode,
     ASTFunctionNode,
     ASTNodeBase,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type FunctionArgs,
     type LengthValue,
     type SourceSpan,
@@ -268,7 +268,7 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
 class HeadSlotNode extends ASTNodeBase {
     constructor(
         span: SourceSpan,
-        readonly owner: HeadFunction,
+        readonly owner: HeadNode,
         readonly name: SlotName,
         readonly rows: ASTNodeBase[],
     ) {
@@ -355,8 +355,8 @@ class HeadSlotNode extends ASTNodeBase {
  *
  * Head 只协调布局，不建立局部列或局部 attachment 系统。内部内容须为零时长，且不能主动换谱面行。
  */
-class HeadFunction extends ASTFunctionNode {
-    static override def = {
+export class HeadNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["head"],
         description: "左、中、右三区布局",
         details: `常用于谱头：
@@ -408,7 +408,7 @@ H.tempo: 94
                 kind: "sugar",
                 data: { field, contentSpan },
                 span: { start, end: pos },
-                relation: HeadFunction.deSugarRelation,
+                relation: HeadNode.deSugarRelation,
                 syntaxKind: contentSpan && field !== "signature" && field !== "tempo" && contentSpan.start < contentSpan.end
                     ? [{ kind: "operator", span: { start, end: pos } }, { kind: "string", span: contentSpan }]
                     : undefined,
@@ -426,7 +426,7 @@ H.tempo: 94
             for (; breakAt < nodes.length; breakAt++) {
                 const node = nodes[breakAt];
                 if (typeof node === "number" && (ctx.source[node] === "\r" || ctx.source[node] === "\n")) break;
-                if (typeof node !== "number" && node.kind === "sugar" && node.relation === HeadFunction.deSugarRelation) break;
+                if (typeof node !== "number" && node.kind === "sugar" && node.relation === HeadNode.deSugarRelation) break;
             }
             const sub = new ParserContext(ctx);
             sub.makeNodes(nodes.slice(at, breakAt));
@@ -445,12 +445,12 @@ H.tempo: 94
         const text = ctx.source.slice(span.start, span.end);
         const previous = ctx.nodes.at(-1);
         // 只有相邻的 H.* 声明合并；普通节点或空行都会切断组合
-        const head = previous instanceof HeadFunction && previous.createdBySugar
+        const head = previous instanceof HeadNode && previous.createdBySugar
             ? previous
-            : new HeadFunction(sugar.span, new Map(), ctx, null);
+            : new HeadNode(sugar.span, new Map(), ctx, null);
         head.createdBySugar = true;
         head.slots.find(slot => slot.name === FIELD_SLOT[field])!
-            .addRow(HeadFunction.parseSugarRow(ctx, field, span, text, parsed));
+            .addRow(HeadNode.parseSugarRow(ctx, field, span, text, parsed));
         head.sourceSpan.end = span.end;
         if (head !== previous) ctx.pushNode(head);
 
@@ -544,4 +544,4 @@ H.tempo: 94
 
 }
 
-export const HeadNode: ASTFunctionClass = HeadFunction;
+HeadNode satisfies ASTFunctionClass;

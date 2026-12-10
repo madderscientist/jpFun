@@ -16,7 +16,7 @@ import type { PlaybackColumnOf, PlaybackFlow, PlaybackFlowHook } from "../../pla
 import { repeatPass } from "../bar/index.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type ParserContext,
@@ -24,8 +24,8 @@ import {
 } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 
-class VoltaFunction extends ASTFunctionNode {
-    static override def = {
+export class VoltaNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["volta"],
         description: "反复的跳房子",
         details: `\
@@ -69,8 +69,8 @@ class VoltaFunction extends ASTFunctionNode {
         ],
     };
 
-    readonly from: ASTNodeBase;
-    readonly to: ASTNodeBase;
+    readonly from: ASTFunctionNode;
+    readonly to: ASTFunctionNode;
     /** 进入本房子的遍数，升序去重 */
     readonly passes: readonly number[];
     /** 调用时的字号，作为数字与括线的尺寸基准 */
@@ -92,7 +92,7 @@ class VoltaFunction extends ASTFunctionNode {
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, pass, open] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number, boolean];
+        const [from, to, pass, open] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number, boolean];
         this.open = open;
         this.font = ctx.variables.numberfont;
         // 第一个遍数走 def.args，其余的落在 extraArgs 里，按位置索引取
@@ -112,12 +112,12 @@ class VoltaFunction extends ASTFunctionNode {
     }
 
     override toString(source: string) {
-        const name = (node: ASTNodeBase) => (node as ASTFunctionNode).label ?? node.toString(source);
+        const name = (node: ASTFunctionNode) => node.label ?? node.toString(source);
         return `@volta(${name(this.from)}, ${name(this.to)}, ${this.passes.join(", ")}, open=${this.open})`;
     }
 }
 
-export const VoltaNode: ASTFunctionClass = VoltaFunction;
+VoltaNode satisfies ASTFunctionClass;
 
 /** 取 ANCHOR 列的几何宿主 */
 function barIn(column: readonly LayoutHost[] | undefined) {
@@ -130,7 +130,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
     layer = "foreground" as const;
 
     constructor(
-        private readonly ast: VoltaFunction,
+        private readonly ast: VoltaNode,
         readonly from: TemporalNodeBase,
         readonly to: TemporalNodeBase,
     ) {}

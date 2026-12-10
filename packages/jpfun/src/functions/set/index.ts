@@ -1,4 +1,4 @@
-import { ASTNodeBase, BuiltinFunction, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, LengthValue, paramType, primaryName, resolveArgDef, resolveSetting, Value } from "../ASTtypes.js";
+import { type ASTNodeBase, type BuiltinFunction, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue, type paramType, primaryName, resolveArgDef, resolveSetting, type Value } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { formatLength } from "../../parser/parse-utils/length-utils.js";
@@ -6,8 +6,8 @@ import { ParserContext } from "../../parser/parserContext.js";
 import { IDENT_RE, isContentValue, typeOf } from "../../parser/evalExpr.js";
 import type { CallArgumentInfo } from "../../parser/grammarType.js";
 
-class SetFunction extends ASTFunctionNode {
-    static override def = {
+export class SetNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["set"],
         description: "设置局部默认值",
         details: `\
@@ -78,7 +78,7 @@ class SetFunction extends ASTFunctionNode {
                     { index: key + 1 },
                 )); continue;
             }
-            const target = SetFunction.resolveTarget(ctx, key.toLowerCase(), arg.nameSpan ?? arg.span);
+            const target = SetNode.resolveTarget(ctx, key.toLowerCase(), arg.nameSpan ?? arg.span);
             if (target === null) continue;
             const [k, type] = target;
             if (arg.valueSpan.start >= arg.valueSpan.end) {
@@ -111,4 +111,4 @@ class SetFunction extends ASTFunctionNode {
     }
 }
 
-export const SetNode: ASTFunctionClass = SetFunction;
+SetNode satisfies ASTFunctionClass;

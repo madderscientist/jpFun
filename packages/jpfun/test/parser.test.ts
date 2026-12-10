@@ -2,7 +2,7 @@ import { deepStrictEqual, throws } from "node:assert/strict";
 import { test } from "node:test";
 
 import { Diagnostic } from "../src/diagnostic.js";
-import { ASTLabelNode, ASTNodeBase, ASTTextNode, type FunctionDef } from "../src/functions/ASTtypes.js";
+import { ASTLabelNode, type ASTNodeBase, ASTTextNode, type FunctionDef } from "../src/functions/ASTtypes.js";
 import { DashNode } from "../src/functions/dash/index.js";
 import { defaultFunctions } from "../src/functions/default.js";
 import { readCall } from "../src/parser/parse-utils/call-utils.js";

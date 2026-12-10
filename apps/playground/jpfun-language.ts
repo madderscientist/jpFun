@@ -3,7 +3,7 @@ import MarkdownIt from "markdown-it";
 import { insertNewlineAndIndent } from "@codemirror/commands";
 import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type StateCommand } from "@codemirror/state";
 import { activateHover, closeHoverTooltips, Decoration, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type DecorationSet, type Tooltip } from "@codemirror/view";
-import { analyzeScoreSyntax, ASTNodeBase, type SourceSpan, type SyntaxTokenKind } from "jpfun";
+import { analyzeScoreSyntax, type ASTNodeBase, type SourceSpan, type SyntaxTokenKind } from "jpfun";
 import { argumentDoc, completionsAt, functionDefinitions as defByName, functionDoc, functionNodeAt, labelJumpAt as getLabelJump, labelSymbolAt, parameterCompletionEdit, parameterDocAt as getParameterDoc } from "@jpfun/editor-tools/language";
 
 const syntaxClasses: Record<SyntaxTokenKind, string> = {

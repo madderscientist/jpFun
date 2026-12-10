@@ -10,7 +10,7 @@ import { paintSymbol } from "../symbol/shape.js";
 import { sanbanBounds, sanbanShapes } from "./shape.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type LengthValue,
@@ -20,13 +20,13 @@ import {
 
 // 同一执行位置只关闭一次旧小节，保留最终拍号和最后源码边界
 const METER_CHANGE = Symbol("meter.change");
-type MeterPosition = TemporalNodeBase & { [METER_CHANGE]?: { start: number; end: number; meter: MeterFunction } };
+type MeterPosition = TemporalNodeBase & { [METER_CHANGE]?: { start: number; end: number; meter: MeterNode } };
 
-export function meterChangeAt(node: TemporalNodeBase): MeterFunction | undefined {
+export function meterChangeAt(node: TemporalNodeBase): MeterNode | undefined {
     return (node as MeterPosition)[METER_CHANGE]?.meter;
 }
 
-function recordMeasureChange(node: TemporalNodeBase, meter: MeterFunction) {
+function recordMeasureChange(node: TemporalNodeBase, meter: MeterNode) {
     const position = node.rootHost as MeterPosition;
     const span = node.ast.sourceSpan;
     const change = position[METER_CHANGE] ??= { start: span.start, end: span.end, meter };
@@ -34,8 +34,8 @@ function recordMeasureChange(node: TemporalNodeBase, meter: MeterFunction) {
     change.meter = meter;
 }
 
-class MeterFunction extends ASTFunctionNode {
-    static override def = {
+export class MeterNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["meter"],
         description: "设置拍号",
         details: `\
@@ -99,7 +99,7 @@ class MeterFunction extends ASTFunctionNode {
     }
 
     override loweringEnter(ctx: LoweringContext) {
-        ctx.deferFinalize(MeterFunction.loweringFinalize);
+        ctx.deferFinalize(MeterNode.loweringFinalize);
         return [new MeterTemporal(this)];
     }
 
@@ -110,7 +110,7 @@ class MeterFunction extends ASTFunctionNode {
     private static loweringFinalize(result: LoweringResult) {
         const measureStart = new Fraction();
         const measureLength = new Fraction();
-        let active: MeterFunction | null = null;
+        let active: MeterNode | null = null;
         let validationStarted = false;
         // 诊断范围从上一边界之后延伸到当前关闭边界
         let sourceStart = 0;
@@ -159,10 +159,10 @@ class MeterFunction extends ASTFunctionNode {
     }
 }
 
-export const MeterNode: ASTFunctionClass = MeterFunction;
+MeterNode satisfies ASTFunctionClass;
 
 class MeterTemporal extends TemporalNodeBase {
-    declare ast: MeterFunction;
+    declare ast: MeterNode;
     declare box: LayoutBox;
 
     private readonly style: TextStyle;
@@ -171,7 +171,7 @@ class MeterTemporal extends TemporalNodeBase {
     private lineY = 0;
     private lineHeight = 0;
 
-    constructor(ast: MeterFunction) {
+    constructor(ast: MeterNode) {
         super();
         this.ast = ast;
         this.style = {

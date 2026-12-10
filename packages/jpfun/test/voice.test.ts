@@ -3,9 +3,9 @@ import { deepStrictEqual, strictEqual } from "node:assert";
 
 import { compileScore } from "../src/pipeline.js";
 import { pathBounds } from "../src/layout/path.js";
-import { ASTFunctionNode, ASTNodeBase } from "../src/functions/ASTtypes.js";
+import { ASTFunctionNode, type ASTNodeBase } from "../src/functions/ASTtypes.js";
 import { parseConnections } from "../src/functions/voice/connections.js";
-import { VoiceFunction } from "../src/functions/voice/voice.js";
+import type { VoiceNode } from "../src/functions/voice/voice.js";
 import { parseString, quoteSourceString } from "../src/parser/parse-utils/string-utils.js";
 import { assert, attachmentCommands, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, layoutContext, layoutOf, nearly, parse, recordCommands } from "./helpers.js";
 
@@ -292,13 +292,13 @@ test("lyricGap / lyricRowGap 默认保持原排版，显式、@set、简写与�
 });
 
 test("歌词间距参数不占位置、覆盖同名歌词行，函数式行名保留大小写并按绝对值序列化", () => {
-    const node = compileValid(`@voice({1 2}, , "一 二", Male="三 四", LyricGap=1em)`).ast.content[0] as VoiceFunction;
+    const node = compileValid(`@voice({1 2}, , "一 二", Male="三 四", LyricGap=1em)`).ast.content[0] as VoiceNode;
     deepStrictEqual(node.lyrics.map(lyric => lyric.name), ["", "Male"]);
     strictEqual(node.lyricGap, 18);
 
     const invalid = compileScore(`@voice({1 2}, , "一 二", lyricGap=啊 啊)`);
     assert(invalid.diagnostics.some(item => item.code === "E_EXPR_SYNTAX"), "a lyric named like the parameter must warn");
-    strictEqual((invalid.ast.content[0] as VoiceFunction).lyrics.length, 1);
+    strictEqual((invalid.ast.content[0] as VoiceNode).lyrics.length, 1);
 
     const source = `@set(voice.lyricGap=1em, voice.lyricRowGap=-2px)\nN: 1 2\nL: 一 二\nL(Male): 三 四`;
     const configured = compileValid(source);
@@ -700,7 +700,7 @@ test("L: 仅整段为单个引号字符串时剥引号，行内多段引号或�
 
 test("歌词词元的源码区间：字面量逐字定位，表达式求值的歌词指向整个参数", () => {
     const spansOf = (source: string, count: number) => {
-        const voice = compileValid(source).ast.content.at(-1) as VoiceFunction;
+        const voice = compileValid(source).ast.content.at(-1) as VoiceNode;
         return Array.from({ length: count }, (_, i) => {
             const span = voice.lyricTokenSpan(0, i)!;
             return source.slice(span.start, span.end);

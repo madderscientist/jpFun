@@ -13,7 +13,7 @@ import type {
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type ParserContext,
@@ -96,8 +96,8 @@ function singleTremoloTransform(n: number): PlaybackTransform {
     };
 }
 
-class TremoloFunction extends ASTFunctionNode {
-    static override def = {
+export class TremoloNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["tremolo"],
         description: "震音（同音震音与双音交替震音）",
         details: `\
@@ -134,7 +134,7 @@ class TremoloFunction extends ASTFunctionNode {
 
     override loweringEnter(ctx: LoweringContext) {
         for (let ancestor = this.parent; ancestor; ancestor = ancestor.parent) {
-            if (ancestor instanceof TremoloFunction) {
+            if (ancestor instanceof TremoloNode) {
                 throw new ErrorDiagnostic(
                     "E_TREMOLO_CONTENT",
                     "@tremolo 不能嵌套 @tremolo",
@@ -186,7 +186,7 @@ class TremoloFunction extends ASTFunctionNode {
     }
 }
 
-export const TremoloNode: ASTFunctionClass = TremoloFunction;
+TremoloNode satisfies ASTFunctionClass;
 
 interface TremoloGroup extends LoweringGroup {
     nodes: VisualTemporalNode[];
@@ -200,7 +200,7 @@ class TremoloAttachment implements LayoutAttachment {
 
     constructor(
         private readonly nodes: readonly VisualTemporalNode[],
-        private readonly owner: TremoloFunction,
+        private readonly owner: TremoloNode,
     ) {
         const isSingle = nodes.length === 1 || isDash(nodes[1]);
         this.endPoints = isSingle ? [nodes.at(-1)!] : [nodes[0], nodes[1]];

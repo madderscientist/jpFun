@@ -19,7 +19,7 @@ import {
     rectangularSelection,
     ViewPlugin,
 } from "@codemirror/view";
-import { Diagnostic, ErrorDiagnostic, type SourceEdit } from "jpfun";
+import { type Diagnostic, ErrorDiagnostic, type SourceEdit } from "jpfun";
 import { insertFormattedNewline, jpFunLanguage, labelJumped } from "./jpfun-language.js";
 
 export interface SourceRange {

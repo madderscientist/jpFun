@@ -1,4 +1,4 @@
-﻿import { ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgs, ParserContext, SourceSpan, LengthValue } from "../ASTtypes.js";
+﻿import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
 import { isVisualTemporalNode, type VisualTemporalNode } from "../temporal.js";
@@ -10,8 +10,8 @@ import type { Painter } from "../../render/types.js";
 
 type BoxContent = LoweringContent & { nodes: VisualTemporalNode[] };
 
-class BoxFunction extends ASTFunctionNode {
-    static override def = {
+export class BoxNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["box"],
         description: "给目标结构或对象加外框",
         details: `\
@@ -105,7 +105,7 @@ class BoxFunction extends ASTFunctionNode {
     }
 }
 
-export const BoxNode: ASTFunctionClass = BoxFunction;
+BoxNode satisfies ASTFunctionClass;
 
 class BoxLayoutAttachment implements LayoutAttachment {
     readonly kind = "box";
@@ -118,7 +118,7 @@ class BoxLayoutAttachment implements LayoutAttachment {
 
     constructor(
         private readonly content: BoxContent,
-        private readonly owner: BoxFunction,
+        private readonly owner: BoxNode,
     ) {
         const [host] = content.nodes;
         // 后测关系可能超出主体，只有已内含的嵌套框能提前预留完整空间

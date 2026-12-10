@@ -1,4 +1,4 @@
-import { ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgs, ParserContext, SourceSpan, LengthValue } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
@@ -9,8 +9,8 @@ import type { Painter, TextStyle } from "../../render/types.js";
 
 type TextAlign = "left" | "center" | "right";
 
-class TextFunction extends ASTFunctionNode {
-    static override def = {
+export class TextNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["text"],
         description: "文本标记",
         details: `\
@@ -61,7 +61,7 @@ class TextFunction extends ASTFunctionNode {
             kind: "sugar",
             span: { start, end: close + 1 },
             syntaxKind: "string",
-            relation: TextFunction.deSugarRelation,
+            relation: TextNode.deSugarRelation,
         };
         return { next: close + 1, node };
     }
@@ -70,7 +70,7 @@ class TextFunction extends ASTFunctionNode {
         const node = nodes[at] as GrammarSugarNode;
         // 之所以不在 deSugarAtom 里直接解码返回 typed call，是因为字符串转义可能产生诊断（如非法 \u 转义）：
         // 第一轮 deSugarAtom 没有 ctx（抛异常则会中断词法扫描），放到第二轮才能复用 parseText 记录警告并回退原文
-        ctx.pushNode(new TextFunction(node.span, new Map([[0, ctx.parseText(node.span)!]]), ctx, null));
+        ctx.pushNode(new TextNode(node.span, new Map([[0, ctx.parseText(node.span)!]]), ctx, null));
         return at + 1;
     }
 
@@ -103,15 +103,15 @@ class TextFunction extends ASTFunctionNode {
     }
 }
 
-export const TextNode: ASTFunctionClass = TextFunction;
+TextNode satisfies ASTFunctionClass;
 
 class TextTemporalNode extends TemporalNodeBase {
-    declare ast: TextFunction;
+    declare ast: TextNode;
     declare box: LayoutBox;
 
     private preparedLines: PreparedRichLine[] = [];
 
-    constructor(ast: TextFunction) {
+    constructor(ast: TextNode) {
         super();
         this.ast = ast;
         this.mergeKey = DEFAULT_KEY;

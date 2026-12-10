@@ -1,12 +1,12 @@
 import { TemporalNodeBase, type TimeState } from "../temporal.js";
-import { ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgs, LengthValue, ParserContext, SourceSpan } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { prepareQuarterNote, type PreparedQuarterNote } from "./glyph.js";
 
-class TempoFunction extends ASTFunctionNode {
-    static override def = {
+export class TempoNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["tempo"],
         description: "设置时间线上的速度",
         details: `\
@@ -49,10 +49,10 @@ class TempoFunction extends ASTFunctionNode {
     override toString() { return `@tempo(${this.bpm}, size=${this.size}px)`; }
 }
 
-export const TempoNode: ASTFunctionClass = TempoFunction;
+TempoNode satisfies ASTFunctionClass;
 
 class TempoTemporalNode extends TemporalNodeBase {
-    declare ast: TempoFunction;
+    declare ast: TempoNode;
     declare box: LayoutBox;
 
     /** 字号和 bpm 在解析时已经固化，字形、文本、样式随之不再变 */
@@ -65,7 +65,7 @@ class TempoTemporalNode extends TemporalNodeBase {
     private textX = 0;
     private textBaselineY = 0;
 
-    constructor(ast: TempoFunction) {
+    constructor(ast: TempoNode) {
         super();
         this.ast = ast;
         this.glyph = prepareQuarterNote(ast.size);

@@ -1,9 +1,9 @@
-import { ASTBraceNode, ASTFunctionClass, ASTFunctionNode, ASTNodeBase, ASTTextNode, FunctionArgs, SourceSpan, type LengthValue } from "../ASTtypes.js";
+import { ASTBraceNode, type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { isLayoutAttachment, type LayoutAttachment, type LayoutBox, type LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import { type CallArgumentInfo, type CallInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { CallArgumentInfo, CallInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { findRightParen, trimRange } from "../../parser/parse-utils/call-utils.js";
 import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
@@ -11,7 +11,7 @@ import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../ren
 import type { Painter, TextStyle } from "../../render/types.js";
 import { isVisualTemporalNode, TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
 import { lyricNameStyle, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
-import { VoicesFunction } from "./voices.js";
+import { VoicesNode } from "./voices.js";
 
 /** 无大括号时标签右侧的空隙，相对声部字号 */
 const NAME_GAP_RATIO = 0.6;
@@ -31,8 +31,8 @@ interface VoiceLyricsGroup extends LoweringGroup {
     readonly frames: LayoutAttachment[];
 }
 
-export class VoiceFunction extends ASTFunctionNode {
-    static override def = {
+export class VoiceNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["voice", "v"],
         description: "声部",
         details: `\
@@ -101,7 +101,7 @@ L: la la la
                 kind: "sugar",
                 data: { name },
                 span: { start, end: pos },
-                relation: VoiceFunction.deSugarLine,
+                relation: VoiceNode.deSugarLine,
             };
             return { next: pos, node };
         }
@@ -122,18 +122,18 @@ L: la la la
                 { kind: "operator", span: { start, end: pos } },
                 { kind: "string", span: lyric },
             ],
-            relation: VoiceFunction.deSugarLine,
+            relation: VoiceNode.deSugarLine,
         };
         return { next: lyric.end, node };
     }
 
     /** `N:` / `L:` 的关系去糖；V 声明分组时直接调用并传入 members 收集成员 */
-    static deSugarLine(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number, members?: VoiceFunction[]) {
+    static deSugarLine(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number, members?: VoiceNode[]) {
         const n = nodes[at++] as GrammarSugarNode;
         const parseStr = (span: SourceSpan) => ctx.parseText(span) ?? "";
         if (n.data?.lyric !== void 0) {
             // 歌词 需要找到最近的voice节点并添加歌词
-            let voiceNode: VoiceFunction | null = null;
+            let voiceNode: VoiceNode | null = null;
             let voiceNodeAt = ctx.nodes.length - 1;
             for (; voiceNodeAt >= 0; voiceNodeAt--) {
                 const n = ctx.nodes[voiceNodeAt];
@@ -146,8 +146,8 @@ L: la la la
                         n.sourceSpan,
                     );
                 }
-                if (n instanceof VoiceFunction) voiceNode = n;
-                else if (n instanceof VoicesFunction) voiceNode = n.voices.at(-1) ?? null;
+                if (n instanceof VoiceNode) voiceNode = n;
+                else if (n instanceof VoicesNode) voiceNode = n.voices.at(-1) ?? null;
                 break;
             }
             if (voiceNode === null) {
@@ -176,9 +176,9 @@ L: la la la
                     break;
                 }
             } else if (n.kind === "sugar"
-                && (n.relation === VoiceFunction.deSugarLine || n.relation === VoicesFunction.deSugarGroup)) break;
+                && (n.relation === VoiceNode.deSugarLine || n.relation === VoicesNode.deSugarGroup)) break;
         }
-        // 解析后面的内容 得到 VoiceFunction
+        // 解析后面的内容 得到 VoiceNode
         const newCtx = new ParserContext(ctx);
         const slicedNodes = nodes.slice(at, breakAt);   // 防止子解析越界
         breakAt += endWithBr;   // 不让子内容有换行符
@@ -192,7 +192,7 @@ L: la la la
         // 复制一份：voice 的 span 之后会被歌词撑大，内容 brace 不该跟着长
         else argMap.set(0, new ASTBraceNode({ ...span }, newCtx.nodes));
         argMap.set("name", name);
-        const newVoice = new VoiceFunction(span, argMap, ctx, null);
+        const newVoice = new VoiceNode(span, argMap, ctx, null);
 
         // V 声明直接收集成员，最后统一组装，避免创建临时 voices
         if (members) {
@@ -201,8 +201,8 @@ L: la la la
             return breakAt;
         }
 
-        // 如果前面紧挨着 VoicesFunction | VoiceFunction 则直接加入
-        let voicesNode: VoicesFunction | null = null;
+        // 如果前面紧挨着 VoicesNode | VoiceNode 则直接加入
+        let voicesNode: VoicesNode | null = null;
         let voicesNodeAt = ctx.nodes.length - 1;
         let textBetween: ASTTextNode | null = null;
         ifCombine: for (; voicesNodeAt >= 0; voicesNodeAt--) {
@@ -216,13 +216,13 @@ L: la la la
                 textBetween = n;
                 continue;
             }
-            if (n instanceof VoicesFunction) {
+            if (n instanceof VoicesNode) {
                 if (!n.createdBySugar) break;   // 不会合并到函数创建的 voices 中
                 voicesNode = n;
-            } else if (n instanceof VoiceFunction) {
+            } else if (n instanceof VoiceNode) {
                 const args: FunctionArgs = new Map();
                 args.set(0, n);
-                voicesNode = new VoicesFunction({
+                voicesNode = new VoicesNode({
                     start: n.sourceSpan.start,
                     end: n.sourceSpan.end,
                 }, args, ctx, null);
@@ -294,7 +294,7 @@ L: la la la
         // 每个成员的列结构完全一致，从而把所有声部名归并到同一列
         const parent = this.parent;
         // 多声部时同时在名称右侧预留大括号的横向空间
-        const braceSpace = parent instanceof VoicesFunction && parent.voices.length > 1
+        const braceSpace = parent instanceof VoicesNode && parent.voices.length > 1
             ? parent.braceSpace
             : 0;
         const nameHost = new VoiceNameTemporal(this, braceSpace);
@@ -395,14 +395,14 @@ L: la la la
 }
 
 export class VoiceNameTemporal extends TemporalNodeBase {
-    declare ast: VoiceFunction;
+    declare ast: VoiceNode;
     declare box: LayoutBox;
 
     /** 名称右侧为大括号预留的横向空间，0 表示不需要 */
     private readonly braceSpace: number;
     private preparedName: PreparedRichLine | null = null;
 
-    constructor(ast: VoiceFunction, braceSpace: number) {
+    constructor(ast: VoiceNode, braceSpace: number) {
         super();
         this.ast = ast;
         this.braceSpace = braceSpace;
@@ -445,4 +445,4 @@ export class VoiceNameTemporal extends TemporalNodeBase {
     }
 }
 
-export const VoiceNode: ASTFunctionClass = VoiceFunction;
+VoiceNode satisfies ASTFunctionClass;

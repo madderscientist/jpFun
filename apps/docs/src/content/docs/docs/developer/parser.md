@@ -36,10 +36,10 @@ flowchart TB
 
 每个函数节点都是 `ASTFunctionNode` 的派生类实例，包含函数调用的所有信息（比如定义、语法糖怎么解析等），会被注册到引擎中供解析器和编辑器使用。
 
-函数类的静态 `def` 定义调用名、参数类型和默认值。以 [DivFunction](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 为例：
+函数类的静态 `def` 定义调用名、参数类型和默认值。以 [DivNode](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 为例：
 
 ```ts
-static override def = {
+static override def: FunctionDef = {
     name: ["div", "/"],
     args: [
         {
@@ -69,6 +69,8 @@ static override def = {
 | 指定 `name` 和 `namedOnly: true` | 仅按名称传入 |
 
 **AST 解析、语法着色和编辑器提示都使用这份类型信息。** 更多信息，请参看 [源码](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 类型定义处的注释。
+
+`def` 统一标注为 `FunctionDef`，继承内置函数的子类才能覆盖它。内置函数类直接导出，并用 `DivNode satisfies ASTFunctionClass;` 校验构造契约：下游写 `node instanceof DivNode` 即可收窄并读取 `n` 等字段，不必先比较 `callName` 再强转。
 
 ### 参数类型解析
 
@@ -109,10 +111,10 @@ interface CallInfo {
     args: CallArgumentInfo[];
 }
 ```
-2. 第二阶段进行具体调用：`parseCallNode` 转交 `invoke(this, callNode, true)` 命中 `DivFunction`，由 `resolveArgs` 按槽位去重、匹配声明并逐个解析实参（多余的位置参数和未知的命名参数在这里给出警告）：
+2. 第二阶段进行具体调用：`parseCallNode` 转交 `invoke(this, callNode, true)` 命中 `DivNode`，由 `resolveArgs` 按槽位去重、匹配声明并逐个解析实参（多余的位置参数和未知的命名参数在这里给出警告）：
    - 第 0 个参数声明为 `content`，因此会新建一个子 `ParserContext`，对参数区间 `{1}` **调用 `ParserContext.parse()`**，把解析结果作为参数值（语法树在此长出子树）；
    - 命名参数 `n=2.8` 声明为 `number`，直接解析为数字 `2.8`。
-3. 解析器将这一轮得到的 `FunctionArgs` 映射 `{ 0 → NoteNode, "n" → 2.8 }`、调用区间、上下文和可选原始 `CallInfo` 交给 `DivFunction` 构造函数。
+3. 解析器将这一轮得到的 `FunctionArgs` 映射 `{ 0 → NoteNode, "n" → 2.8 }`、调用区间、上下文和可选原始 `CallInfo` 交给 `DivNode` 构造函数。
 4. 构造函数用 `getArgValue(args, ctx)` 取齐参数，把递归解析出来的 `NoteNode` 保存为自己的子节点并设置 `parent`，同时固定上下文信息、完成自身校验（此例将 `n` 修正为 `2` 并记录 `W_DIV_INVALID_N`）。`getArgValue` 按声明顺序返回值，优先级为：**显式命名值 → 显式位置值 → 作用域中的 `函数主名.参数名` → 声明的默认值**。
 
 ## 作用域、变量与表达式求值
@@ -123,7 +125,7 @@ interface CallInfo {
 
 子上下文复制变量表、增加 `scopeDepth`，并独立保存自己层级的语法节点；函数注册表、诊断和标签候选表由父子上下文共享。这样，局部设置沿嵌套作用域继承，标签和诊断则在整个文档中收集。
 
-注意，`ParserContext` 只负责语法树的某一层，树形结构的形成依赖这个上下文的使用者，比如 `DivFunction` 构造函数会把子上下文解析出的节点挂到自身的子节点列表。
+注意，`ParserContext` 只负责语法树的某一层，树形结构的形成依赖这个上下文的使用者，比如 `DivNode` 构造函数会把子上下文解析出的节点挂到自身的子节点列表。
 
 ### 变量与内容值
 
@@ -186,7 +188,7 @@ interface CallInfo {
 
 ### 前向消费：`1/`
 
-这里的“前方”指源码中标记左侧、已经构造的节点。[DivFunction](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 的处理分两步：
+这里的“前方”指源码中标记左侧、已经构造的节点。[DivNode](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 的处理分两步：
 
 1. `deSugarAtom` 统计连续 `/` 的数量，将层数写入 `GrammarSugarNode.data`。
 2. `relation` 通过 `ctx.findLastOperandIndex()` 定位前一个内容节点（若末尾带有标签，会将被标注节点连同标签原位打包为 `ASTBraceNode`），再将它包装成 div；目标已经是 div 时，直接累加层数并扩展 `sourceSpan.end`。
@@ -195,7 +197,7 @@ interface CallInfo {
 
 ### 后向解析：`1 ^ 3/`
 
-`^` 同时需要左右两侧的 AST。[UpFunction](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/up/index.ts) 的处理顺序是：
+`^` 同时需要左右两侧的 AST。[UpNode](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/up/index.ts) 的处理顺序是：
 
 1. 第一轮识别 `^`，生成关系标记。
 2. 第二轮用 `ctx.takeLeftOperand()` 摘出左操作数（若带标签则一并打包）。
@@ -206,7 +208,7 @@ interface CallInfo {
 
 ### 有界消费：`N: 1 2 3`
 
-有明确终止条件的简写可以先划定区间，再解析内容。[VoiceFunction](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/voice/voice.ts) 的第一轮记录 `N:` 起点和名称；第二轮扫描到当前层的换行、下一条声部声明或序列末尾，截取这段中间节点，交给子上下文的 `makeNodes`，最后构造 voice。
+有明确终止条件的简写可以先划定区间，再解析内容。[VoiceNode](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/voice/voice.ts) 的第一轮记录 `N:` 起点和名称；第二轮扫描到当前层的换行、下一条声部声明或序列末尾，截取这段中间节点，交给子上下文的 `makeNodes`，最后构造 voice。
 
 这几种方式分别适合：参数由文本直接确定、修饰前方节点、组合后方节点，以及收集有边界的内容。
 

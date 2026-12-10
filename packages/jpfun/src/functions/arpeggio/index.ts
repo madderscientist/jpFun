@@ -9,7 +9,7 @@ import type { Painter, PathCommand } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import {
     ASTFunctionNode,
-    type ASTFunctionClass,
+    type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
     type ParserContext,
@@ -44,8 +44,8 @@ function foldAnchor(fold: FoldShape): number {
     return anchor;
 }
 
-class ArpeggioFunction extends ASTFunctionNode {
-    static override def = {
+export class ArpeggioNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["arp", "arpeggio"],
         description: "琶音",
         details: `\
@@ -113,10 +113,10 @@ class ArpeggioFunction extends ASTFunctionNode {
     }
 }
 
-export const ArpeggioNode: ASTFunctionClass = ArpeggioFunction;
+ArpeggioNode satisfies ASTFunctionClass;
 
 class ArpeggioTemporal extends TemporalNodeBase {
-    declare ast: ArpeggioFunction;
+    declare ast: ArpeggioNode;
     declare box: LayoutBox;
 
     readonly host: FoldShape;
@@ -125,7 +125,7 @@ class ArpeggioTemporal extends TemporalNodeBase {
     private hostX = 0;
     private markCommands: PathCommand[] = [];
 
-    constructor(ast: ArpeggioFunction, host: FoldShape) {
+    constructor(ast: ArpeggioNode, host: FoldShape) {
         super();
         this.ast = ast;
         this.host = host;

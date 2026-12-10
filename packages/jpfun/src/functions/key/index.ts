@@ -1,5 +1,5 @@
 import { DEFAULT_TONALITY, TemporalNodeBase, type TimeState } from "../temporal.js";
-import { ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgs, LengthValue, ParserContext, SourceSpan } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "../note/noteName.js";
 import { acc2Offset, FLAT_NOTE_NAMES, NoteNameMap, SHARP_NOTE_NAMES, wrapPitchClass } from "../../parser/parse-utils/note-utils.js";
@@ -28,8 +28,8 @@ function normalizeTonality(tonality: string): string | null {
     return spelling + (Math.floor(midi / 12) - 1);
 }
 
-class KeyFunction extends ASTFunctionNode {
-    static override def = {
+export class KeyNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["key", "1"],
         description: "设置时间线上的 1= 调性基准",
         details: `\
@@ -96,12 +96,12 @@ class KeyFunction extends ASTFunctionNode {
     }
 }
 
-export const KeyNode: ASTFunctionClass = KeyFunction;
+KeyNode satisfies ASTFunctionClass;
 
 const PREFIX = "1=";
 
 class KeyTemporalNode extends TemporalNodeBase {
-    declare ast: KeyFunction;
+    declare ast: KeyNode;
     declare box: LayoutBox;
 
     private accidentals: PlacedAccidental[] = [];
@@ -111,7 +111,7 @@ class KeyTemporalNode extends TemporalNodeBase {
     /** 字号在解析时已经固化，样式随之不再变 */
     private readonly style: TextStyle;
 
-    constructor(ast: KeyFunction) {
+    constructor(ast: KeyNode) {
         super();
         this.ast = ast;
         this.style = {

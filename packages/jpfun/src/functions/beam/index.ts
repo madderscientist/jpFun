@@ -1,12 +1,12 @@
-import { ASTFunctionClass, ASTFunctionNode, ASTNodeBase, FunctionArgs, SourceSpan } from "../ASTtypes.js";
-import { ParserContext } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type SourceSpan } from "../ASTtypes.js";
+import type { ParserContext } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TemporalNodeBase } from "../temporal.js";
 import { createBeamLayoutAttachment } from "./layout.js";
 
-class BeamFunction extends ASTFunctionNode {
-    static override def = {
+export class BeamNode extends ASTFunctionNode {
+    static override def: FunctionDef = {
         name: ["beam"],
         description: "减时线连接",
         details: `\
@@ -19,7 +19,7 @@ class BeamFunction extends ASTFunctionNode {
         args: [],
     };
 
-    endPoints: ASTNodeBase[] = [];
+    endPoints: ASTFunctionNode[] = [];
 
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
@@ -59,4 +59,4 @@ class BeamFunction extends ASTFunctionNode {
     }
 }
 
-export const BeamNode: ASTFunctionClass = BeamFunction;
+BeamNode satisfies ASTFunctionClass;
