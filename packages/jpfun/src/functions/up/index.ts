@@ -142,8 +142,9 @@ class FoldFunction extends ASTFunctionNode {
                 if (!member || !isVisualTemporalNode(member)) {
                     throw new ErrorDiagnostic(
                         "E_UP_INVALID_CHILD",
-                        "@up 的每个参数必须恰好产生一个可见 Temporal，且不能换行或包含多声部结构",
+                        "@{fn} 的每个参数必须恰好产生一个可见元素，且不能换行或包含多声部结构",
                         content.sourceSpan,
+                        { fn: this.callName },
                     );
                 }
                 members.push(member);
@@ -199,7 +200,7 @@ class FoldFunction extends ASTFunctionNode {
         const leftNode = ctx.takeLeftOperand();
         if (!leftNode) throw new ErrorDiagnostic(
             "E_FOLD_NO_TARGET",
-            "{fn}语法糖错误: 左边没有找到可叠加的目标",
+            "{fn} 语法糖错误：左边没有找到可叠加的目标",
             n.span, { fn: label }
         );
         const wrapper = new cls({ ...n.span }, new Map(), ctx);
@@ -209,7 +210,7 @@ class FoldFunction extends ASTFunctionNode {
         ctx.deferRightOperand(right => {
             if (!right) throw new ErrorDiagnostic(
                 "E_FOLD_NO_TARGET",
-                "{fn}语法糖错误: 右边没有找到可叠加的目标",
+                "{fn} 语法糖错误：右边没有找到可叠加的目标",
                 n.span, { fn: label }
             );
             // 右操作数可能已被 @tie() 等按引用取走（它就在本层剩余部分里，先于合成解析），

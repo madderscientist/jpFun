@@ -58,7 +58,7 @@ class RestFunction extends ASTFunctionNode {
         super(span, parent);
         const [count, width, size] = this.getArgValue(args, ctx) as [number, LengthValue, LengthValue];
         if (!Number.isSafeInteger(count) || count <= 0 || count > 0xffffffff) {
-            throw new ErrorDiagnostic("E_REST_COUNT", "@rest 的 n 必须是正安全整数，且小节线数量可由数组表示", span);
+            throw new ErrorDiagnostic("E_REST_COUNT", "@rest 的 n 必须是正整数，且不能超出支持范围", span);
         }
         this.count = count;
         this.width = ctx.length2px(width);
@@ -165,7 +165,7 @@ class RestTemporal extends TemporalNodeBase {
             throw new ErrorDiagnostic("E_REST_METER", "整小节休止前必须有实际生效的显式拍号", this.ast.sourceSpan);
         }
         if (!Number.isSafeInteger(measure.numerator * this.ast.count)) {
-            throw new ErrorDiagnostic("E_REST_COUNT", "@rest 的总时值超出精确整数范围", this.ast.sourceSpan);
+            throw new ErrorDiagnostic("E_REST_COUNT", "@rest 的总时值超出支持范围", this.ast.sourceSpan);
         }
         this.measureDuration.copyFrom(measure);
         this.T.copyFrom(measure).mul(this.ast.count);

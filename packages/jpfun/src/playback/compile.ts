@@ -198,7 +198,7 @@ export function compilePlayback(
     if (!Number.isSafeInteger(maxFlowSteps) || maxFlowSteps <= 0) {
         throw new ErrorDiagnostic(
             "E_PLAYBACK_FLOW_LIMIT",
-            "maxFlowSteps 必须是正安全整数",
+            "maxFlowSteps 必须是正整数",
             lowering.columns[0]?.[0]?.ast.sourceSpan ?? { start: 0, end: 0 },
         );
     }

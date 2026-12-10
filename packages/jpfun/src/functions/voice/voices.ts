@@ -296,7 +296,7 @@ N(女低): 1 2 3
         if (this.voices.length === 0) {
             throw new ErrorDiagnostic(
                 "E_VOICES_EMPTY",
-                `@voices 必须至少包含一个 @voice 函数`,
+                "@voices 必须至少包含一个 @voice",
                 span,
             );
         }

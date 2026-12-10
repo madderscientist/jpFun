@@ -88,7 +88,7 @@ class OttavaFunction extends ASTFunctionNode {
         super(span, parent);
         const [from, to, shift] = this.getArgValue(args, ctx) as [ASTNodeBase, ASTNodeBase, number];
         if (!Number.isSafeInteger(shift) || shift === 0 || !Number.isSafeInteger(shift * 12)) {
-            throw new ErrorDiagnostic("E_OTTAVA_INVALID_SHIFT", "@ottava 的 shift 必须为可安全换算为半音的非零整数", span);
+            throw new ErrorDiagnostic("E_OTTAVA_INVALID_SHIFT", "@ottava 的 shift 必须为有效的非零整数", span);
         }
         this.from = from;
         this.to = to;

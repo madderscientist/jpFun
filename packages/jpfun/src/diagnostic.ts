@@ -80,7 +80,9 @@ export abstract class Diagnostic {
     static warning: typeof warnings;
 }
 
-const formatArg = (arg: string | number) => typeof arg === "number" ? `[${arg}]` : `"${arg}"`;
+/** 位置参数从 1 起数并附上名字；仅命名参数只写名字 */
+const formatArg = (arg: string | number, name?: string) => typeof arg === "string"
+    ? `参数 "${arg}"` : `第 ${arg + 1} 个参数${name ? `（${name}）` : ""}`;
 const briefRef = (ref: string) => {
     const s = ref.replace(/\s+/g, " ");
     return s.length > 30 ? `${s.slice(0, 29)}…` : s;
@@ -99,37 +101,37 @@ const errors = {
     Bug: (message: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_BUG",
-            "解析器错误: {message}，请联系开发者修复这个问题", span,
+            "解析器错误：{message}，请联系开发者修复这个问题", span,
             { message }
         ),
-    MissingArg: (functionName: string, argumentName: string | number, span: SourceSpan) =>
+    MissingArg: (functionName: string, argumentName: string | number, span: SourceSpan, name?: string) =>
         new ErrorDiagnostic(
             "E_MISSING_REQUIRED_ARG",
-            "函数@{fn} 缺少必需的参数 {arg}", span,
-            { fn: functionName, arg: formatArg(argumentName) }
+            "@{fn} 缺少必需的{arg}", span,
+            { fn: functionName, arg: formatArg(argumentName, name) }
         ),
     PosAfterNamedArg: (functionName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_POSARG_AFTER_KWARG",
-            "函数 @{fn} 的位置参数出现在命名参数之后，这是不允许的", span,
+            "@{fn} 的位置参数出现在命名参数之后，这是不允许的", span,
             { fn: functionName }
         ),
     EmptyContent: (functionName: string, argumentName: string | number, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_EMPTY_CONTENT",
-            "函数 @{fn} 的参数 {arg} 内容为空(或无可用内容)；请提供有效内容", span,
+            "@{fn} 的{arg}内容为空（或无可用内容）；请提供有效内容", span,
             { fn: functionName, arg: formatArg(argumentName) }
         ),
     UnterminatedCall: (functionName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_UNTERMINATED_CALL",
-            "函数调用未闭合: @{fn}(...)", span,
+            "函数调用未闭合：@{fn}(...)", span,
             { fn: functionName }
         ),
     UnknownFunction: (functionName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_UNKNOWN_FUNCTION",
-            "未知函数: @{fn}，请检查拼写", span,
+            "未知函数：@{fn}，请检查拼写", span,
             { fn: functionName }
         ),
     NotAFunction: (name: string, span: SourceSpan) =>
@@ -147,7 +149,7 @@ const errors = {
     UnknownLabel: (labelName: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_UNKNOWN_LABEL",
-            '未知标签: "{label}"', span,
+            '未知标签："{label}"', span,
             { label: labelName }
         ),
     ExpansionTooDeep: (span: SourceSpan) =>
@@ -164,7 +166,7 @@ const errors = {
     FunParam: (name: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_FUN_PARAM",
-            "形参名 [{name}] 无效：须以字母或下划线开头，只含字母、数字和下划线，且不能与内置函数、系统变量或其他形参同名", span,
+            '形参名 "{name}" 无效：须以字母或下划线开头，只含字母、数字和下划线，且不能与内置函数、系统变量或其他形参同名', span,
             { name: briefRef(name) }
         ),
     ExprSyntax: (token: string, span: SourceSpan) =>
@@ -198,7 +200,7 @@ const errors = {
     InvalidLength: (value: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_INVALID_LENGTH",
-            '无效的长度值: "{value}"；单位仅支持 px 和 em', span,
+            '无效的长度值："{value}"；单位仅支持 px 和 em', span,
             { value }
         ),
     BreakInsideEvent: (span: SourceSpan) =>
@@ -223,7 +225,7 @@ const warnings = {
     UnknownFunction: (functionName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNKNOWN_FUNCTION",
-            "未知函数: @{fn}，将被忽略", span,
+            "未知函数：@{fn}，将被忽略", span,
             { fn: functionName }
         ),
     NotAFunction: (name: string, span: SourceSpan) =>
@@ -235,14 +237,14 @@ const warnings = {
     TooManyPosArgs: (functionName: string, expected: number, actual: number, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_TOO_MANY_POS_ARGS",
-            "函数 @{fn} 接收了过多的位置参数，期望 {expected} 个但得到了 {actual} 个", span,
+            "@{fn} 接收了过多的位置参数，期望不超过 {expected} 个，但得到了 {actual} 个", span,
             { fn: functionName, expected, actual }
         ),
     UnknownArg: (functionName: string, argumentName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNKNOWN_ARG",
-            "函数 @{fn} 没有名为 {arg} 的参数；该参数将被忽略", span,
-            { fn: functionName, arg: formatArg(argumentName) }
+            '@{fn} 没有名为 "{arg}" 的参数；该参数将被忽略', span,
+            { fn: functionName, arg: argumentName }
         ),
     UnusedValue: (type: string, span: SourceSpan) =>
         new WarningDiagnostic(
@@ -253,7 +255,7 @@ const warnings = {
     UnmatchedBrace: (span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNMATCHED_BRACE",
-            "未匹配的大括号: 缺少右大括号'}'；将尝试自动修复", span
+            "未匹配的大括号：缺少右大括号 '}'；将尝试自动修复", span
         ),
     InvalidLabelName: (labelName: string, span: SourceSpan) =>
         new WarningDiagnostic(
@@ -276,7 +278,7 @@ const warnings = {
     UnknownLabel: (labelName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNKNOWN_LABEL",
-            '未知标签: "{label}"，该调用将被忽略', span,
+            '未知标签："{label}"，该调用将被忽略', span,
             { label: labelName }
         ),
     UnresolvedEndpoint: (functionName: string, span: SourceSpan) =>
@@ -288,7 +290,7 @@ const warnings = {
     ZeroTimeTrack: (span: SourceSpan, trackOrder: number) =>
         new WarningDiagnostic(
             "W_ZERO_TIME_TRACK",
-            "第{track}个子轨道的时长为0", span,
+            "第 {track} 个子轨道的时长为 0", span,
             { track: trackOrder }
         ),
 };

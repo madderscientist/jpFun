@@ -1,4 +1,4 @@
-import { ASTNodeBase, BuiltinFunction, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, LengthValue, paramType, primaryName, resolveSetting, Value } from "../ASTtypes.js";
+import { ASTNodeBase, BuiltinFunction, FunctionArgs, SourceSpan, ASTFunctionNode, ASTFunctionClass, LengthValue, paramType, primaryName, resolveArgDef, resolveSetting, Value } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { formatLength } from "../../parser/parse-utils/length-utils.js";
@@ -32,7 +32,7 @@ class SetFunction extends ASTFunctionNode {
         if (dot < 0 && ctx.functions.has(key)) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_SET_FUNCTION_NAME",
-                "@set 的名字 [{key}] 与内置函数同名，请换个名字；将被忽略",
+                '@set 的名字 "{key}" 与内置函数同名，请换个名字；将被忽略',
                 nameSpan,
                 { key },
             )); return null;
@@ -43,7 +43,7 @@ class SetFunction extends ASTFunctionNode {
             if (IDENT_RE.test(key)) return [key, "any"];
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_SET_INVALID_NAME",
-                "自定义变量名 [{key}] 须以字母或下划线开头，只含字母、数字和下划线；将被忽略",
+                '自定义变量名 "{key}" 须以字母或下划线开头，只含字母、数字和下划线；将被忽略',
                 nameSpan,
                 { key },
             )); return null;
@@ -51,11 +51,15 @@ class SetFunction extends ASTFunctionNode {
 
         const setting = resolveSetting(ctx.functions, key);
         if (setting) return [setting[0], setting[1].type as Exclude<paramType, "raw">];
+        const fn = key.slice(0, dot), arg = key.slice(dot + 1);
+        const def = ctx.functions.get(fn)?.def;
         ctx.diagnostics.push(new WarningDiagnostic(
             "W_SET_UNKNOWN_TARGET",
-            "@set 的参数 [{key}] 没有对应的函数参数（内容和标签参数不能设默认值），将被忽略",
+            !def ? '@set 的目标 "{key}" 无效：没有函数 @{fn}，将被忽略'
+                : !resolveArgDef(def, arg, -1) ? '@set 的目标 "{key}" 无效：@{fn} 没有名为 "{arg}" 的参数，将被忽略'
+                : '@set 不能为 "{key}" 设默认值（内容和标签参数不能设默认值），将被忽略',
             nameSpan,
-            { key },
+            { key, fn, arg },
         )); return null;
     }
 
@@ -69,9 +73,9 @@ class SetFunction extends ASTFunctionNode {
             if (typeof key !== "string") {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_SET_POSITIONAL_ARG",
-                    "函数 @set 不接收位置参数, 位置参数[{key}]将被忽略",
+                    "@set 不接收位置参数，第 {index} 个位置参数将被忽略",
                     arg.span,
-                    { key },
+                    { index: key + 1 },
                 )); continue;
             }
             const target = SetFunction.resolveTarget(ctx, key.toLowerCase(), arg.nameSpan ?? arg.span);
@@ -80,7 +84,7 @@ class SetFunction extends ASTFunctionNode {
             if (arg.valueSpan.start >= arg.valueSpan.end) {
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_SET_INVALID_VALUE",
-                    "函数 @set 的参数值解析失败, 参数[{key}]将被忽略",
+                    '@set 的参数 "{key}" 值解析失败，将被忽略',
                     arg.valueSpan,
                     { key },
                 ));

@@ -184,7 +184,7 @@ L: la la la
         breakAt += endWithBr;   // 不让子内容有换行符
         newCtx.makeNodes(slicedNodes);
         if (newCtx.nodes.length === 0) {
-            throw Diagnostic.error.EmptyContent("voice", "content", n.span);
+            throw Diagnostic.error.EmptyContent("voice", 0, n.span);
         }
         const span: SourceSpan = { start: n.span.start, end: newCtx.nodes.at(-1)!.sourceSpan.end };
         const argMap: FunctionArgs = new Map();
@@ -352,9 +352,9 @@ L: la la la
             if (lyric === null) {
                 if (ctx.diagnostics.length === before) ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
-                    "@voice 的歌词参数值解析失败, 参数[{key}]将被忽略",
+                    typeof name === "string" ? '@voice 的歌词 "{name}" 解析失败，将被忽略' : "@voice 的歌词解析失败，将被忽略",
                     arg.valueSpan,
-                    { key: name },
+                    { name },
                 ));
             } else this.addLyric(name, lyric as string, arg.valueSpan, ctx);
         }
@@ -366,7 +366,7 @@ L: la la la
         if (tokens.length === 0 && ctx && span) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_EMPTY_LYRIC",
-                "@voice的歌词{name}是空的",
+                name ? '@voice 的歌词 "{name}" 是空的' : "@voice 的歌词是空的",
                 span,
                 { name },
             ));

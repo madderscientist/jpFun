@@ -123,11 +123,11 @@ class GraceFunction extends ASTFunctionNode {
         const chain = side === "pre" ? GraceFunction : undefined;
         const leftNode = ctx.takeLeftOperand(chain);
         if (!leftNode) {
-            throw new ErrorDiagnostic("E_GRACE_NO_TARGET", "@grace语法糖错误: 左边没有找到目标", n.span);
+            throw new ErrorDiagnostic("E_GRACE_NO_TARGET", "@grace 语法糖错误：左边没有找到目标", n.span);
         }
         const size = ctx.variables.fontsize;    // 字号取算符所在处，不受右侧之后的 @set 影响
         ctx.deferRightOperand(right => {
-            if (!right) throw new ErrorDiagnostic("E_GRACE_NO_TARGET", "@grace语法糖错误: 右边没有找到目标", n.span);
+            if (!right) throw new ErrorDiagnostic("E_GRACE_NO_TARGET", "@grace 语法糖错误：右边没有找到目标", n.span);
             const [host, grace] = side === "pre" ? [right, leftNode] : [leftNode, right];
             const args: FunctionArgs = new Map<string | number, ASTNodeBase | GraceSide>([[0, host], [1, grace], ["side", side]]);
             return Object.assign(new GraceFunction(n.span, args, ctx), { size });
@@ -192,7 +192,7 @@ class GraceFunction extends ASTFunctionNode {
         if (hostEvents.length !== 1 || !isVisualTemporalNode(hostNode)) {
             throw new ErrorDiagnostic(
                 "E_GRACE_INVALID_HOST",
-                "@grace 的宿主必须恰好产生一个可见 Temporal",
+                "@grace 的宿主必须恰好产生一个可见元素",
                 host.sourceSpan,
             );
         }

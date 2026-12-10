@@ -64,7 +64,7 @@ export function parseNoteName(
     if (end - start === 0) {
         return diagnose ? new ErrorDiagnostic(
             "E_WRONG_NOTE_NAME",
-            '函数 @note 的参数 [0]:"name" 不能为空',
+            "@note 的第 1 个参数（name）不能为空",
             { start, end },
         ) : null;
     }
@@ -107,7 +107,7 @@ export function parseNoteName(
         if (accEnd >= end) {
             return diagnose ? new ErrorDiagnostic(
                 "E_WRONG_NOTE_NAME",
-                '函数 @note 的参数 [0]:"name" 格式错误: 在升降号开头时，应该接数字音名，但输入已结束',
+                "@note 的第 1 个参数（name）格式错误：在升降号开头时，应该接数字音名，但输入已结束",
                 { start, end },
             ) : null;
         }
@@ -115,7 +115,7 @@ export function parseNoteName(
         if (!isDigit(noteCh)) {
             return diagnose ? new ErrorDiagnostic(
                 "E_WRONG_NOTE_NAME",
-                '函数 @note 的参数 [0]:"name" 格式错误: 在升降号开头时，应该接数字音名，但发现字符 "{ch}"',
+                '@note 的第 1 个参数（name）格式错误：在升降号开头时，应该接数字音名，但发现字符 "{ch}"',
                 { start: accEnd, end: accEnd + 1 },
                 { ch: noteCh },
             ) : null;
@@ -125,7 +125,7 @@ export function parseNoteName(
 
     return diagnose ? new ErrorDiagnostic(
         "E_WRONG_NOTE_NAME",
-        '函数 @note 的参数 [0]:"name" 格式错误: 首字符 "{ch}" 不合法，期望 A-G (a-g)、0-9、X 或 Z 开头，或在开头直接使用升降号(#/b/n)',
+        '@note 的第 1 个参数（name）格式错误：首字符 "{ch}" 不合法，期望 A-G (a-g)、0-9、X 或 Z 开头，或在开头直接使用升降号（#/b/n）',
         { start, end: start + 1 },
         { ch },
     ) : null;

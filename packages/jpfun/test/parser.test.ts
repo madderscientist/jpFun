@@ -462,7 +462,7 @@ test("后缀语法糖包装带标签目标时保留标签，合并重复后缀�
 
 test("诊断保留结构化参数并支持自定义格式化", () => {
     const missing = expectDiagnostic(() => compileScore("@meter(4)"), "E_MISSING_REQUIRED_ARG");
-    deepStrictEqual(missing.params, { fn: "meter", arg: '"den"' });
+    deepStrictEqual(missing.params, { fn: "meter", arg: "第 2 个参数（den）" });
 
     const meter = compileScore("@meter(4, 4) | 1 2 3 |").diagnostics.find(item => item.code === "W_METER_MISMATCH")!;
     deepStrictEqual(meter.params, { duration: "3", num: "4", den: "4" });

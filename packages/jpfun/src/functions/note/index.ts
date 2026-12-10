@@ -21,7 +21,7 @@ export function transformNotes(source: string, lowering: LoweringResult, operati
     const notes = transformableNotes(lowering);
     const carried = notes.find(note => note.ast.carry && /^[1-7]$/.test(note.ast.name));
     if (!operation.startsWith("semitone") || !carried) return rewriteNotes(source, notes, operation, ranges);
-    if (!relower) throw new ErrorDiagnostic("E_NOTE_TRANSFORM", "乐谱开启了 carry，升降半音需要重新降级", carried.ast.sourceSpan);
+    if (!relower) throw new ErrorDiagnostic("E_NOTE_TRANSFORM", "乐谱开启了 carry，升降半音需要重新解析乐谱", carried.ast.sourceSpan);
     return pinnedSemitone(source, notes, operation, ranges, relower);
 }
 
@@ -242,7 +242,7 @@ class NoteFunction extends ASTFunctionNode {
         if (this.name.endsWith("!")) {
             if ((args.get("force") ?? args.get(4)) === false) throw new ErrorDiagnostic(
                 "E_NOTE_FORCE_CONFLICT",
-                '函数 @note 的参数 "force=false" 与音符名称末尾的 "!" 冲突',
+                '@note 的参数 "force=false" 与音符名称末尾的 "!" 冲突',
                 sourceSpan,
             );
             this.name = this.name.slice(0, -1);
@@ -256,7 +256,7 @@ class NoteFunction extends ASTFunctionNode {
         }
         if (parseResult.next !== this.name.length) throw new ErrorDiagnostic(
             "E_WRONG_NOTE_NAME",
-            '函数 @note 的参数 [0]:"name" 格式错误: 无法解析尾部 "{tail}"',
+            '@note 的第 1 个参数（name）格式错误：无法解析尾部 "{tail}"',
             sourceSpan,
             { tail: this.name.slice(parseResult.next) },
         );
@@ -266,7 +266,7 @@ class NoteFunction extends ASTFunctionNode {
         if (inputOctave !== void 0) {
             if (parseResult.octave !== null && parseResult.octave != inputOctave) throw new ErrorDiagnostic(
                 "E_NOTE_OCTAVE_CONFLICT",
-                '函数 @note 的参数 "octave" 与音符名称中的八度信息冲突: {inputOctave} != {noteOctave}',
+                '@note 的参数 "octave" 与音符名称中的八度信息冲突：{inputOctave} != {noteOctave}',
                 sourceSpan,
                 { inputOctave: String(inputOctave), noteOctave: parseResult.octave },
             );

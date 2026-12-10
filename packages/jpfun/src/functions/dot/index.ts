@@ -144,7 +144,7 @@ class DotFunction extends ASTFunctionNode {
         if (group.temporalCount !== 1) {
             throw new ErrorDiagnostic(
                 "E_DOT_INVALID_CONTENT",
-                "函数 @dot 只能接收 1个元素，但找到了 {count} 个",
+                "@dot 只能接收 1 个元素，但找到了 {count} 个",
                 this.sourceSpan,
                 { count: group.temporalCount },
             );

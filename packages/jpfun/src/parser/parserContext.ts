@@ -427,9 +427,16 @@ export class ParserContext {
             const type = resolveArgType(def, name, i, argDef);
             const key = name ?? i;
             if (type === void 0) {
-                this.diagnostics.push(name
-                    ? Diagnostic.warning.UnknownArg(call.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span)
-                    : Diagnostic.warning.TooManyPosArgs(call.name, def.args.filter(a => !a.namedOnly).length, i + 1, arg.valueSpan));
+                if (name) this.diagnostics.push(Diagnostic.warning.UnknownArg(call.name, this.source.slice(arg.nameSpan!.start, arg.nameSpan!.end), arg.span));
+                else { // 多余的位置参数连续出现在命名参数之前，合并为一条警告
+                    let last = i;
+                    while (last + 1 < call.args.length && !call.args[last + 1].nameSpan) last++;
+                    this.diagnostics.push(Diagnostic.warning.TooManyPosArgs(
+                        call.name, def.args.filter(a => !a.namedOnly).length,
+                        last + 1, { start: arg.valueSpan.start, end: call.args[last].valueSpan.end })
+                    );
+                    i = last;
+                }
                 continue;
             }
             if (type !== "raw" && arg.valueSpan.start >= arg.valueSpan.end) continue;

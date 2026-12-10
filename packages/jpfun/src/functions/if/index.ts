@@ -22,12 +22,12 @@ export const IfFunction: BuiltinFunction = {
     },
 
     evaluate(ctx, { name, args, span }) {
-        for (const [i, arg] of args.entries()) {
-            if (arg.nameSpan) ctx.diagnostics.push(Diagnostic.warning.UnknownArg(name, ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end), arg.span));
-            else if (i > 2) ctx.diagnostics.push(Diagnostic.warning.TooManyPosArgs(name, 3, i + 1, arg.valueSpan));
-        }
         // 命名参数只能在位置参数之后，过滤后仍按位置对应；三个都必填，空参数（如 `@if(c, , {1})`）也算缺少
-        const [cond, then, otherwise] = args.filter(arg => !arg.nameSpan).map(arg => arg.valueSpan);
+        const [cond, then, otherwise, ...excess] = args.filter(arg => !arg.nameSpan).map(arg => arg.valueSpan);
+        if (excess.length) ctx.diagnostics.push(Diagnostic.warning.TooManyPosArgs(name, 3, 3 + excess.length, { start: excess[0].start, end: excess.at(-1)!.end }));
+        for (const arg of args) {
+            if (arg.nameSpan) ctx.diagnostics.push(Diagnostic.warning.UnknownArg(name, ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end), arg.span));
+        }
         const value = cond && ctx.parseArgWithType(cond, "boolean", undefined, true);
         if (value == null) throw Diagnostic.error.MissingArg(name, 0, span);
         const missing = [then, otherwise].findIndex(branch => !branch || branch.start === branch.end);

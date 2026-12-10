@@ -100,7 +100,7 @@ class TupletFunction extends ASTFunctionNode {
         if (units.denominator !== 1 || actual < 2 || !Number.isSafeInteger(actual)) {
             throw new ErrorDiagnostic(
                 "E_TUPLET_NON_INTEGRAL_UNITS",
-                "@tuplet 的总时值必须是最短正时值的整数倍，且至少包含2个单位",
+                "@tuplet 的总时值必须是最短正时值的整数倍，且至少包含 2 个单位",
                 this.sourceSpan,
             );
         }
@@ -146,7 +146,7 @@ class TupletFunction extends ASTFunctionNode {
         if (!Number.isSafeInteger(normal) || normal <= 0) {
             throw new ErrorDiagnostic(
                 "E_TUPLET_INVALID_NORMAL",
-                "@tuplet 的 normal 必须是正的安全整数",
+                "@tuplet 的 normal 必须是正整数",
                 span,
             );
         }

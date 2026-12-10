@@ -188,14 +188,14 @@ export function resolveSetting(functions: Map<string, BuiltinFunction>, name: st
  */
 export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): paramValue[] {
     let position = 0;
-    return def.args.map((argDef, declaredIndex) => {
+    return def.args.map(argDef => {
         const index = argDef.namedOnly ? undefined : position++;
         const name = argDef.name?.toLowerCase();
         const value = (name ? args.get(name) : undefined)
             ?? (index === undefined ? undefined : args.get(index))
             ?? (name ? ctx.variables[`${fn}.${name}`.toLowerCase()] : undefined)
             ?? argDef.default;
-        if (value === null) throw Diagnostic.error.MissingArg(fn, argDef.name || (index ?? declaredIndex), span);
+        if (value === null) throw Diagnostic.error.MissingArg(fn, index ?? argDef.name!, span, argDef.name);  // 仅命名参数必有名字
         return value as paramValue;
     });
 }

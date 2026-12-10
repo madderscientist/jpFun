@@ -73,13 +73,13 @@ class StackFunction extends ASTFunctionNode {
         const n = nodes[at++] as GrammarSugarNode;
         const leftNode = ctx.takeLeftOperand();
         if (!leftNode) {
-            throw new ErrorDiagnostic("E_STACK_NO_TARGET", "@stack语法糖错误: 左边没有找到可叠加的目标", n.span);
+            throw new ErrorDiagnostic("E_STACK_NO_TARGET", "@stack 语法糖错误：左边没有找到可叠加的目标", n.span);
         }
         const host = leftNode instanceof StackFunction
             ? leftNode
             : new StackFunction(n.span, new Map(), ctx).addContent(leftNode);
         ctx.deferRightOperand(right => {
-            if (!right) throw new ErrorDiagnostic("E_STACK_NO_TARGET", "@stack语法糖错误: 右边没有找到可叠加的目标", n.span);
+            if (!right) throw new ErrorDiagnostic("E_STACK_NO_TARGET", "@stack 语法糖错误：右边没有找到可叠加的目标", n.span);
             return host.addContent(right);
         });
         return at;
