@@ -260,6 +260,7 @@ export class ASTFunctionNode extends ASTNodeBase {
     static parse(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase {
         const Ctor = this as unknown as ASTFunctionClass;
         const args = call.typed ? call.args : ctx.resolveArgs(Ctor.def!, call);
+        if (!args) return new ASTFunctionNode(call.span, null);
         return new Ctor(call.span, args, ctx, null, call.typed ? undefined : call);
     }
 

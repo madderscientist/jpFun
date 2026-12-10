@@ -415,8 +415,9 @@ export class ParserContext {
      * 按参数声明匹配实参并求值，分为两步：
      * 1. 按槽位去重（同槽位后写覆写前写，并将槽位移到表尾，以胜出实参自身的源码顺序求值）；未声明且无 `extraArgs` 的实参报警告并忽略；`raw` 参数原样保留 `CallArgumentInfo`；其余类型的纯空白实参不覆盖已有值。
      * 2. 锁定调用前的 `labelCutoff`（避免同调用内展开的 content 污染 label 参数），仅对每个槽位的胜出实参求值并按其原始键（命名或位置索引）写入，被覆盖的实参不求值也不展开；可选实参失败时退回默认值，不复活被覆盖的实参。
+     * @returns 参数表；null 表示该调用已作废（诊断已记录、参数内登记的标签已回滚），调用方应丢弃节点，改用对标签透明的占位节点
      */
-    resolveArgs(def: ArgsDef, call: CallInfo): FunctionArgs {
+    resolveArgs(def: ArgsDef, call: CallInfo): FunctionArgs | null {
         const args: FunctionArgs = new Map();
         const slots = new Map<string | number, { key: string | number; arg: CallArgumentInfo; type: paramType; required: boolean }>();
         for (let i = 0; i < call.args.length; i++) {
@@ -438,9 +439,15 @@ export class ParserContext {
             slots.set(slotKey, { key, arg, type, required: argDef?.default === null });
         }
         const labelCutoff = this.labelableNodes.length;
+        let unresolvedLabel = false;
         for (const { key, arg, type, required } of slots.values()) {
             const value = type === "raw" ? arg : this.parseArgWithType(arg.valueSpan, type, labelCutoff, required);
             if (value !== null) args.set(key, value);
+            else if (type === "label") unresolvedLabel = true;
+        }
+        if (unresolvedLabel) {
+            this.labelableNodes.length = labelCutoff;
+            return null;
         }
         return args;
     }
@@ -490,8 +497,9 @@ export class ParserContext {
                     if (!node) continue;    // 边界标记不参与按名查找
                     if (node.label == text) return node;   // 标签需要严格匹配
                 }
-                // 没找到标签，报错
-                throw Diagnostic.error.UnknownLabel(text, r);
+                if (this.variables.strict) throw Diagnostic.error.UnknownLabel(text, r);
+                this.diagnostics.push(Diagnostic.warning.UnknownLabel(text, r));
+                return null;
         }
         // 无字面量快路径（any / function）或不是该类型的字面量：按表达式求值
         return evalArg(this, r, type, required);

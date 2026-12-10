@@ -273,6 +273,12 @@ const warnings = {
             '目标已标注为 "{oldLabel}"，"{newLabel}" 将被忽略', span,
             { oldLabel, newLabel }
         ),
+    UnknownLabel: (labelName: string, span: SourceSpan) =>
+        new WarningDiagnostic(
+            "W_UNKNOWN_LABEL",
+            '未知标签: "{label}"，该调用将被忽略', span,
+            { label: labelName }
+        ),
     UnresolvedEndpoint: (functionName: string, span: SourceSpan) =>
         new WarningDiagnostic(
             "W_UNRESOLVED_ENDPOINT",

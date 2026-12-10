@@ -39,7 +39,7 @@ C D E @oct({C D E}) @oct({C D E}, -1)
         return {
             span: call.span,
             evaluate(callCtx, invokeCall) {
-                const values = argValues(def, callCtx.resolveArgs(def, invokeCall), callCtx, invokeCall.name, invokeCall.span);
+                const values = argValues(def, callCtx.resolveArgs(def, invokeCall)!, callCtx, invokeCall.name, invokeCall.span);
                 const bound = Object.fromEntries(args.map((arg, i) => [arg.name!, values[i] as Value]));
                 return evalExpr(callCtx.enter(invokeCall.span, bound), body);
             },

@@ -84,7 +84,7 @@ static override def = {
 | `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @n`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
 | `any` / `function` | 总是求值 | 无字面量快路径 | 一律进入；`any` 不查出口类型 |
 | `content` | 永不求值 | 直接 `expandContent` 展开为节点（只有节点函数声明 `content` 参数，不产生内容值） | 永不进入 |
-| `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本，找不到抛 `E_UNKNOWN_LABEL` | 永不进入 |
+| `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本；找不到时严格模式抛 `E_UNKNOWN_LABEL`，非严格模式记录 `W_UNKNOWN_LABEL` 并丢弃该调用节点 | 永不进入 |
 | `raw` | 原样透传 | `resolveArgs` 直接保留 `CallArgumentInfo`（如 `@set` 与额外命名歌词） | 永不进入 |
 
 ### 一次调用如何变成节点

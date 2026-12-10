@@ -272,7 +272,10 @@ test("content recovery discards failed inner labels while preserving valid outer
     deepStrictEqual(parser.labelableNodes, [nodes.at(-1)]);
     deepStrictEqual(parser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"]);
     expectDiagnostic(() => compileScore("@head(center={1 @tie()}) 2 @tie()"), "E_NOT_ENOUGH_ARGS");
-    expectDiagnostic(() => compileScore("1 @head(center={@x @tie()}) 2 @tie(x)"), "E_UNKNOWN_LABEL");
+    const leaked = compileScore("1 @head(center={@x @tie()}) 2 @tie(x)");
+    assert(leaked.diagnostics.some(item => item.code === "W_UNKNOWN_LABEL"), "failed inner label must remain unknown outside");
+    deepStrictEqual(leaked.layout.attachments.filter(a => a.kind === "tie").length, 0);
+    expectDiagnostic(() => compileScore("1 @head(center={@x @tie()}) 2 @set(strict=true) @tie(x)"), "E_UNKNOWN_LABEL");
 
     for (const source of ["@div({1@x}) 2@y @tie(x,y)", "1 @div({2 @x}) 3@y @tie(x,y)"]) {
         const result = compileScore(source);
@@ -288,7 +291,10 @@ test("标签不越过所在层的开头向前绑定", () => {
         deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_LABEL_WITHOUT_TARGET"], source);
         assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
     }
-    expectDiagnostic(() => compileScore("1 @div({@x}) 2@y @tie(x,y)"), "E_UNKNOWN_LABEL");
+    const unbound = compileScore("1 @div({@x}) 2@y @tie(x,y)");
+    deepStrictEqual(unbound.diagnostics.map(item => item.code), ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL"]);
+    deepStrictEqual(unbound.layout.attachments.filter(a => a.kind === "tie").length, 0);
+    expectDiagnostic(() => compileScore("1 @div({@x}) 2@y @set(strict=true) @tie(x,y)"), "E_UNKNOWN_LABEL");
 });
 
 test("标签名不能以 @ 开头", () => {
@@ -298,11 +304,48 @@ test("标签名不能以 @ 开头", () => {
         deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME"], source);
         assert(parser.labelableNodes.every(node => node?.label === undefined), `${source}: the invalid label must not bind`);
     }
-    expectDiagnostic(() => compileScore("1@@a 2@b @tie(@a, b)"), "E_UNKNOWN_LABEL");
+    const invalidRef = compileScore("1@@a 2@b @tie(@a, b)");
+    deepStrictEqual(invalidRef.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME", "W_UNKNOWN_LABEL"]);
+    deepStrictEqual(invalidRef.layout.attachments.filter(a => a.kind === "tie").length, 0);
+    expectDiagnostic(() => compileScore("1@@a 2@b @set(strict=true) @tie(@a, b)"), "E_UNKNOWN_LABEL");
     // 只限制开头，名字中间的 @ 照常可用
     const result = compileScore("1@a@b 2@c @tie(a@b, c)");
     deepStrictEqual(result.diagnostics, []);
     deepStrictEqual(result.layout.attachments.filter(a => a.kind === "tie").length, 1);
+});
+
+test("关系函数的未知标签在非严格模式下警告并丢弃节点，严格模式保持致命", () => {
+    const cases: [string, string[], string][] = [
+        ["1@a 2 @tie(a, zz)", ["zz"], "tie"],
+        ["1@a 2@b 3 @tie(a, b, zz)", ["zz"], "tie"],
+        ["@div(1, autobeam=false)@a @div(2, autobeam=false) @beam(a, zz)", ["zz"], "beam"],
+        ["1@a 2 @gliss(a, q)", ["q"], "gliss"],
+        ["1@a 2 @dyn(a, zz, 24)", ["zz"], "dyn"],
+        ["1@a 2 @ottava(a, zz, 1)", ["zz"], "ottava"],
+        ["1 2 @volta(a, b, 1)", ["a", "b"], "volta"],
+    ];
+    for (const [source, missing, kind] of cases) {
+        const compiled = compileScore(source);
+        deepStrictEqual(compiled.diagnostics.map(d => d.code), missing.map(() => "W_UNKNOWN_LABEL"), source);
+        deepStrictEqual(compiled.diagnostics.map(d => d.params?.label), missing, source);
+        assert(compiled.diagnostics.every(d => source.slice(d.span.start, d.span.end) === d.params?.label), source);
+        assert(compiled.layout.attachments.every(a => a.kind !== kind), `${source}: failed ${kind} must be discarded`);
+        expectDiagnostic(() => compileScore(source, { variables: { strict: true } }), "E_UNKNOWN_LABEL");
+    }
+
+    // 丢弃的关系节点对标签透明，且不影响外层容器与后续有效关系
+    const transparent = compileScore("1 @tie(zz) @a 2@b @tie(a, b)");
+    deepStrictEqual(transparent.diagnostics.map(d => d.code), ["W_UNKNOWN_LABEL"]);
+    deepStrictEqual(transparent.layout.attachments.map(a => a.kind), ["tie"]);
+
+    const inBox = compileScore("@box(1@a @tie(a, zz))");
+    deepStrictEqual(inBox.diagnostics.map(d => d.code), ["W_UNKNOWN_LABEL"]);
+    deepStrictEqual(inBox.layout.attachments.filter(a => a.kind === "tie").length, 0);
+
+    // 被命名参数覆写的无效位置标签不触发警告
+    const overridden = compileScore("1@a 2@b @dyn(zz, b, 24, from=a)");
+    deepStrictEqual(overridden.diagnostics, []);
+    deepStrictEqual(overridden.layout.attachments.map(a => a.kind), ["dyn"]);
 });
 
 test("外层后缀标签仍落到刚结束的内层，按名查找不受层限制", () => {
@@ -319,7 +362,7 @@ test("外层后缀标签仍落到刚结束的内层，按名查找不受层限�
 });
 
 test("必填 content 参数解析失败时抛出真正的内部错误而非缺参", () => {
-    expectDiagnostic(() => createParser("@box(1@a @tie(a,zz))").parse(), "E_UNKNOWN_LABEL");
+    expectDiagnostic(() => createParser("@set(strict=true) @box(1@a @tie(a,zz))").parse(), "E_UNKNOWN_LABEL");
     expectDiagnostic(() => createParser("@div(@box(1 2 @n(Q) 3))").parse(), "E_WRONG_NOTE_NAME");
 });
 

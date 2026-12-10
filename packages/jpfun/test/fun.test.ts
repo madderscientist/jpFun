@@ -81,7 +81,10 @@ test("内置函数可以作为一等值传递与调用", () => {
     const [, firstCall, secondCall] = parse(dupCall).children;
     assert(firstCall.children![0].sourceSpan !== secondCall.children![0].sourceSpan, "bound call expansions must not share sourceSpan");
     // 重复槽位：不展开被覆盖的位置实参，按胜出实参的源码顺序展开；胜出的可选命名实参失败时退回默认值，不复活被覆盖的位置实参
-    expectCompileError("@grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)", "E_UNKNOWN_LABEL");
+    const overriddenGrace = compileScore("@grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)");
+    deepStrictEqual(overriddenGrace.diagnostics.map(d => d.code), ["W_UNKNOWN_LABEL"]);
+    deepStrictEqual(overriddenGrace.layout.attachments.filter(a => a.kind === "tie").length, 0);
+    expectCompileError("@set(strict=true) @grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)", "E_UNKNOWN_LABEL");
     deepStrictEqual(codes("4@dup 5@x @grace(1, {@tie(dup, x) 2}, host=3@dup)"), []);
     const fallbackDiv = compileScore("@div(1, 2, n=bad)");
     deepStrictEqual(fallbackDiv.diagnostics.map(d => d.code), ["E_EXPR_SYNTAX"]);
