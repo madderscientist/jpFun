@@ -1,0 +1,119 @@
+---
+import { scanDiagnostics } from "../../../../scripts/scan-diagnostics.mjs";
+
+const { errors, warnings } = scanDiagnostics();
+const sections = [
+  { id: "errors", title: `错误码（E_*，共 ${errors.length} 项）`, items: errors },
+  { id: "warnings", title: `警告码（W_*，共 ${warnings.length} 项）`, items: warnings },
+];
+---
+
+<div class="diagnostic-reference not-content">
+  <label class="filter-label" for="diagnostic-filter">查找诊断码</label>
+  <input id="diagnostic-filter" type="search" placeholder="诊断码（如 E_BOX / W_METER）、来源函数、参数名或提示文本" autocomplete="off" />
+  <p class="empty" hidden role="status">没有匹配的诊断码</p>
+
+  {sections.map((section) => (
+    <section class="diagnostic-section" id={section.id}>
+      <h2><a href={`#${section.id}`}>{section.title}</a></h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>诊断码</th>
+              <th>来源</th>
+              <th>参数</th>
+              <th>默认消息模板</th>
+            </tr>
+          </thead>
+          <tbody>
+            {section.items.map((item) => (
+              <tr
+                id={item.code}
+                class="diagnostic-row"
+                data-search={`${item.code} ${item.sources.join(" ")} ${item.params.join(" ")} ${item.messages.join(" ")}`.toLowerCase()}
+              >
+                <td class="code-cell">
+                  <a class="code-link" href={`#${item.code}`}><code>{item.code}</code></a>
+                  {item.strictCounterpart && (
+                    <a class="strict-badge" href={`#${item.strictCounterpart}`}>
+                      {item.severity === "warning" ? `strict → ${item.strictCounterpart}` : `非 strict → ${item.strictCounterpart}`}
+                    </a>
+                  )}
+                </td>
+                <td class="source-cell">
+                  {item.sources.map((src, i) => (
+                    <>
+                      {i > 0 && "、"}
+                      {src.startsWith("@") ? <code>{src}</code> : src}
+                    </>
+                  ))}
+                </td>
+                <td class="params-cell">
+                  {item.params.length > 0
+                    ? item.params.map((p, i) => <>{i > 0 && " "}<code>{`{${p}}`}</code></>)
+                    : <span class="muted">—</span>}
+                </td>
+                <td class="message-cell">
+                  {item.messages.length === 1
+                    ? <span>{item.messages[0]}</span>
+                    : <ul>{item.messages.map((msg) => <li>{msg}</li>)}</ul>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  ))}
+</div>
+
+<script>
+  const filter = document.querySelector<HTMLInputElement>("#diagnostic-filter")!;
+  const sections = [...document.querySelectorAll<HTMLElement>(".diagnostic-section")].map((el) => ({
+    el,
+    rows: [...el.querySelectorAll<HTMLElement>(".diagnostic-row")],
+  }));
+  const empty = document.querySelector<HTMLElement>(".diagnostic-reference .empty")!;
+
+  filter.addEventListener("input", () => {
+    const query = filter.value.trim().toLowerCase();
+    let total = 0;
+    for (const { el, rows } of sections) {
+      let visible = 0;
+      for (const row of rows) {
+        const match = row.dataset.search!.includes(query);
+        row.hidden = !match;
+        if (match) visible++;
+      }
+      el.hidden = visible === 0;
+      total += visible;
+    }
+    empty.hidden = total > 0;
+  });
+</script>
+
+<style>
+  .diagnostic-reference { margin-top: 1.5rem; }
+  .filter-label { display: block; font-weight: 600; margin-bottom: .5rem; }
+  input { width: 100%; padding: .8rem 1rem; border: 1px solid var(--sl-color-gray-4); border-radius: 4px; background: var(--sl-color-bg); color: var(--sl-color-text); font: inherit; }
+  .empty { margin-top: 1rem; color: var(--sl-color-gray-2); }
+  .diagnostic-section { margin-top: 2rem; scroll-margin-top: 6rem; }
+  h2 { font-size: 1.3rem; margin: 0 0 .75rem; }
+  h2 a, .code-link, .strict-badge { text-decoration: none; }
+  .diagnostic-reference :global(:not(pre) > code) { padding: .15em .35em; background: var(--sl-color-bg-inline-code); border-radius: 3px; font-family: var(--sl-font-mono); font-size: .85em; }
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .875rem; line-height: 1.6; }
+  th, td { padding: .6rem .65rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--sl-color-hairline); }
+  .diagnostic-row { scroll-margin-top: 6rem; }
+  .code-cell { white-space: nowrap; }
+  .strict-badge { display: block; margin-top: .25rem; font-size: .75rem; font-family: var(--sl-font-mono); color: var(--sl-color-gray-2); }
+  .strict-badge:hover { text-decoration: underline; }
+  .source-cell { white-space: nowrap; }
+  .params-cell { white-space: nowrap; }
+  .muted { color: var(--sl-color-gray-3); }
+  .message-cell { min-width: 18rem; }
+  .message-cell ul { margin: 0; padding-left: 1.1rem; }
+  .message-cell li + li { margin-top: .25rem; }
+  [hidden] { display: none; }
+</style>

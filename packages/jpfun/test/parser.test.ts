@@ -154,6 +154,10 @@ test("嵌套的未闭合调用同时保留可见性和错误", () => {
     const boundedResult = analyzeScoreSyntax(`{@page(width=1}`);
     assert(boundedResult.syntax.calls.some(call => call.name === "page"), "an incomplete nested call must remain visible");
     assert(boundedResult.diagnostics.some(item => item.code === "E_UNTERMINATED_CALL"), "an incomplete nested call must report its error");
+
+    expectDiagnostic(() => compileScore(`@page(width=795px, he`), "E_UNTERMINATED_CALL");
+    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL"]);
+    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, 1, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL", "E_POSARG_AFTER_KWARG"]);
 });
 
 test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越界，calls 严格递增", () => {

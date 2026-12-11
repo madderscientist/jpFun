@@ -1,0 +1,59 @@
+---
+title: 错误与警告码
+description: Diagnostic.format 多语言定制说明与全量 E_* / W_* 诊断码速查表。
+tableOfContents: false
+sidebar:
+  order: 2
+---
+
+import DiagnosticReference from "../../../../components/DiagnosticReference.astro";
+
+jpFun 在解析、时间固化、排版、播放编译与编辑器变换过程中统一通过 `Diagnostic` 报告问题：
+
+- **`ErrorDiagnostic`（`E_*`）**：无法继续当前阶段的错误，由编译入口抛出（可通过捕获异常后读取 `error.diagnostics` 一并拿到此前已收集的警告）。
+- **`WarningDiagnostic`（`W_*`）**：可自动回退或忽略的问题，收集在 `result.diagnostics` 中。其中标注了 `strict → E_*` 的警告在 `@set(strict=true)`（或编译选项 `variables: { strict: true }`）下会升级为同名错误。
+
+## 多语言定制（重写 `Diagnostic.format`）
+
+`Diagnostic` 在构造时会先将传入的参数对象浅拷贝并转为字符串字典 `diagnostic.params`（类型为 `Record<string, string>`），随后调用静态方法 `Diagnostic.format` 生成最终的 `diagnostic.message`：
+
+```ts
+Diagnostic.format(code: string, message: string, params?: DiagnosticParams): string
+```
+
+默认实现会将 `message` 模板中的 `{key}` 占位符替换为 `params[key]`。要在宿主应用中实现多语言诊断，只需在调用 `compileScore`、`parse` 等入口之前重写这个静态函数，按 `code` 替换模板并委托回原始格式化函数即可：
+
+```ts
+import { Diagnostic, compileScore } from "jpfun";
+
+const defaultFormat = Diagnostic.format;  // 保存原实现
+
+const EN_MESSAGES: Record<string, string> = {
+  E_UNTERMINATED_CALL: "Unterminated function call: @{fn}(...)",
+  W_METER_MISMATCH: "Measure duration ({duration} QN) does not match {num}/{den}",
+  W_UNKNOWN_SYMBOL: "Unknown symbol: ${name}",
+};
+
+// 重写 Diagnostic.format 实现多语言支持
+Diagnostic.format = (code, message, params) => {
+  const template = EN_MESSAGES[code] ?? message;
+  return defaultFormat(code, template, params);
+};
+
+const result = compileScore("@meter(4, 4) | 1 2 3 |");
+// result.diagnostics[0].message
+// -> "Measure duration (3 QN) does not match 4/4"
+```
+
+如果宿主不希望修改全局静态方法，也可以保持默认 `Diagnostic.format` 不变，在 UI 渲染层直接读取每条诊断上的 `diagnostic.code` 和 `diagnostic.params` 按当前语言实时格式化。
+
+定制翻译时需注意两点细节：
+
+1. `E_MISSING_REQUIRED_ARG` 与 `E_EMPTY_CONTENT` 中的 `{arg}` 在传入时已格式化为参数位置或名称描述（例如 `第 2 个参数（den）` 或 `参数 "open"`）。
+2. `@jpfun/convert`（MusicXML 导入）产出的 `W_MUSICXML_*` 是独立的 `{ code, severity, message, location }` 纯对象（默认英文消息），不经过 `Diagnostic.format`，可在导入结果上按 `code` 单独映射。
+
+## 诊断码速查表
+
+下表在每次构建文档时自动扫描全仓源码生成：
+
+<DiagnosticReference />

@@ -595,7 +595,7 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
         };
     }
 
-    if (picked.length < 2) throw new ErrorDiagnostic("E_EDIT_RELATION_TARGETS", `@${spec.kind} 至少需要选择两个端点`, { start: 0, end: 0 });
+    if (picked.length < 2) throw new ErrorDiagnostic("E_EDIT_RELATION_TARGETS", "@{fn} 至少需要选择两个端点", { start: 0, end: 0 }, { fn: spec.kind });
     const endpoints = spec.kind === "tie" || spec.kind === "beam" ? picked : [picked[0], picked.at(-1)!];
     const allocated = allocateLabels(source, spec.kind[0], endpoints.filter(ep => !ep.label).length);
     let allocIndex = 0;

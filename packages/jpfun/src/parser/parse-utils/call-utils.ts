@@ -102,12 +102,12 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
 
 /** 调用的结构错误：位置参数出现在命名参数之后、括号未闭合。传入 collect 时记入其中继续，否则抛出 */
 export function checkCall(call: CallInfo, collect?: Diagnostic[]): void {
+    if (!call.closeParenSpan) report(Diagnostic.error.UnterminatedCall(call.name, call.span), collect);
     let named = false;
     for (const arg of call.args) {
         if (arg.nameSpan) named = true;
-        else if (named) report(Diagnostic.error.PosAfterNamedArg(call.name, arg.span), collect);
+        else if (named && (call.closeParenSpan || arg.commaSpan)) report(Diagnostic.error.PosAfterNamedArg(call.name, arg.span), collect);
     }
-    if (!call.closeParenSpan) report(Diagnostic.error.UnterminatedCall(call.name, call.span), collect);
 }
 
 function report(error: Diagnostic, collect?: Diagnostic[]) {

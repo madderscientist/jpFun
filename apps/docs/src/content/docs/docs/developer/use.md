@@ -117,7 +117,7 @@ for (const diagnostic of compiled.diagnostics) {
 }
 ```
 
-需要自定义多语言提示时，可在编译前替换静态格式化函数 `Diagnostic.format(code, message, params)`。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
+需要自定义多语言提示时，可在编译前替换静态格式化函数 `Diagnostic.format(code, message, params)`；完整的占位符说明与全部 `E_*` / `W_*` 列表见 [错误与警告码参考](../reference/diagnostics/)。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
 
 无法恢复的错误会让 `compileScore`、`lowerScore` 和 `compilePlayback` 抛出中断编译的那条 `Diagnostic`，因此处理用户输入时还应包住调用。它的 `diagnostics` 依次包含中断前已收集的诊断，末尾是它自身；单独抛出、未经编译入口的诊断只包含自身。中断点之后的源码没有被检查，修复后再次编译才会报告。其他异常属于内部错误，应原样展示，不要假定它带有源码位置。`Diagnostic` 的 `toString()` 返回 `code: message`。
 
