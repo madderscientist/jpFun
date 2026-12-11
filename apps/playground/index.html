@@ -38,6 +38,10 @@
                             <span class="tab-icon" aria-hidden="true">✎</span>
                             <span class="tab-label">交互</span>
                         </button>
+                        <button class="pane-tab" id="settingsTab" type="button" role="tab" data-left-tab="settings" aria-selected="false" aria-controls="settingsPane" title="设置" aria-label="设置">
+                            <span class="tab-icon" aria-hidden="true">⚙</span>
+                            <span class="tab-label">设置</span>
+                        </button>
                     </div>
                     <div class="pane-toolbar-actions">
                         <div class="zoom-control">
@@ -60,7 +64,6 @@
                                 <button type="button" role="menuitem" data-reflow-lines="8">每行 8 小节</button>
                             </div>
                         </div>
-                        <label class="auto-format"><input id="autoFormat" type="checkbox" checked /><span>自动格式化</span></label>
                         <span class="source-size" id="sourceSize">0 字符</span>
                         <a class="docs-link" href="../docs/" target="_blank" rel="noopener noreferrer" aria-label="打开帮助文档" title="帮助文档">?</a>
                         <button class="tool-button panel-collapse-button" id="panelCollapseButton" type="button" aria-expanded="true" aria-label="折叠面板" title="折叠面板">▾</button>
@@ -101,6 +104,19 @@
                     </section>
 
                     <section class="visual-pane" id="visualPane" role="tabpanel" aria-labelledby="visualTab" hidden></section>
+
+                    <section class="settings-pane" id="settingsPane" role="tabpanel" aria-labelledby="settingsTab" hidden>
+                        <div class="playback-scroll">
+                            <section class="control-section">
+                                <div class="section-heading"><h3>编辑</h3></div>
+                                <label class="setting-option"><input id="autoFormat" type="checkbox" checked /><span>自动格式化</span><small>回车时为上一行补齐空格</small></label>
+                            </section>
+                            <section class="control-section">
+                                <div class="section-heading"><h3>排版</h3></div>
+                                <label class="setting-option"><input id="equalMeasure" type="checkbox" /><span>小节等宽</span><small>实验：一行内各小节等宽，小节内部仍用弹簧</small></label>
+                            </section>
+                        </div>
+                    </section>
                 </div>
             </section>
 

@@ -245,9 +245,9 @@ button:focus-visible, [tabindex]:focus-visible {
 .pane-tab[data-severity="error"] .tab-badge { color: #ffffff; background: var(--error); }
 .pane-tab[data-severity="warning"] .tab-badge { color: #ffffff; background: var(--warning); }
 .pane-toolbar-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-.auto-format { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-family: "Noto Sans SC", "Microsoft YaHei UI", sans-serif; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; }
-.auto-format input { margin: 0; accent-color: var(--accent); }
-.auto-format span { text-box: trim-both cap alphabetic; }
+.setting-option { display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer; }
+.setting-option input { margin: 0; accent-color: var(--accent); }
+.setting-option small { margin-left: auto; color: var(--muted); font-size: 10px; }
 .source-size { color: var(--muted); font-family: "Cascadia Mono", monospace; font-size: 10px; white-space: nowrap; }
 .docs-link {
     display: inline-flex;
@@ -304,7 +304,7 @@ button:focus-visible, [tabindex]:focus-visible {
 .workspace-divider:hover, .workspace-divider:focus-visible, .resizing .workspace-divider { background: var(--hover); }
 .resizing { cursor: col-resize; user-select: none; }
 
-.playback-pane, .problems-pane { height: 100%; min-width: 0; min-height: 0; background: var(--surface); }
+.playback-pane, .settings-pane, .problems-pane { height: 100%; min-width: 0; min-height: 0; background: var(--surface); }
 .playback-scroll { height: 100%; overflow: auto; padding: 24px; }
 .problems-summary, .section-heading, .voice-title {
     display: flex;
@@ -335,6 +335,7 @@ button:focus-visible, [tabindex]:focus-visible {
 .playback-status[data-state="error"] { color: var(--error); border-color: color-mix(in srgb, var(--error) 32%, transparent); }
 .playback-status[data-state="error"]:not(:disabled) { cursor: pointer; }
 .control-section { max-width: 620px; margin: 0 auto; padding: 17px 0; border-top: 1px solid var(--line-subtle); }
+.control-section:first-child { padding-top: 0; border-top: 0; }
 .section-heading { min-height: 28px; margin-bottom: 12px; }
 .section-heading h3 { margin: 0; font-size: 12px; }
 .section-heading span, .voice-title span { color: var(--muted); font-size: 10px; }
@@ -1225,6 +1226,7 @@ button:focus-visible, [tabindex]:focus-visible {
     }
     .workspace[data-view] .visual-pane,
     .workspace[data-view] .playback-pane,
+    .workspace[data-view] .settings-pane,
     .workspace[data-view] .scorepad,
     .workspace[data-view] .scorepad-normal-view,
     .workspace[data-view] .scorepad-relation-view {

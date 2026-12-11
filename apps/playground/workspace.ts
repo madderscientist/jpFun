@@ -2,7 +2,7 @@ import type { EditorView } from "@codemirror/view";
 import { readStoredValue, requiredElement, storeValue } from "./platform.js";
 
 type ViewMode = "editor" | "split" | "preview";
-export type LeftTab = "source" | "playback" | "visual";
+export type LeftTab = "source" | "playback" | "visual" | "settings";
 type RightTab = "preview" | "problems";
 
 export interface WorkspaceController {
@@ -16,7 +16,7 @@ function isViewMode(value: string | null | undefined): value is ViewMode {
 }
 
 function isLeftTab(value: string | null | undefined): value is LeftTab {
-    return value === "source" || value === "playback" || value === "visual";
+    return value === "source" || value === "playback" || value === "visual" || value === "settings";
 }
 
 export function createWorkspaceController(
@@ -32,6 +32,7 @@ export function createWorkspaceController(
     const sourcePane = requiredElement<HTMLElement>("#sourcePane");
     const playbackPane = requiredElement<HTMLElement>("#playbackPane");
     const visualPane = requiredElement<HTMLElement>("#visualPane");
+    const settingsPane = requiredElement<HTMLElement>("#settingsPane");
     const previewPane = requiredElement<HTMLElement>("#previewPane");
     const problemsPane = requiredElement<HTMLElement>("#problemsPane");
     const previewTools = requiredElement<HTMLElement>("#previewTools");
@@ -66,6 +67,7 @@ export function createWorkspaceController(
         sourcePane.hidden = tab !== "source";
         playbackPane.hidden = tab !== "playback";
         visualPane.hidden = tab !== "visual";
+        settingsPane.hidden = tab !== "settings";
         sourceSize.hidden = tab !== "source";
         for (const button of leftTabs) button.setAttribute("aria-selected", String(button.dataset.leftTab === tab));
         storeValue("jpfun-left-tab", tab);

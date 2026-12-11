@@ -11,6 +11,7 @@ import {
     type SourceEdit,
 } from "jpfun";
 import { createDiagnosticsController } from "./diagnostics.js";
+import { equalMeasureSolver } from "./equal-measure.js";
 import {
     createDocumentController,
     isSupportedScoreFile,
@@ -79,7 +80,20 @@ let scoreDiagnostics: Diagnostic[] = [];
 let playbackDiagnostics: Diagnostic[] = [];
 // 排版必须按最终绘制的字体测量，否则字形宽度会与盒子对不上
 const textMeasurer = new CanvasTextMeasurer(document.createElement("canvas").getContext("2d")!);
-const compileOptions = { textMeasurer };
+const equalMeasure = requiredElement<HTMLInputElement>("#equalMeasure");
+const compileOptions = {
+    textMeasurer,
+    get solver() { return equalMeasure.checked ? equalMeasureSolver : undefined; },
+};
+for (const [input, key] of [[autoFormat, "jpfun-auto-format"], [equalMeasure, "jpfun-equal-measure"]] as const) {
+    const stored = readStoredValue(key);
+    if (stored) input.checked = stored === "on";
+    input.addEventListener("change", () => storeValue(key, input.checked ? "on" : "off"));
+}
+equalMeasure.addEventListener("change", () => {
+    window.clearTimeout(renderTimer);
+    compileAndRender();
+});
 initializeTheme();
 const editor = createSourceEditor({
     parent: editorHost,

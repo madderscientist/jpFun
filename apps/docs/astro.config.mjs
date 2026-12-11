@@ -4,7 +4,6 @@ import starlight from "@astrojs/starlight";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { unified } from "@astrojs/markdown-remark";
-import { jpfunLanguage, jpfunSyntaxPlugin } from "./src/jpfun-language.mjs";
 
 const site = "https://madderscientist.github.io";
 const base = process.env.BASE_PATH ?? "/";
@@ -22,10 +21,6 @@ export default defineConfig({
     starlight({
       title: "jpFun",
       favicon: "/favicon.svg",
-      expressiveCode: {
-        shiki: { langs: [jpfunLanguage] },
-        plugins: [jpfunSyntaxPlugin()],
-      },
       defaultLocale: "root",
       locales: {
         root: {

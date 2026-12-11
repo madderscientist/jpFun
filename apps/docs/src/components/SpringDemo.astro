@@ -87,8 +87,9 @@
     const byTime = new Map<number, LayoutElement[]>();
     const cfg = {
       alpha_L: state.alpha, alpha_R: state.alpha,
-      beta_L: state.beta, beta_R: state.beta,
-      mu_L: state.mu, mu_R: state.mu,
+      // 结果只取决于 μ / αβ：按 αβ = 1 归一化后交给核心，与占位元素默认的 β = 1/α 一致
+      beta_L: 1 / state.alpha, beta_R: 1 / state.alpha,
+      mu_L: state.mu / (state.alpha * state.beta), mu_R: state.mu / (state.alpha * state.beta),
     };
     state.rows.forEach((row, ri) => {
       for (const it of row) {
@@ -130,17 +131,15 @@
 
       const tracks = state.rows.map(() => new Track());
       const trackToRow = new Map(tracks.map((t, i) => [t, i]));
-      // globalC = αβ 即弹簧压至 0 时的临界力常数，供 fillPlaceholders 为缺损轨占位元素推导匹配的 β
-      const solverOpts = { globalC: state.alpha * state.beta };
       const columns = buildColumns(state, tracks);
 
       // 1. 先在无限宽下求一次免迭代预排列以获取自然总宽；若未超限，坐标已就位无需二次求解
-      let solvedMat = layoutHorizontal(columns, Infinity, solverOpts);
+      let solvedMat = layoutHorizontal(columns, Infinity);
       const naturalWidth = (solvedMat.at(-1) ?? []).reduce(
         (m, el) => Math.max(m, el.box.x + el.box.anchor + el.WR + el.margin_R), 0,
       );
       if (naturalWidth > state.limit) {
-        solvedMat = layoutHorizontal(columns, state.limit, solverOpts);
+        solvedMat = layoutHorizontal(columns, state.limit);
       }
       statEl.textContent = naturalWidth <= state.limit
         ? `自然宽 ${naturalWidth.toFixed(0)} ≤ limit（免迭代）`
