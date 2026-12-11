@@ -6,7 +6,7 @@ import { ASTBraceNode, ASTFunctionNode } from "../src/functions/ASTtypes.js";
 import type { TextStyle } from "../src/render/types.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT } from "../src/render/text.js";
 import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT, ParserContext } from "../src/parser/parserContext.js";
-import { createLowering, createParser, layoutContext, recordCommands } from "./helpers.js";
+import { createLowering, createParser, expectDiagnostic, layoutContext, recordCommands } from "./helpers.js";
 
 test("ParserContext variables preserve defaults, resets and child scope", () => {
     const parent = new ParserContext({ source: "" });
@@ -60,6 +60,17 @@ test("setVariable converts fontsize once and resets converted zero", () => {
     const zero = new ParserContext({ source: "", variables: { fontsize: 0 } });
     zero.setVariable("fontsize", { px: 0, em: 2 });
     strictEqual(zero.variables.fontsize, DEFAULT_FONT_SIZE);
+});
+
+test("non-positive system fontsize/numberweight reset silently, while non-positive function sizes warn and fall back", () => {
+    const reset = compileScore("@set(fontsize=30px, numberweight=400) @set(fontsize=-10px, numberweight=-50) 1");
+    deepStrictEqual(reset.diagnostics, []);
+    deepStrictEqual(textsOf(reset.layout).map(({ style }) => [style.fontSize, style.fontWeight]), [[DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT]]);
+
+    const warned = compileScore('@set(text.size=-20px) @text("A") @bar(1, length=0px) @key(C, size=-1em) @meter(4, 4, size=0px) @symbol(p, size=-5px) @tempo(96, size=0px)');
+    deepStrictEqual(warned.diagnostics.map(d => d.code), Array(6).fill("W_INVALID_SIZE"));
+    strictEqual(textsOf(warned.layout)[0].style.fontSize, DEFAULT_FONT_SIZE * 0.8);
+    expectDiagnostic(() => compileScore('@set(strict=true) @text("A", size=-20px)'), "E_INVALID_SIZE");
 });
 
 function textsOf(layout: ReturnType<typeof compileScore>["layout"]) {

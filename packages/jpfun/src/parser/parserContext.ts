@@ -136,7 +136,7 @@ export class ParserContext {
     setVariable(name: string, value: Value | undefined) {
         if (Object.hasOwn(ParserContext.systemVariables, name)) {
             if (name === "fontsize" && value) value = this.length2px(value as LengthValue);
-            if (value === undefined || value === "" || value === 0) value = ParserContext.systemVariables[name].default;
+            if (value === undefined || value === "" || (typeof value === "number" && !(value > 0 && Number.isFinite(value)))) value = ParserContext.systemVariables[name].default;
         }
         this.variables[name] = value;
     }

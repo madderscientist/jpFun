@@ -64,7 +64,7 @@ export class BarNode extends ASTFunctionNode {
         super(sourceSpan, parent);
         const [type, size] = this.getArgValue(args, ctx) as [number, LengthValue];
         this.type = type;
-        this.size = ctx.length2px(size);
+        this.size = this.positiveLength(ctx, size, "length");
     }
 
     override loweringEnter() {

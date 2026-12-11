@@ -91,7 +91,7 @@ export class TextNode extends ASTFunctionNode {
             );
         }
         this.text = text.replace(/\r?\n/g, "\n");
-        this.size = ctx.length2px(size);
+        this.size = this.positiveLength(ctx, size);
         this.lineHeight = lineHeight;
         this.align = align;
     }

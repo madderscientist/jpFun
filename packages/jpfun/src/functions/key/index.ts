@@ -64,7 +64,7 @@ export class KeyNode extends ASTFunctionNode {
         super(sourceSpan, parent);
         const [tonality, size] = this.getArgValue(args, ctx) as [string, LengthValue];
         this.font = ctx.variables.numberfont;
-        this.size = ctx.length2px(size);
+        this.size = this.positiveLength(ctx, size);
 
         const normalized = normalizeTonality(tonality);
         this.tonality = normalized ?? DEFAULT_TONALITY;

@@ -46,7 +46,8 @@ test("tuplet 支持等长、扩张与嵌套比例", () => {
 
 test("tuplet 拒绝无时值、非法比例与并行内容", () => {
     expectCompileError(`@tuplet({@text(A)},2)`, "E_TUPLET_EMPTY");
-    expectCompileError(`@tuplet({1/. 2/},2)`, "E_TUPLET_NON_INTEGRAL_UNITS");
+    deepStrictEqual(expectCompileError(`@tuplet({1/. 2/},2)`, "E_TUPLET_NON_INTEGRAL_UNITS").params,
+        { total: "5/4", shortest: "1/2", units: "5/2" });
     expectCompileError(`@tuplet({12},2)`, "E_TUPLET_INVALID_RATIO");
     expectCompileError(`@tuplet({1&2},3)`, "E_TUPLET_PARALLEL_CONTENT");
     expectCompileError(`@tuplet({12},0)`, "E_TUPLET_INVALID_NORMAL");

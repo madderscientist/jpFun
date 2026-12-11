@@ -95,13 +95,14 @@ export class TupletNode extends ASTFunctionNode {
             writtenTotal.add(event.T);
         }
 
-        const units = writtenTotal.div(shortest);
+        const units = writtenTotal.clone().div(shortest);
         const actual = units.numerator;
         if (units.denominator !== 1 || actual < 2 || !Number.isSafeInteger(actual)) {
             throw new ErrorDiagnostic(
                 "E_TUPLET_NON_INTEGRAL_UNITS",
-                "@tuplet 的总时值必须是最短正时值的整数倍，且至少包含 2 个单位",
+                "@tuplet 的总时值（{total} QN）必须是最短时值（{shortest} QN）的整数倍且至少包含 2 个单位（当前为 {units}）",
                 this.sourceSpan,
+                { total: writtenTotal, shortest, units },
             );
         }
         if (this.normal === actual) {

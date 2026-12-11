@@ -181,7 +181,7 @@ ${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.descriptio
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [name, size] = this.getArgValue(args, ctx) as [string, LengthValue];
-        this.size = ctx.length2px(size);
+        this.size = this.positiveLength(ctx, size);
         const normalized = name.toLowerCase();
         let definition = symbolTable.get(normalized);
         if (!definition) {

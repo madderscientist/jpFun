@@ -1,3 +1,4 @@
+import { WarningDiagnostic } from "../../diagnostic.js";
 import { TemporalNodeBase, type TimeState } from "../temporal.js";
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
@@ -37,8 +38,12 @@ export class TempoNode extends ASTFunctionNode {
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [bpm, size] = this.getArgValue(args, ctx) as [number, LengthValue];
+        if (!(bpm > 0)) ctx.diagnostics.push(new WarningDiagnostic(
+            "W_TEMPO_INVALID", "@tempo 的 bpm 必须是正数（当前为 {bpm}），播放时将保持原速度",
+            sourceSpan, { bpm }
+        ));
         this.bpm = bpm;
-        this.size = ctx.length2px(size);
+        this.size = this.positiveLength(ctx, size);
         this.font = ctx.variables.font;
     }
 

@@ -94,7 +94,7 @@ export class MeterNode extends ASTFunctionNode {
         this.denominator = den;
         // QN 以四分音符为 1；拍号不修改音符自身时值
         if (num !== 0 && den !== 0) this.measureDuration = new Fraction(num * 4, den);
-        this.size = ctx.length2px(size);
+        this.size = this.positiveLength(ctx, size);
         this.strict = ctx.variables.strict;
     }
 

@@ -159,11 +159,14 @@ class BoxLayoutAttachment implements LayoutAttachment {
             if (width > 0) {
                 const leftInset = Math.max(...left.map(element => element.WL));
                 const rightInset = Math.max(...right.map(element => element.WR));
-                if (width < leftInset + rightInset - 1e-6) {
+                const minWidth = leftInset + rightInset;
+                if (width < minWidth - 1e-6) {
+                    const fmt = (v: number) => Number(v.toPrecision(12));
                     throw new ErrorDiagnostic(
                         "E_BOX_WIDTH_TOO_SMALL",
-                        "@box 的宽度小于首末元素的固有宽度",
+                        "@box 的首末元素至少需要 {required}px 宽度，但指定宽度只有 {width}px",
                         this.owner.sourceSpan,
+                        { required: fmt(minWidth), width: fmt(width) },
                     );
                 }
                 if (fixed[start - 1] || fixed[end]) {

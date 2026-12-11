@@ -2,7 +2,7 @@
 import type { CallArgumentInfo, CallInfo, GrammarCallNode } from "../parser/grammarType.js";
 import type { ParserContext } from "../parser/parserContext.js";
 import type { Callable, ContentValue, Value, ValueMap, ValueType } from "../parser/evalExpr.js";
-import { Diagnostic } from "../diagnostic.js";
+import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
 import type { Fraction } from "../fraction.js";
 import type { TimeFlowModel } from "../lowering/types.js";
 import type { TemporalNodeBase } from "./temporal.js";
@@ -230,6 +230,16 @@ export class ASTFunctionNode extends ASTNodeBase {
     getArgValue(args: FunctionArgs, ctx: ParserContext): paramValue[] {
         const def = this.def;
         return def ? argValues(def, args, ctx, primaryName(def), this.sourceSpan) : [];
+    }
+
+    /** 需要正长度的参数，若非法则回退为默认值 */
+    positiveLength(ctx: ParserContext, value: LengthValue, name = "size"): number {
+        const px = ctx.length2px(value);
+        if (px > 0 && Number.isFinite(px)) return px;
+        const msg = '@{fn} 的参数 "{arg}" 必须是正长度', params = { fn: this.callName, arg: name };
+        if (ctx.variables.strict) throw new ErrorDiagnostic("E_INVALID_SIZE", msg, this.sourceSpan, params);
+        ctx.diagnostics.push(new WarningDiagnostic("W_INVALID_SIZE", `${msg}，已回退为默认值`, this.sourceSpan, params));
+        return ctx.length2px(resolveArgDef(this.def!, name, -1)!.default as LengthValue);
     }
 
     override toString(source: string): string {

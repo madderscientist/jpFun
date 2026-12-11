@@ -155,7 +155,8 @@ test("box 首尾留白参与横排，嵌套每层只计一次", () => {
     const fixed = layoutOf("@box(@box({1 2},padding=3px,stroke=2px,width=60px),padding=5px,stroke=2px,width=68px)");
     assert(nearly(fixed.attachments[0].regions[0].w, 68) && nearly(fixed.attachments[1].regions[0].w, 80),
         "the outer width includes the inner frame, excluding its own inset");
-    expectLayoutError("@box(@box(1,padding=10px),width=20px)", "E_BOX_WIDTH_TOO_SMALL");
+    const tooSmall = expectLayoutError("@box(@box(1,padding=10px),width=20px)", "E_BOX_WIDTH_TOO_SMALL");
+    assert(Number(tooSmall.params?.required) > 20 && tooSmall.params?.width === "20", tooSmall.message);
 });
 
 test("负 padding 收窄边框与占位，过量收缩时报错", () => {
