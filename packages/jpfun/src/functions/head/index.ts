@@ -1,6 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { layoutHorizontalRegion, type HorizontalLayoutHookContext } from "../../layout/model.js";
-import type { HorizontalLineView, LayoutBox, Extent } from "../../layout/types.js";
+import { layoutHorizontalRegion } from "../../layout/model.js";
+import type { HorizontalLayoutHookContext, HorizontalLineView, LayoutBox, Extent } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
 import {
@@ -61,7 +61,7 @@ function findLineEnd(source: string, start: number, end = source.length) {
  * 中间列的相对布局原样保留。
  */
 function layoutHeadSlot(
-    { columns, rows, start, end, X, fixed, options }: HorizontalLayoutHookContext,
+    { columns, rows, start, end, X, fixed, solver }: HorizontalLayoutHookContext,
     occupiesWidth: boolean,
 ) {
     layoutHorizontalRegion(
@@ -70,7 +70,7 @@ function layoutHeadSlot(
         X.subarray(start, end + 1),
         fixed.subarray(start, end),
         Infinity,
-        options,
+        solver,
     );
 
     let left = Infinity;

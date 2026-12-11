@@ -3,7 +3,6 @@ import type { Extent, Track } from "../lowering/track.js";
 import type { Fraction } from "../fraction.js";
 import type { TemporalNodeBase, VisualTemporalNode } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
-import type { HorizontalLayoutHook, SolverOptions } from "./model.js";
 import type { DocumentLayoutPage, PageConfig } from "./page.js";
 import type { LoweringAttachment, LoweringContent } from "../lowering/types.js";
 
@@ -38,7 +37,7 @@ export interface HorizontalSpringConfig {
     mu_L?: number;      // 左侧重叠阻尼惩罚系数
     mu_R?: number;      // 增加该值可以减少“穿模”
     beta_L?: number;    // 左侧弹性系数
-    beta_R?: number;    // 建议不设置 beta，由 completeSpringConfig() 按 F/alpha 自动补齐
+    beta_R?: number;    // 建议不设置 beta，由 completeSpringConfig() 按 1/alpha 自动补齐
 }
 
 
@@ -52,6 +51,45 @@ export interface TimeLineEvent {
 
 /** 本轮的行位置，折叠成员归入宿主。被省略的空尾行上的事件返回 lineCount；外部事件不可查询。 */
 export type LineOf = (event: TimeLineEvent) => number;
+
+/** 横向求解的输入元素，由 layoutElement 构建 */
+export interface LayoutElement {
+    config: Required<HorizontalSpringConfig>;
+    box: Pick<LayoutBox, "w" | "x" | "anchor">;
+    time: TimeLineEvent;
+    duration_L: number; // 左右边界分别保留时长，刚性合并时可继承首尾元素
+    duration_R: number; // 之所以有左右是因为合并列的时候最左边和最右边来自不同的元素
+    // 求解器内部使用的状态属性
+    WL: number;     // 左物理宽度
+    WR: number;     // 右物理宽度
+    margin_L: number;   // 无约束弹簧长度 要求非负
+    margin_R: number;
+}
+
+/**
+ * 横向求解算法：在已合并刚性块的自由列上求各列 anchor，写入以左墙为原点的 X。契约见开发者文档《横向排版算法》
+ * @returns 自然布局是否放得下；true 时框架可继续撑满并参与跨行对齐
+ */
+export type HorizontalSolver = (columns: LayoutElement[][], rows: number, X: Float64Array, limit: number) => boolean;
+
+export interface HorizontalLayoutHookContext {
+    readonly columns: LayoutElement[][]; // 完整归一化矩阵，用于查看区间外邻居
+    readonly rows: number;               // fillPlaceholders 得到的 Track 行数
+    readonly start: number;
+    readonly end: number;
+    readonly X: Float64Array;            // 全行列坐标
+    readonly fixed: Uint8Array;
+    readonly solver: HorizontalSolver;
+}
+
+export type HorizontalLayoutHook = (context: HorizontalLayoutHookContext) => void;
+
+export interface HorizontalLayoutHookEntry {
+    readonly start: number;
+    readonly end: number;
+    readonly hook: HorizontalLayoutHook;
+}
+
 /**
  * 排版前的共享资源
  *
@@ -79,7 +117,7 @@ export interface LayoutPrepareContext extends LayoutResources {
         root: Track,
         attachments: readonly LoweringAttachment[],
     ): SubdomainLayout;
-    solverOptions?: SolverOptions;
+    solver?: HorizontalSolver;
 }
 
 /** 子域块的尺寸与成员位置，坐标以块的左上角为原点 */

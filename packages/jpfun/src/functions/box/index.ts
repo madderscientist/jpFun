@@ -1,4 +1,4 @@
-﻿import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
 import { isVisualTemporalNode, type VisualTemporalNode } from "../temporal.js";
@@ -150,7 +150,7 @@ class BoxLayoutAttachment implements LayoutAttachment {
         }
         const { width, padding, stroke } = this.owner;
         line.registerHorizontalLayoutHook(first, last, ({
-            columns, rows, start, end, X, fixed, options,
+            columns, rows, start, end, X, fixed, solver,
         }) => {
             const edge = (index: number) => columns[index].filter(element =>
                 members.some(member => member.box === element.box));
@@ -189,7 +189,7 @@ class BoxLayoutAttachment implements LayoutAttachment {
                         regionX,
                         fixed.subarray(start, end),
                         width,
-                        options,
+                        solver,
                         0,
                     );
                     const actualWidth = regionX[regionX.length - 1] - regionX[0] + leftInset + rightInset;

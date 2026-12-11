@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { GraceTemporal } from "../src/functions/grace/index.js";
 import { getLayoutBounds, layoutDocument } from "../src/layout/engine.js";
 import { chooseLineBreaks } from "../src/layout/lineBreak.js";
-import { isLayoutAttachment, type LayoutAttachment } from "../src/layout/types.js";
+import { solveSpring } from "../src/layout/model.js";
+import { isLayoutAttachment, type HorizontalSolver, type LayoutAttachment } from "../src/layout/types.js";
 import { MERGE_KEY_ANCHOR, isVisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { assert, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
@@ -137,6 +138,41 @@ test("增时线与附点之间保留细小间隙", () => {
 
     const gap = dot.cx - dot.r - (dash.x + dash.w);
     assert(gap > 0 && gap < 22 * 0.2, `增时线与附点应留一丁点间隙，实际为 ${gap}px`);
+});
+
+test("solver 替换正文行、hook 子区间与局部序列的求解算法", () => {
+    // 次数 = 正文行 + 各内层排版：@box 定宽区间、@head 三槽、@up 成员序列与和弦、@grace 倚音子域与宿主序列
+    for (const [source, expected] of [
+        ["@box({1 2}, width=100px) 3", 2],
+        ["@head(left={@text(L)}, center={@text(C)}, right={@text(R)})", 4],
+        ["@up(1,3,5) 2", 4],
+        ["@grace(3,{1 2})", 3],
+    ] as const) {
+        let calls = 0;
+        const counted = compileScore(source, { solver: (...args) => (calls++, solveSpring(...args)) }).layout;
+        assert(calls === expected, `内层排版也必须调用注入的算法: ${source} 调用 ${calls} 次`);
+        deepStrictEqual(recordCommands(counted), recordCommands(layoutOf(source)), source);
+    }
+});
+
+test("自定义求解算法按时值等比排列，@box 定宽仍由框架保证", () => {
+    const t = (columns: Parameters<HorizontalSolver>[0], c: number) => columns[c][0].time.t.toNumber();
+    const proportional: HorizontalSolver = (columns, rows, X) => {
+        for (let c = 0; c < columns.length; c++) {
+            let x = c > 0 ? X[c - 1] + (t(columns, c) - t(columns, c - 1)) * 24 : 0;
+            for (let r = 0; r < rows; r++) {
+                x = Math.max(x, c > 0 ? X[c - 1] + columns[c - 1][r].WR + columns[c][r].WL : columns[c][r].WL);
+            }
+            X[c] = x;
+        }
+        return true;
+    };
+    const anchors = compileScore("@key(C) @meter(4,4) 1 - 2 3", { solver: proportional, horizontalOnly: "natural" })
+        .layout.objects.slice(-4).map(object => object.box.x + object.box.anchor);
+    assert(anchors.slice(1).every((x, i) => nearly(x - anchors[i], 24)), `每拍应相距 24px: ${anchors}`);
+    const [first, , , , last] = compileScore("@box({1 2 | 3 4}, padding=0px, stroke=0px, width=200px) 5", { solver: proportional })
+        .layout.objects;
+    assert(nearly(last.box.x + last.box.w - first.box.x, 200), "定宽 @box 的成员跨度由框架撑满，不依赖算法");
 });
 
 test("所有行超过半页时横向撑满，短行保持自然宽度", () => {

@@ -1,29 +1,21 @@
 /**
- * 基于弹簧的有时长物体排版模型 原理参考 apps/docs/src/content/docs/docs/developer/layout-algorithm.mdx
- * 基本使用: 借助 layoutElement() 构建 LayoutElement[][]，调用 layout() 函数进行排版
+ * 横向排版的实现：元素归一化、hook 与刚性合并、撑满，以及默认的弹簧求解算法；接口定义在 types.ts
+ * 原理参考 apps/docs/src/content/docs/docs/developer/layout-algorithm.mdx
+ * 基本使用: 借助 layoutElement() 构建 LayoutElement[][]，调用 layoutHorizontal() 进行排版
  */
-import type { HorizontalSpringConfig, LayoutBox, TimeLineEvent } from "./types.js";
+import type {
+    HorizontalLayoutHookEntry,
+    HorizontalSolver,
+    HorizontalSpringConfig,
+    LayoutElement,
+    TimeLineEvent,
+} from "./types.js";
 import { Fraction } from "../fraction.js";
 
-const DEFAULT_F = 1.0;  // 多大力让一行的 margin 全变为 0
-const DEFAULT_ALPHA = 8;    // 控制无约束时元素的margin
+const DEFAULT_ALPHA = 8;    // 控制无约束时元素的margin; F=alpha*beta:=1
 const DEFAULT_MU = 16;
 const DEFAULT_CROSS_PUNISH = 32;
 const MIN_ALPHA = 1e-6;
-
-type _LayoutBox = Pick<LayoutBox, 'w' | 'x' | 'anchor'>;
-export interface LayoutElement {
-    config: Required<HorizontalSpringConfig>;
-    box: _LayoutBox;
-    time: TimeLineEvent;
-    duration_L: number; // 左右边界分别保留时长，刚性合并时可继承首尾元素
-    duration_R: number; // 之所以有左右是因为合并列的时候最左边和最右边来自不同的元素
-    // 求解器内部使用的状态属性
-    WL: number;     // 左物理宽度
-    WR: number;     // 右物理宽度
-    margin_L: number;   // 无约束弹簧长度 要求非负
-    margin_R: number;
-}
 
 const MIN_DURATION = 0.01;
 const REGULARIZATION_LAMBDA = 1e-8;
@@ -41,7 +33,6 @@ const series = (a: number, b: number) => a * b / (a + b) || 0;
  */
 export function completeSpringConfig(
     config: HorizontalSpringConfig,
-    F: number = DEFAULT_F,
 ): asserts config is Required<HorizontalSpringConfig> {
     const defaultAlpha = config.alpha_L ?? config.alpha_R ?? DEFAULT_ALPHA;
     config.alpha_L ??= defaultAlpha;
@@ -51,18 +42,18 @@ export function completeSpringConfig(
     config.mu_L ??= defaultMu;
     config.mu_R ??= defaultMu;
 
-    config.beta_L ??= F / Math.max(config.alpha_L, MIN_ALPHA);
-    config.beta_R ??= F / Math.max(config.alpha_R, MIN_ALPHA);
+    // margin 压到 0 时的力 alpha * beta 统一为 1，即力的单位；mu 相对它取值
+    config.beta_L ??= 1 / Math.max(config.alpha_L, MIN_ALPHA);
+    config.beta_R ??= 1 / Math.max(config.alpha_R, MIN_ALPHA);
 }
 
 // 有副作用：确保直接调用时也能消费尚未补齐的配置
 export function layoutElement(
     config: HorizontalSpringConfig,
-    box: _LayoutBox,
+    box: LayoutElement["box"],
     time: TimeLineEvent,
-    F: number = DEFAULT_F,
 ): LayoutElement {
-    completeSpringConfig(config, F);
+    completeSpringConfig(config);
 
     // 最小时长限制，与非线性变换（美观）
     const duration = Math.pow(Math.max(time.T.toNumber(), MIN_DURATION), 0.5);
@@ -82,7 +73,7 @@ export function layoutElement(
  * 补齐列中缺损声部元素的占位工具函数
  * @param columns: 第一维度为列
  */
-function fillPlaceholders(columns: LayoutElement[][], F: number = DEFAULT_F): {
+function fillPlaceholders(columns: LayoutElement[][]): {
     mat: LayoutElement[][]; // 二维矩阵，第一维为列，第二维为行，包含占位元素
     rows: number;           // 行数 不一定等于 colums[0].length，因为可能一个声部有多个
 } {
@@ -138,61 +129,30 @@ function fillPlaceholders(columns: LayoutElement[][], F: number = DEFAULT_F): {
                 }, {
                     // 后面不会修改，所以直接引用
                     t: colTime, T: Fraction.ONE, track: rowId[0]
-                }, F);
+                });
             }
         }
     } return { mat, rows };
 }
 
 //==== 物理模拟 ====
-/**
- * 求解器运行参数
- */
-export interface SolverOptions {
+/** 弹簧求解参数 */
+export interface SpringSolverOptions {
     damping?: number;      // 初始步长系数（默认 1.0，势能未下降时自动回溯）
     maxIter?: number;      // 最大迭代步数（默认 100）
     eps?: number;          // 收敛阈值（默认 1e-2）
     crossPunish?: number;  // 穿墙惩罚
-    globalC?: number;      // 全局临界力常数 C（默认 1.0）
 }
 
-function normalizeSolverOptions(options: SolverOptions): Required<SolverOptions> {
-    return {
-        damping: options.damping ?? 1,
-        maxIter: options.maxIter ?? 100,
-        eps: options.eps ?? 1e-2,
-        crossPunish: options.crossPunish ?? DEFAULT_CROSS_PUNISH,
-        globalC: options.globalC ?? DEFAULT_F,
-    };
-}
-
-export interface HorizontalLayoutHookContext {
-    readonly columns: LayoutElement[][]; // 完整归一化矩阵，用于查看区间外邻居
-    readonly rows: number;               // fillPlaceholders 得到的 Track 行数
-    readonly start: number;
-    readonly end: number;
-    readonly X: Float64Array;             // 全行列坐标
-    readonly fixed: Uint8Array;
-    readonly options: Required<SolverOptions>;
-}
-
-export type HorizontalLayoutHook = (context: HorizontalLayoutHookContext) => void;
-
-export interface HorizontalLayoutHookEntry {
-    readonly start: number;
-    readonly end: number;
-    readonly hook: HorizontalLayoutHook;
-}
-
-/** 不处理 fixed 和写回，只求一组普通列的 anchor 坐标；返回自然布局是否有余量 */
-function solveHorizontal(
+/** 默认的横向求解算法 {@link HorizontalSolver}，自定义算法可回退或复用它；options 只在直接调用时传入 */
+export function solveSpring(
     mat: LayoutElement[][],
     rows: number,
     X: Float64Array,
     limit: number,
-    options: Required<SolverOptions>,
+    options: SpringSolverOptions = {},
 ): boolean {
-    const { damping, maxIter, eps, crossPunish } = options;
+    const { damping = 1, maxIter = 100, eps = 1e-2, crossPunish = DEFAULT_CROSS_PUNISH } = options;
     const numCols = mat.length;
     // 预排列（仅用前 rows 个元素建立无约束时的位置）
     const row_x = new Float64Array(rows);
@@ -361,7 +321,7 @@ function solveHorizontal(
  * @param X 当前区间的 anchor 坐标；通常是全行 X 的 subarray。是求解结果
  * @param fixed 当前区间的 gap 是否已经固定，长度必须为 X.length - 1；通常是全行 fixed 的 subarray。fixed[i]==1 表示第 i、i+1 列只能整体移动。既是输入也是输出
  * @param limit 当前区间左右墙之间的可用宽度
- * @param options 已补齐默认值的求解参数
+ * @param solver 求解算法
  * @param fillMinRatio 自然宽度至少占可用宽度的比例时才 fill；省略表示不 fill，0 表示无条件 fill。fill 表示是否精确将左右拉到可用宽度，包括宽度不足和弹簧导致的溢出
  * @returns
  * - `extra`：撑满状态与剩余可调宽度：`> 0` 表示无挤压撑满时平摊到自由间隙的剩余宽度（`limit - naturalWidth`），`= 0` 表示已撑满但经过压缩或恰好贴合（无剩余宽度可调），`-1` 表示未撑满
@@ -373,7 +333,7 @@ export function layoutHorizontalRegion(
     X: Float64Array,
     fixed: Uint8Array,
     limit: number,
-    options: Required<SolverOptions>,
+    solver: HorizontalSolver,
     fillMinRatio?: number,
 ): { extra: number; groupOf?: Uint32Array } {
     if (X.length !== columns.length || fixed.length !== Math.max(0, X.length - 1)) {
@@ -432,7 +392,7 @@ export function layoutHorizontalRegion(
         solvedX = new Float64Array(solvedColumns.length);
     }
 
-    const hasRoom = solveHorizontal(solvedColumns, rows, solvedX, limit, options);
+    const hasRoom = solver(solvedColumns, rows, solvedX, limit);
     fixed.fill(1);
 
     let extra = -1;
@@ -470,18 +430,17 @@ export function layoutHorizontalRegion(
  *
  * @param columns 二维数组，第一维为列，第二维为行，元素包含物理属性和状态属性
  * @param limit 宽度约束
- * @param options 排版物理配置
+ * @param solver 求解算法，默认弹簧
  * @returns 解算并补齐占位后的二维矩阵（所有盒子的 `box.x` 已就地更新），同时在返回数组上附带 {@link layoutHorizontalRegion} 返回的 `extra` 与 `groupOf`
  */
 export function layoutHorizontal(
     columns: LayoutElement[][],
     limit: number,
-    options: SolverOptions = {},
+    solver: HorizontalSolver = solveSpring,
     horizontalLayoutHooks: readonly HorizontalLayoutHookEntry[] = [],
     fillMinRatio?: number,
 ): LayoutElement[][] & { extra: number; groupOf?: Uint32Array } {
-    const normalizedOptions = normalizeSolverOptions(options);
-    const { mat, rows } = fillPlaceholders(columns, normalizedOptions.globalC);
+    const { mat, rows } = fillPlaceholders(columns);
     const X = new Float64Array(mat.length);
     const fixed = new Uint8Array(Math.max(0, mat.length - 1));
 
@@ -496,10 +455,10 @@ export function layoutHorizontal(
             columns: mat, rows,
             start, end,
             X, fixed,
-            options: normalizedOptions,
+            solver,
         });
     }
-    const region = layoutHorizontalRegion(mat, rows, X, fixed, limit, normalizedOptions, fillMinRatio);
+    const region = layoutHorizontalRegion(mat, rows, X, fixed, limit, solver, fillMinRatio);
 
     // 坐标写回
     for (let c = 0; c < mat.length; c++) {

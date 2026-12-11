@@ -12,8 +12,6 @@ import {
     completeSpringConfig,
     layoutElement,
     layoutHorizontal,
-    type HorizontalLayoutHookEntry,
-    type SolverOptions,
 } from "./model.js";
 import {
     DEFAULT_PAGE_CONFIG,
@@ -33,7 +31,9 @@ import type {
     AttachmentGeometry,
     AttachmentLayoutContext,
     Extent,
+    HorizontalLayoutHookEntry,
     HorizontalLineView,
+    HorizontalSolver,
     LayoutAttachment,
     LayoutHost,
     LayoutPoint,
@@ -49,7 +49,7 @@ import type {
 export interface DocumentLayoutOptions {
     rowGap?: number;            // 强制覆盖每行的轨道间距；缺省按该行最大字号推导
     horizontalOnly?: boolean | "natural"; // 只做横排，natural 不施加页宽约束
-    solver?: SolverOptions;     // 横向弹簧求解器参数，通常不需要设置
+    solver?: HorizontalSolver;  // 横向求解算法，默认 solveSpring
 }
 
 export interface DocumentLayoutResult {
@@ -230,7 +230,7 @@ export function layoutDocument(
     const context: LayoutPrepareContext = {
         ...resources,
         lineOf,
-        solverOptions: options.solver,
+        solver: options.solver,
         layoutSubdomain(owner, columns, root, attachments) {
             // 准备主体时内层子域先认领关系；当前域只处理剩下的。
             const line = prepareLocalLine(columns, context);
@@ -516,7 +516,7 @@ function prepareHorizontalLine(
     columns: readonly (readonly VisualTemporalNode[])[],
     index: number,
     lineOf: LineOf,
-    options: SolverOptions = {},
+    solver?: HorizontalSolver,
     compact = false,
 ) {
     const hooks: HorizontalLayoutHookEntry[] = [];
@@ -527,7 +527,7 @@ function prepareHorizontalLine(
     for (let column = 0; column < columns.length; column++) {
         for (const node of columns[column]) {
             columnIndex.set(node, column);
-            completeSpringConfig(node.springConfig, options.globalC);
+            completeSpringConfig(node.springConfig);
             const run = trackRuns.get(node.track);
             if (run) run.push(node);
             else trackRuns.set(node.track, [node]);
@@ -563,11 +563,11 @@ function prepareHorizontalLine(
         view,
         layout(limit: number, fillMinRatio?: number) {
             const elements = columns.map(column => column.map(node => {
-                const element = layoutElement(node.springConfig, node.box, node, options.globalC);
+                const element = layoutElement(node.springConfig, node.box, node);
                 if (compact) element.margin_L = element.margin_R = 0;
                 return element;
             }));
-            const solved = layoutHorizontal(elements, limit, options, hooks, fillMinRatio);
+            const solved = layoutHorizontal(elements, limit, solver, hooks, fillMinRatio);
             return Object.assign(elements, { extra: solved.extra, groupOf: solved.groupOf });
         },
     };
@@ -736,7 +736,7 @@ function prepareLocalLine(
     for (const column of columns) {
         for (const node of column) prepareLayoutHost(node, context);
     }
-    return prepareHorizontalLine(columns, context.lineOf(columns[0][0]), context.lineOf, context.solverOptions, true);
+    return prepareHorizontalLine(columns, context.lineOf(columns[0][0]), context.lineOf, context.solver, true);
 }
 
 function placeLocalLine(line: ReturnType<typeof prepareLocalLine>): number {
