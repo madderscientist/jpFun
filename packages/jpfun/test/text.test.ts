@@ -9,9 +9,9 @@ import { assert, commandsOfKind, compileValid, expectCompileError, layoutOf, nea
 
 /** 只写一个 @text 时它就是唯一的可见对象 */
 function textBox(source: string) {
-    const objects = layoutOf(source).objects;
-    assert(objects.length === 1, `Expected one visible object, got ${objects.length}`);
-    return { box: objects[0].box, size: objects[0].ast.size };
+    const hosts = layoutOf(source).hosts;
+    assert(hosts.length === 1, `Expected one visible object, got ${hosts.length}`);
+    return { box: hosts[0].box, size: hosts[0].size };
 }
 
 test("文本盒子按最长行、行高倍数与首字符锚点测量", () => {
@@ -44,7 +44,7 @@ test("括号内的换行不打断 N: 声部语法糖", () => {
 
 test("align=center 时锚点与各行都取整块中心", () => {
     const result = layoutOf(`@text("上行\n下面这行更长", align=center)`);
-    const box = result.objects[0].box;
+    const box = result.hosts[0].box;
     assert(nearly(box.anchor, box.w / 2), "centered text must anchor at the block center");
 
     const [first, second] = recordCommands(result);
@@ -57,7 +57,7 @@ test("align=center 时锚点与各行都取整块中心", () => {
 test("align=right 时锚点取末字符中心，各行取整块右缘；align 只接受 left、center 和 right", () => {
     expectCompileError(`@text("上行", align=middle)`, "E_TEXT_INVALID_ALIGN");
     const result = layoutOf(`@text("短\n下面这行更长", align=right)`);
-    const box = result.objects[0].box;
+    const box = result.hosts[0].box;
     const [first, second] = recordCommands(result).filter(command => command.kind === "text");
     assert(box.anchor < box.w && box.anchor > box.w - first.style.fontSize,
         "right-aligned text must anchor at the first line's last character center");
@@ -155,7 +155,7 @@ test("语法糖着色为字符串并覆盖两侧引号，引号未配对时不�
         .filter(token => token.kind === "string").map(token => source.slice(token.span.start, token.span.end));
     deepStrictEqual(strings(`1 "渐强"`), [`"渐强"`]);
     deepStrictEqual(strings(`"没闭合 1 2`), []);
-    strictEqual(layoutOf(`"没闭合 1 2`).objects.length, 2);
+    strictEqual(layoutOf(`"没闭合 1 2`).hosts.length, 2);
 });
 
 test("Markdown 粗体、斜体、下划线、上标及组合样式测量与绘制", () => {

@@ -1,6 +1,9 @@
-import type { Rect } from "./types.js";
-import type { SourceSpan } from "../parser/types.js";
+import { Diagnostic } from "../diagnostic.js";
+import { Fraction } from "../fraction.js";
 import type { TemporalNodeBase } from "../functions/temporal.js";
+import type { LoweringResult } from "../lowering/types.js";
+import type { SourceSpan } from "../parser/types.js";
+import type { LayoutHost, LineOf, Rect } from "./types.js";
 
 /** 一页实际使用的纸张、版心和编号设置；尺寸均为 px。 */
 export interface PageConfig {
@@ -136,4 +139,59 @@ export function paginateLayoutLines(
         start = end;
     }
     return { pages, lineTops };
+}
+
+/** breakBefore 为本行与上一行的间距，同列多个换行已逐项取较大值 */
+export interface LayoutLine {
+    config: Readonly<PageConfig>;
+    breakBefore?: LineGap;
+    pageStart?: PageStart;
+    /** lowering 的结果只保留看得见的列 */
+    columns: LayoutHost[][];
+}
+
+/**
+ * 同列边界只切一次。控制事件也获得行号，但不进入可见列；自动分页不改变谱面行。
+ */
+export function splitLayoutLines(result: LoweringResult, hostOf: (node: TemporalNodeBase) => LayoutHost) {
+    const lines: LayoutLine[] = [];
+    const indices = new WeakMap<TemporalNodeBase, number>();
+    let currentLine: LayoutLine = { config: DEFAULT_PAGE_CONFIG, columns: [] };
+    const latestEnd = new Fraction(), end = new Fraction();
+    let sustained: TemporalNodeBase | undefined;
+
+    for (const column of result.columns) {
+        const boundary = columnBreak(column);
+        if (boundary) {
+            if (sustained && latestEnd.compare(column.t) > 0) throw Diagnostic.error.BreakInsideEvent(sustained.ast.sourceSpan);
+            // 首行还没有内容和页首时，页首只设置首行，不切出空行
+            if (!isPageStart(boundary) || lines.length || currentLine.columns.length || currentLine.pageStart) {
+                lines.push(currentLine);
+                currentLine = { config: currentLine.config, columns: [] };
+            }
+            if (isPageStart(boundary)) {
+                currentLine.pageStart = boundary;
+                currentLine.config = boundary.config;
+            } else currentLine.breakBefore = boundary;
+        }
+        const visibleColumn: LayoutHost[] = [];
+        for (let i = 0; i < column.length; i++) {
+            const node = column[i];
+            indices.set(node, lines.length);
+            if (node.visual) visibleColumn.push(hostOf(node));
+            if (!node.T.isZero() && end.copyFrom(node.t).add(node.T).compare(latestEnd) > 0) {
+                latestEnd.copyFrom(end);
+                sustained = node;
+            }
+        }
+        if (visibleColumn.length) currentLine.columns.push(visibleColumn);
+    }
+    // 至少保留一行；强制换页新开的尾页也不能因没有可见内容而丢弃
+    if (currentLine.columns.length || currentLine.pageStart || !lines.length) lines.push(currentLine);
+    const lineOf: LineOf = node => {
+        const line = indices.get(node.rootHost);
+        if (line === undefined) throw new RangeError("Event does not belong to this layout");
+        return line;
+    };
+    return { lines, lineOf };
 }

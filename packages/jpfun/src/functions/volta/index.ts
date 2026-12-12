@@ -5,12 +5,7 @@ import type {
     LayoutHost,
 } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import {
-    MERGE_KEY_ANCHOR,
-    isVisualTemporalNode,
-    type TemporalNodeBase,
-    type VisualTemporalNode,
-} from "../temporal.js";
+import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../temporal.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import type { PlaybackColumnOf, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
 import { repeatPass } from "../bar/index.js";
@@ -121,7 +116,7 @@ VoltaNode satisfies ASTFunctionClass;
 
 /** 取 ANCHOR 列的几何宿主 */
 function barIn(column: readonly LayoutHost[] | undefined) {
-    if (column?.[0]?.mergeKey !== MERGE_KEY_ANCHOR) return undefined;
+    if (column?.[0]?.node.mergeKey !== MERGE_KEY_ANCHOR) return undefined;
     return column[0];
 }
 
@@ -158,10 +153,8 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
     }
 
     createGeometry(context: AttachmentLayoutContext) {
-        if (!isVisualTemporalNode(this.from) || !isVisualTemporalNode(this.to)) {
-            return { regions: [], paint() {} };
-        }
-        const locate = (node: VisualTemporalNode) => {
+        if (!this.from.visual || !this.to.visual) return { regions: [], paint() {} };
+        const locate = (node: TemporalNodeBase) => {
             const line = context.lineOf(node);
             const view = context.lines[line];
             return { line, view, column: view.columnOf(node) };
@@ -209,7 +202,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
             let hostTop = Infinity;
             const extents = line !== firstLine && line !== lastLine
                 ? context.getRangeExtents(line)
-                : context.getRangeExtents(line, [head, tail]);
+                : context.getRangeExtents(line, [head.node, tail.node]);
             for (const [track, extent] of extents) {
                 const y = context.getVisualAxis(line, track) + extent.top;
                 if (y < hostTop) {

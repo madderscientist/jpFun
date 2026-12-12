@@ -1,7 +1,6 @@
 import { strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
-import type { VisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import {
@@ -70,7 +69,7 @@ test("dyn 的增时线端点使用同轨此前最后一个音符的力度基准"
             "a dash endpoint must retain the ramp until the next original velocity change");
         assert(notes[1].duration.equals(2), "the sustained note must keep its own onset velocity and duration");
         const { layout, lines } = hairpin(source);
-        const end = layout.objects.find(object => object.ast.sourceSpan.start === source.indexOf("-@b"))!;
+        const end = layout.hosts.find(({ node }) => node.ast.sourceSpan.start === source.indexOf("-@b"))!;
         assert(nearly(lines[0].x2, end.box.x + end.box.w),
             "the visual endpoint must remain on the labeled dash");
     }
@@ -148,7 +147,7 @@ test("dyn 校验增量、音轨和时间跨度", () => {
 test("dyn 的闭区间包含端点上的力度记号", () => {
     const clearance = (source: string) => {
         const { layout, attachment } = hairpin(source);
-        const middle = layout.objects.find(object => object.ast.sourceSpan.start === source.indexOf("2"));
+        const middle = layout.hosts.find(({ node }) => node.ast.sourceSpan.start === source.indexOf("2"));
         assert(middle, "the middle note must be visible");
         const region = attachment.regions[0];
         return middle.box.y - (region.y + region.h);
@@ -162,7 +161,7 @@ test("dyn 的闭区间包含端点上的力度记号", () => {
 test("dyn 避让中间高对象和先注册的 attachment", () => {
     const raisedSource = `1@a 2 ^ @tempo(120) 3@b @dyn(a,b,20)`;
     const raised = hairpin(raisedSource);
-    const tempo = raised.layout.objects.find(object => object.ast.sourceSpan.start === raisedSource.indexOf("2 ^"));
+    const tempo = raised.layout.hosts.find(({ node }) => node.ast.sourceSpan.start === raisedSource.indexOf("2 ^"));
     assert(tempo, "the middle folded host must exist");
     assert(raised.attachment.regions[0].y + raised.attachment.regions[0].h <= tempo.box.y + 1e-6,
         "the hairpin must stay above a tall object in its closed interval");
@@ -201,10 +200,10 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
     "broken hairpins must stop at content edges instead of page edges");
 
     const middle = hairpin(`1@a @br() @adjust({2}, dx=200px) 3 @br() 4@b @dyn(a,b,20)`);
-    const middleHosts = middle.layout.objects.filter(host => middle.layout.lineOf(host) === 1);
+    const middleHosts = middle.layout.hosts.filter(host => middle.layout.lineOf(host.node) === 1);
     const middleEntry = middleHosts.find(host => !host.T.isZero());
     const middleRight = Math.max(...middleHosts.map(host => host.box.x + host.box.w));
-    assert(middleEntry && nearly(middle.lines[2].x1, middleEntry.box.x - middleEntry.ast.size / 4)
+    assert(middleEntry && nearly(middle.lines[2].x1, middleEntry.box.x - middleEntry.size / 4)
         && nearly(middle.lines[2].x2, middleRight),
     "a middle segment may extend a quarter size left of its first timed host");
 
@@ -214,23 +213,23 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
 
     const voicesSource = `@stack({1@a @br() @text(Prefix) 2@b}, {3 4 @br() 5}) @dyn(a,b,20)`;
     const voices = hairpin(voicesSource);
-    const endHost = voices.layout.objects.find(host =>
-        host.ast.sourceSpan.start === voicesSource.indexOf("2@b"));
+    const endHost = voices.layout.hosts.find(host =>
+        host.node.ast.sourceSpan.start === voicesSource.indexOf("2@b"));
     assert(endHost, "the end host must exist on the continued track");
-    const firstTimedHost = voices.layout.objects.find(host =>
-        voices.layout.lineOf(host) === 1 && host.track === endHost.track && !host.T.isZero());
-    const firstLineRight = Math.max(...voices.layout.objects
-        .filter(host => voices.layout.lineOf(host) === 0)
+    const firstTimedHost = voices.layout.hosts.find(host =>
+        voices.layout.lineOf(host.node) === 1 && host.track === endHost.track && !host.T.isZero());
+    const firstLineRight = Math.max(...voices.layout.hosts
+        .filter(host => voices.layout.lineOf(host.node) === 0)
         .map(host => host.box.x + host.box.w));
     assert(firstTimedHost && nearly(voices.lines[0].x2, firstLineRight)
-        && nearly(voices.lines[2].x1, firstTimedHost.box.x - firstTimedHost.ast.size / 4),
+        && nearly(voices.lines[2].x1, firstTimedHost.box.x - firstTimedHost.size / 4),
     "a broken hairpin must end at the system's visual right edge and resume a quarter size before the track's first timed host");
 });
 
 test("dyn 绘制单行楔形并申报上方占用", () => {
     const source = `1@a 2 3@b @dyn(a,b,20)`;
     const { layout, attachment, lines } = hairpin(source);
-    const hosts = layout.objects as VisualTemporalNode[];
+    const { hosts } = layout;
     assert(lines.length === 2 && nearly(lines[0].y1, lines[1].y1) && lines[1].y2 - lines[0].y2 > 0,
         "a crescendo must open from a closed tip with two strokes");
     assert(nearly(lines[0].x1, hosts[0].box.x)

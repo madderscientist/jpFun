@@ -72,7 +72,7 @@ function recordPages(source: string) {
 const PAGED = "@page(width=200px, height=70px, top=10px, bottom=10px, left=20px, right=20px) @set(br.gap=5px)";
 
 test("时值对象的 kind 默认取函数主名，糖语法与别名不影响", () => {
-    const kinds = (source: string) => compileValid(source).layout.objects.map(node => node.kind);
+    const kinds = (source: string) => compileValid(source).layout.hosts.map(host => host.node.kind);
     deepStrictEqual(kinds("@meter(2,4) 1 2 | @rest(1) | @text(A)"), ["meter", "note", "note", "bar", "rest", "bar", "text"]);
     deepStrictEqual(kinds("1 ^ 3"), ["up"]);
     deepStrictEqual(kinds("2>1 1<2"), ["grace", "grace"]);

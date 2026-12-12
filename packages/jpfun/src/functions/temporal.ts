@@ -5,9 +5,6 @@
 import { ASTFunctionNode, type ASTNodeBase } from "./ASTtypes.js";
 import { Fraction } from "../fraction.js";
 import type {
-    HorizontalSpringConfig,
-    LayoutBox,
-    LayoutDecoration,
     LayoutHost,
     LayoutPoint,
     LayoutPrepareContext,
@@ -109,66 +106,18 @@ export class TemporalNodeBase implements TimeLineEvent {
         return this.ast instanceof ASTFunctionNode ? this.ast.callName : "";
     }
 
-    /** 不可见状态事件保持 undefined */
-    box?: LayoutBox;
+    /**
+     * 实现了 prepareLayout 的节点才进入视觉布局
+     * 节点本身不持有几何：每次排版由引擎为它新建 LayoutHost，节点作为缺省画法填写它
+     */
+    get visual(): boolean {
+        return this.prepareLayout !== undefined;
+    }
     /**
      * 后置平移：在 lowering 阶段声明，引擎在占用测量后叠加到 box 上并再次调用 onPlaced，不参与占用求解
      * 折叠成员经复合体的 onPlaced 跟随外层平移，再叠加自己的平移
      */
     declare placementOffset?: LayoutPoint;
-
-    /**
-     * 横向弹簧布局参数
-     * 大部分对象使用空对象即可采用布局器默认值
-     */
-    springConfig!: HorizontalSpringConfig;
-
-    /**
-     * 装饰与关系函数使用的命名局部坐标，相对 box 左上角，每轮布局重建。
-     *
-     * 当前内置端口：
-     * - body.left / body.right：主体核心左右边界，供 div、tuplet、volta、ottava 使用；缺省为盒左右边界。
-     * - decoration.below：下方装饰排列起点（只读 y）；缺省为正文 box.h。
-     * - shoulder：倚音的纵向定位基准（只读 y）；音符提供数字顶边，缺省为盒顶。
-     * - tie.top：连音线端点；缺省为 anchor 与内容上沿，up 提供最上层成员的端点。
-     * - div.{level}.left / div.{level}.right：从 0 编号的减时线端点，由 div.place 发布，供 beam 接管。
-     * - dot：附点起点；缺省为盒右边界与 visualAxis，音符覆盖为字形附近的位置。
-     * - lyric：歌词对齐点（voice 只读 x）；未提供则不作为歌词目标，note 与 dash 在 finalizeLayout 发布。
-     * - bar.number：多声部连谱号顶部的行首小节号锚点。
-     *
-     * up、grace、arpeggio 转发宿主端口并换算局部坐标；端口不表达装饰是否存在。
-     */
-    ports!: Record<string, LayoutPoint>;
-
-    /**
-     * 当前一次 layout 已经实例化并完成测量的装饰对象
-     *
-     * 起因：addon 只保存 lowering 阶段冻结的语义值，例如 `@div: 2`，它没有字号、局部坐标，也不能表达 note 自身生成的下八度点。
-     * 布局需要把这些语义统一转换成可排序、可占高、可绘制的 LayoutDecoration 实例。
-     *
-     * 生命周期：
-     * 1. layout 的 prepareLayoutHost 开始时创建或清空数组；
-     * 2. Temporal.prepareLayout 可先加入节点自身的装饰，例如下八度点；
-     * 3. 引擎再通过 addon 对应的 layoutDecorationHandler 加入函数装饰；
-     * 4. 引擎分别按 above/below.order 分配空间并调用 place
-     * 5. 最终 paintVisual 在主体 paint 后调用可选的 decoration.paint
-     *
-     * 数组必须保留到绘制结束，因为 decoration 通常以闭包保存本次测量得到的几何。它只属于当前 layout pass，不能跨 pass 复用。
-     * prepare 阶段生成、place 后冻结、paint 后失效
-     */
-    decorations!: LayoutDecoration[];
-
-    /**
-     * 创建并返回当前事件唯一的 LayoutBox
-     * 可见子类应在构造函数中调用一次（或自行填写）
-     */
-    protected initLayoutBox(): LayoutBox {
-        return this.box = {
-            x: 0, y: 0,
-            w: 0, h: 0,
-            anchor: 0, visualAxis: 0,
-        };
-    }
 
     /**
      * 时间状态 修改&冻结 入口
@@ -183,46 +132,15 @@ export class TemporalNodeBase implements TimeLineEvent {
     /** 向播放系统告知自己这个记谱位置上的力度、音色等状态 */
     playbackState?: PlaybackState;
 
-    /**
-     * 根据已经固化的语义生成固有尺寸
-    * 一般为测量函数自有图形或使用 LayoutPrepareContext.textMeasurer 测量文本，填写 box.w/h/anchor/visualAxis
-     * 此时 x 和 y 仍然没有最终含义
-     */
-    prepareLayout(_ctx: LayoutPrepareContext): void {}
-
-    /** 横向拓扑建立后调整弹簧参数或注册横向布局 hook */
-    prepareHorizontal?(_line: HorizontalLineView): void;
-
-    /**
-     * 得到了最终的 box 后被调用（和 prepareLayout 之间隔了 decoration 的布局计算）
-     * 可在这里发布依赖最终 box.w/box.h 的端口
-     */
-    finalizeLayout?(_ctx: LayoutPrepareContext): void;
-
-    /**
-     * 布局器每次改变 x 或 y 后调用，包括施加后置平移之后
-     * 普通叶节点不需要处理，具有内部几何的复合节点可用它同步子对象坐标
-     * 只按当前 box 同步：成员自己的后置平移由引擎随后叠加，所以只能由引擎调度
-     */
-    onPlaced?(): void;
-
-    /** 只执行绘制，不允许在这里重新测量或改变 LayoutBox */
-    paint(_painter: Painter): void {}
+    // 可见节点的缺省画法（HostPainter），生命周期与约束见 HostPainter；host 是本轮排版的主体
+    prepareLayout?(host: LayoutHost, context: LayoutPrepareContext): void;
+    finalizeLayout?(host: LayoutHost, context: LayoutPrepareContext): void;
+    prepareHorizontal?(host: LayoutHost, line: HorizontalLineView, context: LayoutPrepareContext): void;
+    onPlaced?(host: LayoutHost): void;
+    paint?(host: LayoutHost, painter: Painter): void;
 }
 
-/** 复合体下放函数语义时，核心声明仍留在全局事件上 */
-export function transferFunctionAddons(source: TemporalNodeBase, target: TemporalNodeBase): void {
-    const addon = source.addon;
-    if (!addon) return;
-    for (const key of Object.keys(addon).filter((key): key is `@${string}` => key.startsWith("@"))) {
-        (target.addon ??= {})[key] = addon[key];
-        delete addon[key];
-    }
-    if (!Reflect.ownKeys(addon).length) source.addon = undefined;
-}
-
-/** 可以进入视觉布局的 Temporal，同时满足 decoration 所需的 LayoutHost 协议 */
-export type VisualTemporalNode = TemporalNodeBase & LayoutHost;
-export function isVisualTemporalNode(node: TemporalNodeBase): node is VisualTemporalNode {
-    return node.box !== undefined;
+/** 可见函数在 parse 时冻结的 px 字号；没有字号的节点为 0 */
+export function sizeOf(node: TemporalNodeBase): number {
+    return (node.ast as unknown as { size?: number }).size ?? 0;
 }

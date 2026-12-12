@@ -1,17 +1,17 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
+import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import type { PlacedAttachment } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import type { PathCommand } from "../src/render/types.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { assert, attachmentCommands, commandsOfKind, compileValid, layoutOf, lower, nearly, playedNotes, recordCommands } from "./helpers.js";
 
-type LayoutObject = ReturnType<typeof layoutOf>["objects"][number];
-type Composite = LayoutObject & {
-    members: readonly LayoutObject[];
-    host: LayoutObject;
-    graces: readonly LayoutObject[];
+type Composite = TemporalNodeBase & {
+    members: readonly TemporalNodeBase[];
+    host: TemporalNodeBase;
+    graces: readonly TemporalNodeBase[];
 };
 type PathDraw = Extract<ReturnType<typeof attachmentCommands>[number], { kind: "path" }>;
 
@@ -43,7 +43,7 @@ test("增时线参与显式及默认连音端点，但不合并播放音符", ()
         `1 - 1 @tie()`,
     ]) {
         const layout = layoutOf(source);
-        const start = source.startsWith("1@a") ? layout.objects[0] : layout.objects[1];
+        const start = source.startsWith("1@a") ? layout.hosts[0] : layout.hosts[1];
         assert(nearly(startOf(tiePaths(layout.attachments[0])[0]).x, start.box.x + (start.ports["tie.top"]?.x ?? start.box.w / 2)),
             "default endpoints must include the recent dash instead of skipping it");
         const plan = compilePlayback(lower(source));
@@ -123,7 +123,7 @@ test("ties leave a small font-relative gap above upper octave dots", () => {
 test("同轨连音线上方留空按显式弧高估算，同一端点取各连音线的最大值", () => {
     const measure = (source: string) => {
         const layout = layoutOf(source, 20);
-        const upper = (layout.objects[0] as Composite).members[1];
+        const upper = layout.hostOf((layout.hosts[0].node as Composite).members[1])!;
         const path = tiePaths(layout.attachments[0])[0];
         return { upper: { right: upper.box.x + upper.box.w, bottom: upper.box.y + upper.box.h }, path };
     };
@@ -150,36 +150,41 @@ test("同轨连音线上方留空按显式弧高估算，同一端点取各连�
 });
 
 test("up/grace 成员上的标签连接该成员，整体之后的标签连接整个 up 或穿透到 grace 宿主", () => {
-    const portOf = (object: LayoutObject) => ({
-        x: object.box.x + (object.ports["tie.top"]?.x ?? object.box.anchor),
-        y: object.box.y + (object.ports["tie.top"]?.y ?? 0),
-    });
     const tieStart = (source: string) => {
         const layout = layoutOf(source);
-        return { start: startOf(tiePaths(layout.attachments[0])[0]), node: layout.objects[0] as Composite };
+        const portOf = (node: TemporalNodeBase) => {
+            const object = layout.hostOf(node)!;
+            return {
+                x: object.box.x + (object.ports["tie.top"]?.x ?? object.box.anchor),
+                y: object.box.y + (object.ports["tie.top"]?.y ?? 0),
+            };
+        };
+        return { start: startOf(tiePaths(layout.attachments[0])[0]), node: layout.hosts[0].node as Composite, portOf };
     };
 
     const memberTie = tieStart(`{1@x}^{@1(C4)} 2@y @tie(x,y)`);
-    assert(nearly(memberTie.start.y, portOf(memberTie.node.members[0]).y) && !nearly(memberTie.start.y, portOf(memberTie.node).y),
+    assert(nearly(memberTie.start.y, memberTie.portOf(memberTie.node.members[0]).y)
+        && !nearly(memberTie.start.y, memberTie.portOf(memberTie.node).y),
         "a tie from an up member label must use that member's own top port");
     const chordTie = tieStart(`{1^@1(C4)}@x 2@y @tie(x,y)`);
-    assert(nearly(chordTie.start.y, portOf(chordTie.node).y) && !nearly(chordTie.start.y, portOf(chordTie.node.members[0]).y),
+    assert(nearly(chordTie.start.y, chordTie.portOf(chordTie.node).y)
+        && !nearly(chordTie.start.y, chordTie.portOf(chordTie.node.members[0]).y),
         "a tie from an up label must use the whole chord's top port");
 
     const graceTie = tieStart(`@grace({1},{2@x}) 3@y @tie(x,y)`);
-    const gracePort = portOf(graceTie.node.graces[0]);
+    const gracePort = graceTie.portOf(graceTie.node.graces[0]);
     assert(nearly(graceTie.start.x, gracePort.x) && nearly(graceTie.start.y, gracePort.y),
         "a label on a grace member must use that member's own port");
     const hostTie = tieStart(`@grace({1},{2})@x 3@y @tie(x,y)`);
-    const hostPort = portOf(hostTie.node.host);
+    const hostPort = hostTie.portOf(hostTie.node.host);
     assert(nearly(hostTie.start.x, hostPort.x) && nearly(hostTie.start.y, hostPort.y)
-        && !nearly(hostTie.start.y, portOf(hostTie.node.graces[0]).y),
+        && !nearly(hostTie.start.y, hostTie.portOf(hostTie.node.graces[0]).y),
     "a label after grace must delegate to the host's labelable node");
 });
 
 test("跨系统连音线按首、中、尾分段绘制", () => {
     const twoLines = layoutOf(`1@a @br() 2@b @tie(a,b)`);
-    assert(twoLines.objects[0].box.y > 0, "the first tie segment must push its note row down");
+    assert(twoLines.hosts[0].box.y > 0, "the first tie segment must push its note row down");
     // 首段升起、伸到右缘后折回；中段是一整条横带；尾段从左缘进入、落下后折回
     deepStrictEqual(tiePaths(twoLines.attachments[0]).map(opsOf), ["M,Q,L,L,L,Q,Z", "M,L,Q,Q,L,Z"]);
     deepStrictEqual(commandsOfKind(`1@a @br() 2 @br() 3@b @tie(a,b)`, "path").map(opsOf),
@@ -197,10 +202,10 @@ test("短行跨行连音线的首尾段最短时只有起落弧", () => {
     const layout = layoutOf(`3@x
 
 4@tie()`);
-    const firstLineRight = Math.max(...layout.objects
-        .filter(object => layout.lineOf(object) === 0)
+    const firstLineRight = Math.max(...layout.hosts
+        .filter(object => layout.lineOf(object.node) === 0)
         .map(object => object.box.x + object.box.w));
-    const curveWidth = layout.objects[0].ast.size * 0.45 * 1.2;
+    const curveWidth = layout.hosts[0].size * 0.45 * 1.2;
     const [opening, closing] = [0, 1].map(line => layout.attachments[0].regions.find(region => region.line === line));
     assert(opening && opening.x + opening.w >= firstLineRight,
         "a short opening tie segment must cover its system's actual content edge");
@@ -230,7 +235,7 @@ test("进入多声部系统的连音线尾段从大括号右侧、中段端点�
 
     const source = `3@x\n\nN: 44@tie(x)\nN: 3`;
     const midTrack = closingStart(source);
-    const firstFour = midTrack.layout.objects.find(object => object.ast.sourceSpan.start === source.indexOf("44"));
+    const firstFour = midTrack.layout.hosts.find(object => object.node.ast.sourceSpan.start === source.indexOf("44"));
     assert(firstFour && nearly(midTrack.start.x, firstFour.box.x),
         "the closing tie segment must start at the target track's leftmost note edge");
 });
@@ -258,7 +263,7 @@ test("连音线可以跨行与跨轨，首尾弧从端点固定抬高", () => {
 test("跨轨连音线只占用主体上方，不撑开两条轨之间的间距", () => {
     // 弧的下半截属于另一条轨；若整段都记给较高的那条轨，两支之间的空档会被重复计入
     const measure = (source: string) => {
-        const [lower, upper] = layoutOf(source).objects;
+        const [lower, upper] = layoutOf(source).hosts;
         return { gap: lower.box.y - upper.box.y, top: upper.box.y };
     };
     const plain = measure(`@stack({1@a},{2@b})`);
@@ -292,9 +297,9 @@ test("跨页连音线每个逻辑系统一段，几何保持有限", () => {
 
 test("普通连音线与八度点借用行间留白不拉大行距，超高外扩按 minGap 保底推开", () => {
     const plain = layoutOf(`1 2 3 4 @br() 1 2 3 4`);
-    const line0Bottom = plain.objects[0].box.y + plain.objects[0].box.h;
+    const line0Bottom = plain.hosts[0].box.y + plain.hosts[0].box.h;
     const line1Axis = (layout: typeof plain) => {
-        const node = layout.objects.find(item => layout.lineOf(item) === 1 && !item.T.isZero())!;
+        const node = layout.hosts.find(item => layout.lineOf(item.node) === 1 && !item.T.isZero())!;
         return node.box.y + node.box.visualAxis;
     };
     for (const source of [
@@ -311,7 +316,7 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
         [`@set(br.gap=1em, br.minGap=0.8em)\nN: 1 2 3\n\nN: 1 2 3^4`, 18 * 0.8],
     ] as const) {
         const layout = layoutOf(source);
-        const top = Math.min(...layout.objects.filter(n => layout.lineOf(n) === 1 && !n.T.isZero()).map(n => n.box.y));
+        const top = Math.min(...layout.hosts.filter(n => layout.lineOf(n.node) === 1 && !n.T.isZero()).map(n => n.box.y));
         assert(nearly(top - line0Bottom, minGap), `${source} must keep ${minGap}px minGap`);
     }
     assert(nearly(layoutOf(`1 2 3 4 @br() 1@a 2@b 3 4 @tie(a,b,height=30px)`).attachments[0].regions[0].y - line0Bottom, 7.2),

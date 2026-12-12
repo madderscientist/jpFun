@@ -91,8 +91,8 @@ export class DotNode extends ASTFunctionNode {
         const count = Math.max(0, Math.floor(Number(value) || 0));
         if (count === 0) return null;
 
-        const radius = host.ast.size * 0.075;
-        const gap = host.ast.size * 0.12;
+        const radius = host.size * 0.075;
+        const gap = host.size * 0.12;
         const anchor = host.ports["dot"] ?? {
             x: host.box.w,
             y: host.box.visualAxis,

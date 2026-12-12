@@ -1,7 +1,7 @@
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { pathBounds } from "../../layout/path.js";
 import { lineEntryX, lineRightX } from "../../layout/range.js";
-import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
+import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -9,13 +9,13 @@ import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { isVisualTemporalNode, type TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 
 // gliss 判断音高的准则是 resolvedMidi 属性
 function findPitchNode(
     columns: readonly (readonly TemporalNodeBase[])[],
-    node: VisualTemporalNode,
-    host: VisualTemporalNode,
+    node: TemporalNodeBase,
+    host: TemporalNodeBase,
 ) {
     const check = (item?: TemporalNodeBase) =>
         typeof (item as { resolvedMidi?: unknown })?.resolvedMidi === "number"
@@ -54,7 +54,7 @@ export class GlissNode extends ASTFunctionNode {
     override loweringEnter(ctx: LoweringContext) {
         const from = ctx.getTemporalNodes(this.from).at(-1);
         const to = ctx.getTemporalNodes(this.to).at(-1);
-        if (!from || !to || !isVisualTemporalNode(from) || !isVisualTemporalNode(to)) {
+        if (!from?.visual || !to?.visual) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("gliss", this.sourceSpan));
             return [];
         }
@@ -73,10 +73,9 @@ export class GlissNode extends ASTFunctionNode {
 
 GlissNode satisfies ASTFunctionClass;
 
-function layoutHost(node: VisualTemporalNode, line?: HorizontalLineView): VisualTemporalNode {
-    while (node.foldedInto && isVisualTemporalNode(node.foldedInto) && (!line || line.columnOf(node) < 0)) {
-        node = node.foldedInto;
-    }
+/** 折叠成员不占外层列时以可见的折叠宿主代替；不给 line 时直接取最外层可见宿主 */
+function columnNode(node: TemporalNodeBase, line?: HorizontalLineView) {
+    while (node.foldedInto?.visual && (!line || line.columnOf(node) < 0)) node = node.foldedInto;
     return node;
 }
 
@@ -98,8 +97,8 @@ function reserveSide(
 function reserveSpan(
     line: HorizontalLineView,
     track: TemporalNodeBase["track"],
-    from: LayoutHost,
-    to: LayoutHost,
+    from: TemporalNodeBase,
+    to: TemporalNodeBase,
     minSpan: number,
 ) {
     if (minSpan <= 0) return;
@@ -149,12 +148,12 @@ function reserveSpan(
 class GlissAttachment implements LayoutAttachment {
     readonly kind = "gliss";
     readonly layer = "foreground" as const;
-    endPoints: [VisualTemporalNode, VisualTemporalNode];
+    endPoints: [TemporalNodeBase, TemporalNodeBase];
     private direction: number | undefined;
 
     constructor(
-        from: VisualTemporalNode,
-        to: VisualTemporalNode,
+        from: TemporalNodeBase,
+        to: TemporalNodeBase,
         readonly sourceSpan: SourceSpan,
     ) {
         this.endPoints = [from, to];
@@ -162,8 +161,8 @@ class GlissAttachment implements LayoutAttachment {
 
     finalize({ columns, diagnostics }: LoweringResult) {
         const [a, b] = this.endPoints;
-        let fromHost = layoutHost(a);
-        let toHost = layoutHost(b);
+        let fromHost = columnNode(a);
+        let toHost = columnNode(b);
         if (fromHost.t.equals(toHost.t)) {
             throw new ErrorDiagnostic("E_GLISS_ORDER", "@gliss 两个端点不能位于同一时刻", this.sourceSpan);
         }
@@ -218,14 +217,14 @@ class GlissAttachment implements LayoutAttachment {
     }
 
     /** 定位端点所在时间列，并为箭头登记水平留白 */
-    prepareHorizontal(lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
+    prepareHorizontal(lines: HorizontalLineView[], { lineOf, hostOf }: LayoutPrepareContext) {
         const [endpoint, target] = this.endPoints;
         const fromLine = lines[lineOf(endpoint)];
         const toLine = lines[lineOf(target)];
-        const from = fromLine && layoutHost(endpoint, fromLine);
-        const to = toLine && layoutHost(target, toLine);
-        const start = from ? fromLine.columnOf(from) : -1;
-        const end = to ? toLine.columnOf(to) : -1;
+        const fromNode = fromLine && columnNode(endpoint, fromLine);
+        const toNode = toLine && columnNode(target, toLine);
+        const start = fromNode ? fromLine.columnOf(fromNode) : -1;
+        const end = toNode ? toLine.columnOf(toNode) : -1;
         if (!fromLine || !toLine || start < 0 || end < 0 || (fromLine === toLine && end <= start)) {
             throw new ErrorDiagnostic(
                 "E_GLISS_DOMAIN",
@@ -233,37 +232,38 @@ class GlissAttachment implements LayoutAttachment {
                 this.sourceSpan,
             );
         }
-        const span = Math.max(endpoint.ast.size, target.ast.size) * 1.4;
+        const from = hostOf(fromNode), to = hostOf(toNode);
+        const span = Math.max(hostOf(endpoint).size, hostOf(target).size) * 1.4;
         const right = from.box.w - from.box.anchor + span;
         // 只扩张求解器占位，不改变端点图形、附点位置或下一轮的 box
         if (fromLine === toLine) {
-            reserveSpan(fromLine, from.track, from, to, right + to.box.anchor);
+            reserveSpan(fromLine, from.track, fromNode, toNode, right + to.box.anchor);
             return;
         }
         const lastCol = fromLine.columns.length - 1;
         if (start < lastCol) {
             const lastRight = Math.max(...fromLine.columns[lastCol].map(h => h.box.w - h.box.anchor));
-            reserveSpan(fromLine, from.track, from, fromLine.columns[lastCol][0], right - lastRight);
+            reserveSpan(fromLine, from.track, fromNode, fromLine.columns[lastCol][0].node, right - lastRight);
         } else {
-            fromLine.registerHorizontalLayoutHook(from, from, ({ columns }) => {
+            fromLine.registerHorizontalLayoutHook(fromNode, fromNode, ({ columns }) => {
                 for (const element of columns[start]) element.WR = Math.max(element.WR, right);
             });
         }
         const left = to.box.anchor + span;
         const entry = toLine.trackRuns.get(target.track)?.find(item => !item.T.isZero());
-        if (entry && toLine.columnOf(entry) < end) {
-            reserveSpan(toLine, to.track, entry, to, left - entry.box.anchor);
+        if (entry && toLine.columnOf(entry.node) < end) {
+            reserveSpan(toLine, to.track, entry.node, toNode, left - entry.box.anchor);
         } else {
-            toLine.registerHorizontalLayoutHook(to, to, ({ columns }) => {
+            toLine.registerHorizontalLayoutHook(toNode, toNode, ({ columns }) => {
                 for (const element of columns[end]) element.WL = Math.max(element.WL, left);
             });
         }
     }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const [from, to] = this.endPoints;
-        const first = context.lineOf(from), last = context.lineOf(to);
-        const size = Math.max(from.ast.size, to.ast.size);
+        const [from, to] = this.endPoints.map(context.hostOf);
+        const first = context.lineOf(from.node), last = context.lineOf(to.node);
+        const size = Math.max(from.size, to.size);
         const gap = size * 0.12;
         const dy = from.track === to.track ? (this.direction ?? 0) * size * 0.24 : 0;
         const start = { x: from.box.x + from.box.w + gap, y: from.box.y + from.box.visualAxis + dy };

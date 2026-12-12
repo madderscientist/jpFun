@@ -174,7 +174,7 @@ test("仅命名选项不占用位置参数，必需的位置参数仍会校验",
 test("别名写法归一到主名，长度默认值与 em 字号按声明类型和当前字号解析", () => {
     deepStrictEqual(commandsOfKind(`@set(n.color=#f00) 1`, "text")[0].style.fill, "#f00");
     for (const source of ["@set(text.size=2em) @text(A)", "@set(fontsize=2em) @text(A, size=1em)"]) {
-        assert(nearly(layoutOf(source).objects[0].ast.size, 36), source);
+        assert(nearly(layoutOf(source).hosts[0].size, 36), source);
     }
 });
 

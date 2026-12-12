@@ -1,6 +1,6 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
+import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
@@ -161,15 +161,17 @@ export class MeterNode extends ASTFunctionNode {
 
 MeterNode satisfies ASTFunctionClass;
 
+interface MeterLayout {
+    numeratorBaseline: number;
+    denominatorBaseline: number;
+    lineY: number;
+    lineHeight: number;
+}
+
 class MeterTemporal extends TemporalNodeBase {
     declare ast: MeterNode;
-    declare box: LayoutBox;
 
     private readonly style: TextStyle;
-    private numeratorBaseline = 0;
-    private denominatorBaseline = 0;
-    private lineY = 0;
-    private lineHeight = 0;
 
     constructor(ast: MeterNode) {
         super();
@@ -181,7 +183,6 @@ class MeterTemporal extends TemporalNodeBase {
             textAlign: "center",
             fill: "#000",
         };
-        this.initLayoutBox();
     }
 
     override onTimeState(state: TimeState) {
@@ -201,37 +202,42 @@ class MeterTemporal extends TemporalNodeBase {
         });
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost<MeterLayout>, context: LayoutPrepareContext) {
+        const { box } = host;
         if (!this.ast.measureDuration) {
-            this.box.w = this.ast.size * sanbanBounds.w / sanbanBounds.h;
-            this.box.h = this.ast.size;
-            this.box.anchor = this.box.w / 2;
-            this.box.visualAxis = this.box.h / 2;
+            box.w = this.ast.size * sanbanBounds.w / sanbanBounds.h;
+            box.h = this.ast.size;
+            box.anchor = box.w / 2;
+            box.visualAxis = box.h / 2;
             return;
         }
         const num = context.textMeasurer.measureText(String(this.ast.numerator), this.style);
         const den = context.textMeasurer.measureText(String(this.ast.denominator), this.style);
         const gap = this.ast.size * 0.08;
         const padding = this.ast.size * 0.08;
-        this.lineHeight = Math.max(1, this.ast.size * 0.06);
-        this.numeratorBaseline = num.baseline;
-        this.lineY = num.h + gap;
-        this.denominatorBaseline = this.lineY + this.lineHeight + gap + den.baseline;
-        this.box.w = Math.max(num.w, den.w) + padding * 2;
-        this.box.h = this.lineY + this.lineHeight + gap + den.h;
-        this.box.anchor = this.box.w / 2;
+        const lineHeight = Math.max(1, this.ast.size * 0.06);
+        const lineY = num.h + gap;
+        host.data = {
+            numeratorBaseline: num.baseline,
+            denominatorBaseline: lineY + lineHeight + gap + den.baseline,
+            lineY,
+            lineHeight,
+        };
+        box.w = Math.max(num.w, den.w) + padding * 2;
+        box.h = lineY + lineHeight + gap + den.h;
+        box.anchor = box.w / 2;
         // 分数线是拍号的视觉中心
-        this.box.visualAxis = this.lineY + this.lineHeight / 2;
+        box.visualAxis = lineY + lineHeight / 2;
     }
 
-    override paint(painter: Painter) {
+    override paint({ box, data }: LayoutHost<MeterLayout>, painter: Painter) {
         if (!this.ast.measureDuration) {
-            paintSymbol(painter, sanbanShapes, sanbanBounds, this.box, this.ast.size / sanbanBounds.h);
+            paintSymbol(painter, sanbanShapes, sanbanBounds, box, this.ast.size / sanbanBounds.h);
             return;
         }
-        const center = this.box.x + this.box.anchor;
-        painter.drawText(String(this.ast.numerator), center, this.box.y + this.numeratorBaseline, this.style);
-        painter.drawRect(this.box.x, this.box.y + this.lineY, this.box.w, this.lineHeight, { fill: "#000" });
-        painter.drawText(String(this.ast.denominator), center, this.box.y + this.denominatorBaseline, this.style);
+        const center = box.x + box.anchor;
+        painter.drawText(String(this.ast.numerator), center, box.y + data.numeratorBaseline, this.style);
+        painter.drawRect(box.x, box.y + data.lineY, box.w, data.lineHeight, { fill: "#000" });
+        painter.drawText(String(this.ast.denominator), center, box.y + data.denominatorBaseline, this.style);
     }
 }

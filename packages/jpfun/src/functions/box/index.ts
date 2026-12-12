@@ -1,14 +1,22 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
-import { isVisualTemporalNode, type VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { layoutHorizontalRegion } from "../../layout/model.js";
-import { isLayoutAttachment, type AttachmentLayoutContext, type HorizontalLineView, type LayoutAttachment, type LayoutRegion } from "../../layout/types.js";
+import {
+    isLayoutAttachment,
+    type AttachmentLayoutContext,
+    type HorizontalLineView,
+    type LayoutAttachment,
+    type LayoutHost,
+    type LayoutPrepareContext,
+    type LayoutRegion,
+} from "../../layout/types.js";
 import type { Track } from "../../lowering/track.js";
 import type { Painter } from "../../render/types.js";
 
-type BoxContent = LoweringContent & { nodes: VisualTemporalNode[] };
+type BoxContent = LoweringContent & { nodes: TemporalNodeBase[] };
 
 export class BoxNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -59,34 +67,17 @@ export class BoxNode extends ASTFunctionNode {
         const group: LoweringGroup & BoxContent = {
             nodes: [],
             attachments: [],
-            onTemporal(node) { if (isVisualTemporalNode(node)) group.nodes.push(node); },
+            onTemporal(node) { if (node.visual) group.nodes.push(node); },
             onAttachment(attachment) { group.attachments.push(attachment); },
         };
         ctx.beginLoweringGroup(this, group);
         return [];
     }
 
-    /** 退出时把注册入口接到首成员；嵌套框按退出顺序由内向外组合 */
+    /** 嵌套框按退出顺序由内向外注册 */
     override loweringExit(ctx: LoweringContext) {
         const content = ctx.endLoweringGroup<LoweringGroup & BoxContent>(this);
-        const attachment = new BoxLayoutAttachment(content, this);
-        ctx.addAttachment(attachment);
-        const first = content.nodes[0];
-        if (first) {
-            if (attachment.reservedHost) {
-                const prepareLayout = first.prepareLayout;
-                first.prepareLayout = context => {
-                    prepareLayout.call(first, context);
-                    const space = { order: Infinity, height: Math.max(0, this.padding + this.stroke / 2) };
-                    first.decorations.push({ above: space, below: space });
-                };
-            }
-            const prepare = first.prepareHorizontal;
-            first.prepareHorizontal = line => {
-                prepare?.call(first, line);
-                attachment.registerHorizontal(line);
-            };
-        }
+        ctx.addAttachment(new BoxLayoutAttachment(content, this));
         return [];
     }
 
@@ -107,32 +98,49 @@ export class BoxNode extends ASTFunctionNode {
 
 BoxNode satisfies ASTFunctionClass;
 
+/** 定宽框求解后记下的左墙位置；不定宽时为 undefined */
+interface BoxLayout {
+    fixedStart?: LayoutHost;
+    wallOffset: number;
+}
+
 class BoxLayoutAttachment implements LayoutAttachment {
     readonly kind = "box";
     layer = "background" as const;
-    readonly reservedHost?: VisualTemporalNode;
-
-    private fixedStart: VisualTemporalNode | null = null;
-    private wallOffset = 0;
+    readonly reservedHost?: TemporalNodeBase;
     get sourceSpan() { return this.owner.sourceSpan; }
+    /** 成员即端点，决定框属于哪个排版域 */
+    get endPoints() { return this.content.nodes; }
 
     constructor(
         private readonly content: BoxContent,
         private readonly owner: BoxNode,
     ) {
-        const [host] = content.nodes;
-        // 后测关系可能超出主体，只有已内含的嵌套框能提前预留完整空间
+        const [first] = content.nodes;
+        if (!first) return;
+        // 后测关系可能超出主体，只有已内含的嵌套框能提前预留完整空间：包装单主体的准备，在它上下留白
         if (content.nodes.length === 1 && content.attachments.every(attachment =>
-            attachment instanceof BoxLayoutAttachment && attachment.reservedHost === host)) {
-            this.reservedHost = host;
+            attachment instanceof BoxLayoutAttachment && attachment.reservedHost === first)) {
+            this.reservedHost = first;
+            const prepare = first.prepareLayout!;
+            first.prepareLayout = (host, context) => {
+                prepare.call(first, host, context);
+                const space = { order: Infinity, height: Math.max(0, owner.padding + owner.stroke / 2) };
+                host.decorations.push({ above: space, below: space });
+            };
         }
+        // 包装首成员的横向准备，在它占列的行里注册留白与定宽约束
+        const prepareHorizontal = first.prepareHorizontal;
+        first.prepareHorizontal = (host, line, context) => {
+            prepareHorizontal?.call(first, host, line, context);
+            if (line.columnOf(first) >= 0) this.prepareLine(line, context);
+        };
     }
 
     /** 只在完整包含成员的视图注册；留白和定宽共用同一个由内向外执行的 hook */
-    registerHorizontal(line: HorizontalLineView) {
+    private prepareLine(line: HorizontalLineView, context: LayoutPrepareContext) {
         const members = this.content.nodes;
         let first = members[0];
-        if (!first) return;
         if (members.some(member => line.lineOf(member) !== line.index)) {
             throw new ErrorDiagnostic(
                 "E_BOX_CROSS_LINE",
@@ -149,11 +157,12 @@ class BoxLayoutAttachment implements LayoutAttachment {
             if (index > line.columnOf(last)) last = member;
         }
         const { width, padding, stroke } = this.owner;
+        const boxes = new Set(members.map(member => context.hostOf(member).box));
+        const state = context.scratch<BoxLayout>(this, () => ({ wallOffset: 0 }));
         line.registerHorizontalLayoutHook(first, last, ({
             columns, rows, start, end, X, fixed, solver,
         }) => {
-            const edge = (index: number) => columns[index].filter(element =>
-                members.some(member => member.box === element.box));
+            const edge = (index: number) => columns[index].filter(element => boxes.has(element.box as LayoutHost["box"]));
             const left = edge(start);
             const right = edge(end);
             if (width > 0) {
@@ -201,11 +210,8 @@ class BoxLayoutAttachment implements LayoutAttachment {
                         );
                     }
                 }
-                this.fixedStart = first;
-                this.wallOffset = -regionX[0];
-            } else { // 同一 lowering 可重复排版；不能在注册时清空，折叠宿主的外层视图会在局部视图之后再注册一次
-                this.fixedStart = null;
-                this.wallOffset = 0;
+                state.fixedStart = context.hostOf(first);
+                state.wallOffset = -regionX[0];
             }
             const inset = padding + stroke / 2;
             for (const element of left) element.WL += inset;
@@ -226,13 +232,12 @@ class BoxLayoutAttachment implements LayoutAttachment {
 
         const inset = padding + stroke / 2;
         // 单主体已提前预留空间，范围框在最终测量时申报外围占用
-        const fixedX = this.fixedStart
-            ? this.fixedStart.box.x + this.fixedStart.box.anchor + this.wallOffset
-            : rect.x;
+        const { fixedStart, wallOffset } = context.scratch<BoxLayout>(this, () => ({ wallOffset: 0 }));
+        const fixedX = fixedStart ? fixedStart.box.x + fixedStart.box.anchor + wallOffset : rect.x;
         const region = {
             x: fixedX - inset,
             y: rect.y - inset,
-            w: (this.fixedStart ? this.owner.width : rect.w) + inset * 2,
+            w: (fixedStart ? this.owner.width : rect.w) + inset * 2,
             h: rect.h + inset * 2,
         };
         if (region.w < stroke || region.h < stroke) {

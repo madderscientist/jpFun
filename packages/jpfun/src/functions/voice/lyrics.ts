@@ -1,8 +1,9 @@
-import { getLayoutBounds } from "../../layout/engine.js";
+import { getLayoutBounds } from "../../layout/host.js";
 import type {
     AttachmentLayoutContext,
     HorizontalLineView,
     LayoutAttachment,
+    LayoutHost,
     LayoutPrepareContext,
     LayoutRegion,
 } from "../../layout/types.js";
@@ -19,7 +20,7 @@ import {
     type RichTextRun,
 } from "../../render/text.js";
 import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
-import type { VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 import type { VoiceNameTemporal } from "./voice.js";
 
 const WHITESPACE_RE = /\s/;
@@ -72,7 +73,7 @@ function measureLyricToken(runs: readonly RichTextRun[], style: TextStyle, measu
 
 export type LyricSlot = RichTextRun[] | null;
 
-function lyricLeftPortX(target: VisualTemporalNode): number {
+function lyricLeftPortX(target: LayoutHost): number {
     return target.ports["body.left"]?.x ?? 0;
 }
 
@@ -206,41 +207,45 @@ export function serializeLyric(tokens: readonly (readonly RichTextRun[] | null)[
     }).join(" "));
 }
 
+/** 本轮的歌词目标与各行测量结果 */
+interface LyricsLayout {
+    targets: LayoutHost[];
+    rows: ReturnType<typeof measureLyricToken>[][];
+}
+
 export class VoiceLyricsAttachment implements LayoutAttachment {
     readonly kind = "lyrics";
     layer = "foreground" as const;
 
     get sourceSpan() { return this.nameHost.ast.sourceSpan; }
-    private targets: VisualTemporalNode[] = [];
-    private readonly measuredRows: ReturnType<typeof measureLyricToken>[][] = [];
 
     constructor(
-        private readonly nodes: readonly VisualTemporalNode[],
+        private readonly nodes: readonly TemporalNodeBase[],
         private readonly nameHost: VoiceNameTemporal,
         private readonly frames: readonly LayoutAttachment[],
     ) {}
 
     prepareHorizontal(lines: HorizontalLineView[], context: LayoutPrepareContext) {
-        const targets = this.targets = this.nodes.filter(node => node.ports?.["lyric"]);
-        this.measuredRows.length = 0; // 重新排版可能换字体测量器，不能沿用上一轮结果
+        const targets = this.nodes.map(context.hostOf).filter(host => host.ports["lyric"]);
+        const { rows } = context.scratch<LyricsLayout>(this, () => ({ targets, rows: [] }));
         if (targets.length === 0) return;
         const { lyrics, size, font } = this.nameHost.ast;
         const style = lyricNameStyle(size, font);
 
         for (const { tokens } of lyrics) {
             const measured: ReturnType<typeof measureLyricToken>[] = [];
-            this.measuredRows.push(measured);
+            rows.push(measured);
             for (let i = 0; i < tokens.length && i < targets.length; i++) {
                 const runs = tokens[i];
                 if (!runs?.length) continue;
                 const { bodyWidth } = measured[i] = measureLyricToken(runs, style, context.textMeasurer);
                 if (bodyWidth === 0) continue;
                 const first = targets[i];
-                const line = context.lineOf(first);
+                const line = context.lineOf(first.node);
                 const view = lines[line];
                 if (tokens[i + 1] !== null) {
                     // 只扩大求解占用；视觉盒和端口不动，音符内部几何因此保持原位。
-                    view?.registerHorizontalLayoutHook(first, first, ({ columns, start }) => {
+                    view?.registerHorizontalLayoutHook(first.node, first.node, ({ columns, start }) => {
                         const element = columns[start].find(item => item.time === first);
                         if (!element) return;
                         const lyricOffset = first.ports["lyric"].x - first.box.anchor;
@@ -252,14 +257,14 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 let end = i;
                 while (tokens[i + 1] === null) {
                     i++;
-                    if (targets[i]?.track === first.track && context.lineOf(targets[i]) === line) end = i;
+                    if (targets[i]?.track === first.track && context.lineOf(targets[i].node) === line) end = i;
                 }
                 const leftExtent = first.box.anchor - lyricLeftPortX(first);
                 const rightSpan = Math.max(0, bodyWidth - leftExtent);
                 // 跨槽词从首音符 body.left 向右延伸 rightSpan：
                 // 1. 词未超过自然宽度（total - lastEl.margin_R）时，按各段自然宽度比例从 margin 置换刚性下界，自然间距不变；
                 // 2. 词超过自然宽度时，scale > 1 按原间距比例等比撑开各列，并借 keepMargin 保留末音右侧的弹性间隙。
-                view?.registerHorizontalLayoutHook(first, targets[end], ({ columns, start, end }) => {
+                view?.registerHorizontalLayoutHook(first.node, targets[end].node, ({ columns, start, end }) => {
                     const row = columns[start].findIndex(item => item.time === first);
                     if (row < 0) return;
                     const lastEl = columns[end][row];
@@ -299,13 +304,13 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         const { lyrics, size, font, lyricGap, lyricRowGap } = this.nameHost.ast;
         const preparedText: (LayoutRegion & PreparedRichLine)[] = [];
 
-        const targets = this.targets;
+        const { targets, rows } = context.scratch<LyricsLayout>(this, () => ({ targets: [], rows: [] }));
         if (targets.length === 0) return preparedText;
 
         // 同一行、原始轨共用下沿，跨轨框外的占用可归属另一条轨
         const baselines = new Map<number, Map<Track, { bottom: number; owner: Track }>>();
         for (const target of targets) {
-            const line = context.lineOf(target);
+            const line = context.lineOf(target.node);
             let byTrack = baselines.get(line);
             if (!byTrack) baselines.set(line, byTrack = new Map());
             const baseline = byTrack.get(target.track) ?? { bottom: -Infinity, owner: target.track };
@@ -347,18 +352,19 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         }
 
         // 歌词行名称与声部名共用左侧那一列，因此只出现在声部名所在的那一行
-        const { box: labelBox, track: labelTrack } = this.nameHost;
+        const labelBox = this.nameHost.visual ? context.hostOf(this.nameHost).box : undefined;
+        const labelTrack = this.nameHost.track;
         const labelLine = context.lineOf(this.nameHost);
         const labelBaseline = baselines.get(labelLine)?.get(labelTrack);
 
         for (let row = 0; row < lyrics.length; row++) {
             const lyric = lyrics[row];
 
-            const measured = this.measuredRows[row];
+            const measured = rows[row];
             for (let i = 0; i < measured.length; i++) {
                 if (!measured[i]) continue;
                 const target = targets[i];
-                const line = context.lineOf(target);
+                const line = context.lineOf(target.node);
                 const baseline = baselines.get(line)?.get(target.track);
                 if (!baseline) continue;
 

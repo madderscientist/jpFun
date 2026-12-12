@@ -1,8 +1,7 @@
 import { test } from "node:test";
 
 import { ASTFunctionNode, type ASTNodeBase } from "../src/functions/ASTtypes.js";
-import type { LayoutBox } from "../src/layout/types.js";
-import { MERGE_KEY_ANCHOR, MERGE_KEY_DEFAULT, type TemporalNodeBase, type VisualTemporalNode } from "../src/functions/temporal.js";
+import { MERGE_KEY_ANCHOR, MERGE_KEY_DEFAULT, type TemporalNodeBase } from "../src/functions/temporal.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { assert, expectCompileError, expectLoweringError, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
 
@@ -68,10 +67,10 @@ test("折叠小节线保留宿主的横向间距和防压缩规则", () => {
             for (const [plain, folded] of pairs) {
                 const expected = layoutOf(page + plain);
                 const actual = layoutOf(page + folded);
-                assert(actual.objects.length === expected.objects.length, "folding must preserve global columns");
-                for (let index = 0; index < expected.objects.length; index++) {
-                    const before = expected.objects[index].box;
-                    const after = actual.objects[index].box;
+                assert(actual.hosts.length === expected.hosts.length, "folding must preserve global columns");
+                for (let index = 0; index < expected.hosts.length; index++) {
+                    const before = expected.hosts[index].box;
+                    const after = actual.hosts[index].box;
                     assert(nearly(after.x, before.x) && nearly(after.w, before.w) && nearly(after.anchor, before.anchor),
                         `${page}${folded}: horizontal geometry differs at object ${index}: ${after.x} vs ${before.x}`);
                 }
@@ -114,13 +113,14 @@ test("堆叠成员共享第一个成员的时值，零时长成员保持 0", () 
 });
 
 test("up 内外的减时与附点修饰都由宿主承担", () => {
-    const dividedChord = lower(`@div(@up(@div(1, 1), 3), 1)`).columns[0][0];
-    assert(dividedChord.T.equals(1, 4) && dividedChord.addon?.["@div"] === 2,
-        "modifiers inside and outside up must accumulate on the chord itself");
+    // 修饰语义留在折叠体上，由排版把它转交宿主成员绘制
+    type Chord = TemporalNodeBase & { members: readonly TemporalNodeBase[] };
+    const dividedChord = lower(`@div(@up(@div(1, 1), 3), 1)`).columns[0][0] as Chord;
+    assert(dividedChord.T.equals(1, 4) && dividedChord.addon?.["@div"] === 2
+        && dividedChord.members.every(member => member.addon === undefined),
+    "modifiers inside and outside up must accumulate on the chord itself");
     for (const source of [`{1^2}.`, `{1_2}.`, `{1.^2}`]) {
-        const chord = lower(source).columns[0][0] as TemporalNodeBase & {
-            members: readonly TemporalNodeBase[];
-        };
+        const chord = lower(source).columns[0][0] as Chord;
         assert(chord.T.equals(3, 2) && chord.addon?.["@dot"] === 1,
             `${source} must apply one dot to the folded event`);
         assert(chord.members.every(member => member.T.equals(3, 2)),
@@ -143,12 +143,12 @@ test("和弦的减时线交还给代表成员，落在数字与下八度点之�
 
 test("up 自己完成成员的堆叠定位与绘制", () => {
     const chord = layoutOf(`1 @up(3, 5) 2`);
-    const chordTemporal = chord.objects[1] as VisualTemporalNode & {
-        members: readonly { box: LayoutBox }[];
+    const chordTemporal = chord.hosts[1].node as TemporalNodeBase & {
+        members: readonly TemporalNodeBase[];
     };
-    const [chordLow, chordHigh] = chordTemporal.members;
-    assert(chord.objects.length === 3, "up members must stay out of the global visible object list");
-    assert(nearly(chordLow.box.y + chordLow.box.visualAxis, chord.objects[0].box.y + chord.objects[0].box.visualAxis),
+    const [chordLow, chordHigh] = chordTemporal.members.map(member => chord.hostOf(member)!);
+    assert(chord.hosts.length === 3, "up members must stay out of the global visible object list");
+    assert(nearly(chordLow.box.y + chordLow.box.visualAxis, chord.hosts[0].box.y + chord.hosts[0].box.visualAxis),
         "the first up member must sit on the track baseline");
     assert(chordHigh.box.y + chordHigh.box.h <= chordLow.box.y, "later up members must stack above the previous one");
     assert(nearly(chordLow.box.x + chordLow.box.anchor, chordHigh.box.x + chordHigh.box.anchor),
@@ -157,7 +157,7 @@ test("up 自己完成成员的堆叠定位与绘制", () => {
 });
 
 test("大括号阻断展平，内层 up 整体折叠成外层的一个成员", () => {
-    const nestedChord = layoutOf(`@up({@up(1,3)}, 5)`).objects[0] as VisualTemporalNode & {
+    const nestedChord = layoutOf(`@up({@up(1,3)}, 5)`).hosts[0].node as TemporalNodeBase & {
         members: readonly { members?: readonly unknown[] }[];
     };
     assert(nestedChord.members.length === 2 && nestedChord.members[0].members?.length === 2,
@@ -170,22 +170,22 @@ test("大括号阻断展平，内层 up 整体折叠成外层的一个成员", (
 
 test("叠在音符上方的状态标记传出和弦，但不撑宽横向占位", () => {
     const markedTempo = layoutOf(`1 ^ @tempo(150) 1`);
-    const markedChord = markedTempo.objects[0] as VisualTemporalNode & {
-        members: readonly { box: LayoutBox }[];
-        mergeKey: number;
-    };
+    const markedChord = markedTempo.hosts[0];
+    const [markedLead] = (markedChord.node as TemporalNodeBase & {
+        members: readonly TemporalNodeBase[];
+    }).members;
     assert(notesOf(`1 ^ @tempo(150) 1`).every(note => note.bpm === 150),
         "a tempo stacked by ^ must reach the following notes");
-    assert(markedChord.mergeKey === MERGE_KEY_DEFAULT, "a folded member's own merge group must not leak to the chord");
-    assert(nearly(markedChord.box.w, markedChord.members[0].box.w)
-        && nearly(markedTempo.objects[1].box.x, layoutOf(`1 1`).objects[1].box.x),
+    assert(markedChord.node.mergeKey === MERGE_KEY_DEFAULT, "a folded member's own merge group must not leak to the chord");
+    assert(nearly(markedChord.box.w, markedTempo.hostOf(markedLead)!.box.w)
+        && nearly(markedTempo.hosts[1].box.x, layoutOf(`1 1`).hosts[1].box.x),
     "only the lead member decides the chord's horizontal footprint, so a wide upper mark must not push the next note away");
 
     const markedKey = layoutOf(`1 ^ @1(F#) 1`);
-    const markedKeyChord = markedKey.objects[0] as VisualTemporalNode & {
+    const markedKeyChord = markedKey.hosts[0].node as TemporalNodeBase & {
         members: readonly { resolvedMidi?: number }[];
     };
-    assert(markedKeyChord.members[0].resolvedMidi === 66 && (markedKey.objects[1] as { resolvedMidi?: number }).resolvedMidi === 66,
+    assert(markedKeyChord.members[0].resolvedMidi === 66 && (markedKey.hosts[1].node as { resolvedMidi?: number }).resolvedMidi === 66,
         "a key stacked by ^ must apply to its own chord and to the following notes");
 
     assert(notesOf(`@tempo(60) @tempo(150) > 1 1`).every(note => note.bpm === 150),
@@ -211,8 +211,8 @@ test("_ 把成员叠到宿主下方，^ 叠到上方", () => {
     assert(glyphPositions(`1 _ 3`) === glyphPositions(`@down(1, 3)`),
         "_ 语法糖必须与 @down 显式调用逐位一致");
     // 宿主留在轨道基线上，所以只向下堆叠时视觉轴不会被抬高
-    const upward = layoutOf(`1 ^ 3`).objects[0] as VisualTemporalNode;
-    const downward = layoutOf(`1 _ 3`).objects[0] as VisualTemporalNode;
+    const upward = layoutOf(`1 ^ 3`).hosts[0];
+    const downward = layoutOf(`1 _ 3`).hosts[0];
     assert(nearly(upward.box.h, downward.box.h), "两个方向撑开的总高度必须相同");
     assert(downward.box.visualAxis < upward.box.visualAxis,
         "向下堆叠不得抬高视觉轴，否则宿主会离开轨道基线");
@@ -242,9 +242,10 @@ test("混写折叠体的 toString 是可解析的等价写法", () => {
 
 test("up 和 down 支持 gap 参数与 @set 设置，并校验非负长度", () => {
     const gapsOf = (source: string) => {
-        const { members } = layoutOf(source).objects[0] as VisualTemporalNode & {
-            members: readonly { box: LayoutBox }[];
-        };
+        const layout = layoutOf(source);
+        const members = (layout.hosts[0].node as TemporalNodeBase & {
+            members: readonly TemporalNodeBase[];
+        }).members.map(member => layout.hostOf(member)!);
         return members.slice(1).map((m, i) => {
             const ref = members[i].box.y < members[0].box.y && m.box.y > members[0].box.y ? members[0] : members[i];
             return ref.box.y >= m.box.y ? ref.box.y - (m.box.y + m.box.h) : m.box.y - (ref.box.y + ref.box.h);

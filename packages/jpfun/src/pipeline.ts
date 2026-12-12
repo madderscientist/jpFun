@@ -26,7 +26,7 @@ export interface CompileScoreOptions extends LowerScoreOptions, DocumentLayoutOp
 export interface LowerScoreResult {
     lineStarts: number[];       // diagnostics 使用的逻辑行起点
     maskedSource: string;       // 保持源码偏移不变的预处理结果
-    diagnostics: Diagnostic[];  // 解析与时间固化的诊断；排版时继续写入同一数组
+    diagnostics: Diagnostic[];  // 解析与时间固化的诊断；排版不写入，排版结果另持副本
     ast: ASTBraceNode;          // 完整 AST 根节点
     lowering: LoweringResult;   // 时间流与关系对象
 }

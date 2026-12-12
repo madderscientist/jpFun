@@ -1,17 +1,12 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { getLayoutBounds, layoutLocalSequence } from "../../layout/engine.js";
-import type { HorizontalLineView, LayoutBox, LayoutPoint, LayoutPrepareContext } from "../../layout/types.js";
+import { getLayoutBounds } from "../../layout/host.js";
+import { layoutLocalSequence } from "../../layout/horizontal.js";
+import type { HorizontalLineView, LayoutHost, LayoutPoint, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringAttachment } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
 import { Track } from "../../lowering/track.js";
-import {
-    transferFunctionAddons,
-    isVisualTemporalNode,
-    TemporalNodeBase,
-    type TimeState,
-    type VisualTemporalNode,
-} from "../temporal.js";
+import { TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { ParserContext } from "../../parser/parserContext.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -189,7 +184,7 @@ export class GraceNode extends ASTFunctionNode {
         });
 
         const [hostNode] = hostEvents;
-        if (hostEvents.length !== 1 || !isVisualTemporalNode(hostNode)) {
+        if (hostEvents.length !== 1 || !hostNode.visual) {
             throw new ErrorDiagnostic(
                 "E_GRACE_INVALID_HOST",
                 "@grace 的宿主必须恰好产生一个可见元素",
@@ -197,7 +192,7 @@ export class GraceNode extends ASTFunctionNode {
             );
         }
         const events = columns.flat();
-        if (!events.some(isVisualTemporalNode)) {
+        if (!events.some(event => event.visual)) {
             throw new ErrorDiagnostic(
                 "E_GRACE_INVALID_CONTENT",
                 "@grace 的倚音至少需要一个可见对象",
@@ -229,13 +224,12 @@ const GRACE_RISE = 0.18;
 /** 倚音复合体：宿主与倚音都折叠在这一个盒子里，对外只是一个可见事件 */
 export class GraceTemporal extends TemporalNodeBase {
     declare ast: GraceNode;
-    declare box: LayoutBox;
 
-    readonly host: VisualTemporalNode;
+    readonly host: TemporalNodeBase;
     /** 可见倚音按局部时间成列，同列成员分属不同声部 */
-    readonly graceColumns: readonly (readonly VisualTemporalNode[])[];
+    readonly graceColumns: readonly (readonly TemporalNodeBase[])[];
     /** graceColumns 按列展开 */
-    readonly graces: readonly VisualTemporalNode[];
+    readonly graces: readonly TemporalNodeBase[];
 
     /** 倚音子域的根轨：由宿主轨分出，不挂进它的分组，子域之外不可见 */
     private readonly root: Track;
@@ -246,15 +240,10 @@ export class GraceTemporal extends TemporalNodeBase {
     /** 与 events 一一对应的局部起点，已随时值减半 */
     private readonly starts: readonly Fraction[];
 
-    /** 成员相对本盒左上角的局部偏移，onPlaced 时同步为绝对坐标 */
-    private hostOffset: LayoutPoint = { x: 0, y: 0 };
-    private graceOffsets: LayoutPoint[] = [];
-    /** 倚音线起点，同样是局部偏移 */
-    private hookOrigin: LayoutPoint | null = null;
 
     constructor(
         ast: GraceNode,
-        host: VisualTemporalNode,
+        host: TemporalNodeBase,
         columns: readonly (readonly TemporalNodeBase[])[],
         root: Track,
         attachments: readonly LoweringAttachment[],
@@ -268,26 +257,25 @@ export class GraceTemporal extends TemporalNodeBase {
 
         this.T.copyFrom(host.T);
         this.mergeKey = host.mergeKey;
-        this.initLayoutBox();
 
-        // 宿主携带整体节奏，它的修饰暂时成为复合体的修饰，自动连梁才看得到
+        // 宿主携带整体节奏，它的修饰成为复合体的修饰，自动连梁才看得到
         if (host.addon) this.addon = { ...host.addon };
         host.addon = void 0;
         // 成员不进入全局 columns，对外由复合体代表：写在成员上的标签仍可做关系端点
         host.foldedInto = this;
 
-        const graceColumns: VisualTemporalNode[][] = [];
+        const graceColumns: TemporalNodeBase[][] = [];
         const events: TemporalNodeBase[] = [];
         const starts: Fraction[] = [];
         for (const column of columns) {
             // 倚音默认就是八分音符，局部时间整体减半；成员的 t 随后与宿主同步，所以局部起点另存
             const start = column[0].t.clone().divPow2();
-            const visible: VisualTemporalNode[] = [];
+            const visible: TemporalNodeBase[] = [];
             for (const event of column) {
                 event.foldedInto = this;
                 events.push(event);
                 starts.push(start);
-                if (isVisualTemporalNode(event)) visible.push(event);
+                if (event.visual) visible.push(event);
             }
             if (visible.length > 0) graceColumns.push(visible);
         }
@@ -298,8 +286,8 @@ export class GraceTemporal extends TemporalNodeBase {
 
         // 承担节奏的倚音成员按声部与零时长标记切段；同段视觉上首尾相接，无条件连成一束减时线
         // 折叠成员不进全局时间列，autobeam 看不到它们，要手动调用且强制连接
-        const runs = new Map<Track, VisualTemporalNode[]>();
-        const graceRuns: VisualTemporalNode[][] = [];
+        const runs = new Map<Track, TemporalNodeBase[]>();
+        const graceRuns: TemporalNodeBase[][] = [];
         for (const grace of this.graces) {
             // 调号、速度这类零时长标记不承担节奏，还会在视觉上把本声部的倚音串切断
             if (grace.T.isZero()) {
@@ -341,8 +329,8 @@ export class GraceTemporal extends TemporalNodeBase {
         return offset;
     }
 
-    override prepareHorizontal(line: HorizontalLineView) {
-        this.host.prepareHorizontal?.(line);
+    override prepareHorizontal({ data: { host } }: LayoutHost<GraceLayout>, line: HorizontalLineView, context: LayoutPrepareContext) {
+        host.painter.prepareHorizontal?.(host, line, context);
     }
 
     /** 按最长声部的书写时长 × 1/4 借时，最多占宿主一半；前倚音借开头，后倚音借末尾。 */
@@ -378,15 +366,18 @@ export class GraceTemporal extends TemporalNodeBase {
      * 倚音内容作为子域先排成一个刚性块，块内的附件同时就位；含约束留白的宽度计入复合盒，
      * 因此左右邻居会被固有宽度推开，不会在空间紧张时被压穿。
      */
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout(self: LayoutHost<GraceLayout>, context: LayoutPrepareContext) {
         if (this.events.some(event => event.addon?.breakBefore))
             throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", this.ast.grace.sourceSpan);
-        // lowering 期间修饰挂在复合体上（augmenter 要看到整体节奏），渲染时交给宿主：
-        // 减时线要落在宿主数字与下八度点之间，而不是压在整个倚音盒下面
-        transferFunctionAddons(this, this.host);
-        const block = context.layoutSubdomain!(this, this.graceColumns, this.root, this.attachments);
-        const hostWidth = layoutLocalSequence([this.host], context);
-        this.springConfig = { ...this.host.springConfig };
+        const host = context.hostOf(this.host);
+        const graceColumns = this.graceColumns.map(column => column.map(context.hostOf));
+        const block = context.layoutSubdomain(this, graceColumns, this.root, this.attachments);
+        // 整体的修饰交还宿主绘制
+        host.addon = self.addon;
+        self.addon = undefined;
+        const hostWidth = layoutLocalSequence([host], context);
+        self.springConfig = { ...host.springConfig };
+        const { box, ports } = self;
 
         const graceEm = this.ast.size * GRACE_SCALE;
         const sideGap = graceEm * 0.2;
@@ -395,75 +386,83 @@ export class GraceTemporal extends TemporalNodeBase {
 
         // 倚音贴着宿主的肩线而不是宿主盒顶：宿主本身也是复合体时，
         // 肩线由它转发上来，所以两侧倚音会落在同一高度而不是层层叠高
-        const shoulder = this.host.ports[SHOULDER_PORT]?.y ?? 0;
+        const shoulder = host.ports[SHOULDER_PORT]?.y ?? 0;
         const graceTop = shoulder - rise - block.height;
-        const hostBounds = getLayoutBounds(this.host);
+        const hostBounds = getLayoutBounds(host);
         const lift = Math.max(0, -graceTop, -hostBounds.y);
         const graceX = pre ? 0 : hostWidth + sideGap;
-        this.hostOffset = {
-            x: this.host.box.x + (pre ? block.width + sideGap : 0),
+        const hostOffset = {
+            x: host.box.x + (pre ? block.width + sideGap : 0),
             y: lift,
         };
-        this.graceOffsets = block.positions.map(position => ({
+        const graceOffsets = block.positions.map(position => ({
             x: graceX + position.x,
             y: graceTop + lift + position.y,
         }));
 
-        this.box.w = hostWidth + sideGap + block.width;
-        this.box.h = lift + hostBounds.y + hostBounds.h;
-        this.box.anchor = this.hostOffset.x + this.host.box.anchor;
-        this.box.visualAxis = lift + this.host.box.visualAxis;
+        box.w = hostWidth + sideGap + block.width;
+        box.h = lift + hostBounds.y + hostBounds.h;
+        box.anchor = hostOffset.x + host.box.anchor;
+        box.visualAxis = lift + host.box.visualAxis;
 
         // 端口原样上提：减时线、歌词、连音线都接到宿主上，关系函数不需要认识倚音
-        for (const name in this.host.ports) {
-            const port = this.host.ports[name];
-            this.ports[name] = {
-                ...port,
-                x: this.hostOffset.x + port.x,
-                y: this.hostOffset.y + port.y,
-            };
+        for (const name in host.ports) {
+            const port = host.ports[name];
+            ports[name] = { ...port, x: hostOffset.x + port.x, y: hostOffset.y + port.y };
         }
         // 宿主没有肩线时它自己的盒顶就是肩线；有则上面那轮转发已经带偏移抬好了
-        this.ports[SHOULDER_PORT] ??= { x: this.box.anchor, y: this.hostOffset.y };
+        ports[SHOULDER_PORT] ??= { x: box.anchor, y: hostOffset.y };
 
         // 钩形曲线挂在靠近宿主的那个倚音成员下方，零时长标记不承接它；高度取成员的最低下沿，不含块内附件
-        const rhythmic = this.graces.filter(grace => !grace.T.isZero());
+        const graces = graceColumns.flat();
+        const rhythmic = graces.filter(grace => !grace.T.isZero());
         const near = pre ? rhythmic.at(-1) : rhythmic[0];
-        this.hookOrigin = near ? {
-            x: this.graceOffsets[this.graces.indexOf(near)].x + near.box.anchor,
-            y: Math.max(...this.graces.map((grace, index) => this.graceOffsets[index].y + grace.box.h)),
+        const hookOrigin = near ? {
+            x: graceOffsets[graces.indexOf(near)].x + near.box.anchor,
+            y: Math.max(...graces.map((grace, index) => graceOffsets[index].y + grace.box.h)),
         } : null;
+        self.data = { host, graces, hostOffset, graceOffsets, hookOrigin };
     }
 
     /** 引擎每次改变本节点坐标后，按准备阶段保存的局部偏移重算成员绝对坐标 */
-    override onPlaced() {
-        this.host.box.x = this.box.x + this.hostOffset.x;
-        this.host.box.y = this.box.y + this.hostOffset.y;
-        this.host.onPlaced?.();
+    override onPlaced({ box, data }: LayoutHost<GraceLayout>) {
+        const { host, graces, hostOffset, graceOffsets } = data;
+        host.box.x = box.x + hostOffset.x;
+        host.box.y = box.y + hostOffset.y;
+        host.painter.onPlaced?.(host);
 
-        this.graces.forEach((grace, i) => {
-            grace.box.x = this.box.x + this.graceOffsets[i].x;
-            grace.box.y = this.box.y + this.graceOffsets[i].y;
-            grace.onPlaced?.();
+        graces.forEach((grace, i) => {
+            grace.box.x = box.x + graceOffsets[i].x;
+            grace.box.y = box.y + graceOffsets[i].y;
+            grace.painter.onPlaced?.(grace);
         });
     }
 
-    override paint(painter: Painter) {
-        for (const member of [this.host, ...this.graces]) paintVisual(painter, member);
+    override paint({ box, data }: LayoutHost<GraceLayout>, painter: Painter) {
+        for (const member of [data.host, ...data.graces]) paintVisual(painter, member);
 
-        if (!this.hookOrigin) return;
+        const { hookOrigin } = data;
+        if (!hookOrigin) return;
         const graceEm = this.ast.size * GRACE_SCALE;
-        const hookOrigin = this.hookOrigin;
         const dir = this.ast.side === "pre" ? 1 : -1;
         painter.drawPath(
             HOOK_COMMANDS,
             { stroke: "#000", strokeWidth: Math.max(0.8, graceEm * HOOK_WIDTH) },
             {
-                x: this.box.x + hookOrigin.x,
-                y: this.box.y + hookOrigin.y,
+                x: box.x + hookOrigin.x,
+                y: box.y + hookOrigin.y,
                 scaleX: graceEm * dir,
                 scaleY: graceEm,
             },
         );
     }
+}
+
+/** 本轮成员主体与它们相对本盒左上角的局部偏移；倚音线起点同样是局部偏移 */
+interface GraceLayout {
+    host: LayoutHost;
+    graces: LayoutHost[];
+    hostOffset: LayoutPoint;
+    graceOffsets: LayoutPoint[];
+    hookOrigin: LayoutPoint | null;
 }

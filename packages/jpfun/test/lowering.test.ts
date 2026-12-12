@@ -55,17 +55,17 @@ test("修饰作用域在推进时间前逐个更新事件", () => {
 });
 
 test("控制事件默认独占一列，不吞掉并行轨的同时刻音符", () => {
-    const [tempoMark, upperNote, lowerNote] = layoutOf(`@stack({@tempo(120) 1}, {3})`).objects;
+    const [tempoMark, upperNote, lowerNote] = layoutOf(`@stack({@tempo(120) 1}, {3})`).hosts;
     assert(nearly(upperNote.box.x, lowerNote.box.x),
         "a control event must not steal the parallel track's first note into its own column");
     assert(tempoMark.box.x < upperNote.box.x, "a control event sorts left of the notes at the same time");
 });
 
 test("关系语法糖只吞并左侧的一个操作数", () => {
-    const sugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 & 6 1 2`).objects;
+    const sugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 & 6 1 2`).hosts;
     assert(sugarKeepsLeft.length === 9, "the & sugar must keep every node parsed before its left operand");
     assert(sugarKeepsLeft[5].track !== sugarKeepsLeft[6].track, "the & sugar must still create a branch lane");
-    const upSugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 ^ 6 1 2`).objects;
+    const upSugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 ^ 6 1 2`).hosts;
     assert(upSugarKeepsLeft.length === 8, "the ^ sugar must keep every node parsed before its left operand");
 });
 
@@ -73,7 +73,7 @@ test("重复 lowering 同一棵 AST 不会残留上一轮的事件", () => {
     const repeatAst = parse(`@div({1 2}, 1)`);
     for (let i = 0; i < 2; i++) {
         const repeatResult = layoutDocument(createLowering().lowerDocument(repeatAst), layoutContext);
-        assert(repeatResult.objects.length === 2, "repeated lowering must not retain temporal objects on AST nodes");
+        assert(repeatResult.hosts.length === 2, "repeated lowering must not retain temporal objects on AST nodes");
         assert(repeatResult.attachments.length === 1, "repeated lowering must create exactly one fresh auto beam");
     }
 });

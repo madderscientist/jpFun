@@ -1,7 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
 import { pathBounds } from "../../layout/path.js";
-import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment } from "../../layout/types.js";
+import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type {
@@ -19,7 +19,7 @@ import {
     type ParserContext,
     type SourceSpan,
 } from "../ASTtypes.js";
-import { isVisualTemporalNode, type TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 
 const MAX_SUBNOTES = 256;
 
@@ -31,23 +31,24 @@ function isAudibleNote(item: PlaybackSpan): item is PlaybackNote {
     return "midi" in item;
 }
 
-function collectNoteAxes(node: VisualTemporalNode, axes: number[] = []): number[] {
-    if ("host" in node && isVisualTemporalNode(node.host as TemporalNodeBase)) {
-        return collectNoteAxes(node.host as VisualTemporalNode, axes);
+/** 复合体沿宿主或成员展开，收集其中的发声音符 */
+function collectNotes(node: TemporalNodeBase, notes: TemporalNodeBase[] = []): TemporalNodeBase[] {
+    if ("host" in node && (node.host as TemporalNodeBase).visual) {
+        return collectNotes(node.host as TemporalNodeBase, notes);
     }
     if ("members" in node && Array.isArray(node.members)) {
-        for (const member of node.members as VisualTemporalNode[]) collectNoteAxes(member, axes);
-        return axes;
+        for (const member of node.members as TemporalNodeBase[]) collectNotes(member, notes);
+        return notes;
     }
     if (typeof (node as { resolvedMidi?: unknown }).resolvedMidi === "number"
         || (node.ast as { name?: unknown }).name === "9") {
-        axes.push(node.box.y + node.box.visualAxis);
+        notes.push(node);
     }
-    return axes;
+    return notes;
 }
 
-function visualCenterY(node: VisualTemporalNode): number {
-    const axes = collectNoteAxes(node);
+function visualCenterY(node: TemporalNodeBase, { hostOf }: AttachmentLayoutContext): number {
+    const axes = collectNotes(node).map(note => hostOf(note).box).map(box => box.y + box.visualAxis);
     return (Math.min(...axes) + Math.max(...axes)) / 2;
 }
 
@@ -144,7 +145,7 @@ export class TremoloNode extends ASTFunctionNode {
         }
         const group: TremoloGroup = {
             nodes: [],
-            onTemporal(node) { if (isVisualTemporalNode(node)) group.nodes.push(node); },
+            onTemporal(node) { if (node.visual) group.nodes.push(node); },
         };
         ctx.beginLoweringGroup(this, group);
         return [];
@@ -172,12 +173,6 @@ export class TremoloNode extends ASTFunctionNode {
         const attachment = new TremoloAttachment(nodes, this);
         ctx.addAttachment(attachment);
         ctx.deferFinalize(() => attachment.finalize());
-        const anchorHost = isSingle ? nodes.at(-1)! : nodes[0];
-        const prepare = anchorHost.prepareHorizontal;
-        anchorHost.prepareHorizontal = line => {
-            prepare?.call(anchorHost, line);
-            attachment.registerHorizontal(line);
-        };
         return [];
     }
 
@@ -189,27 +184,34 @@ export class TremoloNode extends ASTFunctionNode {
 TremoloNode satisfies ASTFunctionClass;
 
 interface TremoloGroup extends LoweringGroup {
-    nodes: VisualTemporalNode[];
+    nodes: TemporalNodeBase[];
 }
 
 class TremoloAttachment implements LayoutAttachment {
     readonly kind = "tremolo";
     readonly layer = "foreground" as const;
-    readonly endPoints: readonly VisualTemporalNode[];
+    readonly endPoints: readonly TemporalNodeBase[];
     get sourceSpan() { return this.owner.sourceSpan; }
 
     constructor(
-        private readonly nodes: readonly VisualTemporalNode[],
+        private readonly nodes: readonly TemporalNodeBase[],
         private readonly owner: TremoloNode,
     ) {
         const isSingle = nodes.length === 1 || isDash(nodes[1]);
         this.endPoints = isSingle ? [nodes.at(-1)!] : [nodes[0], nodes[1]];
+        // 包装首端点的横向准备，在它占列的行里注册震音所需的间距
+        const [first] = this.endPoints;
+        const prepare = first.prepareHorizontal;
+        first.prepareHorizontal = (host, line, context) => {
+            prepare?.call(first, host, line, context);
+            if (line.columnOf(first) >= 0) this.prepareLine(line, context);
+        };
     }
 
     finalize() {
         const { nodes, owner, endPoints } = this;
         const single = endPoints.length === 1;
-        if (collectNoteAxes(nodes[0]).length === 0 || (!single && collectNoteAxes(nodes[1]).length === 0)) {
+        if (collectNotes(nodes[0]).length === 0 || (!single && collectNotes(nodes[1]).length === 0)) {
             throw new ErrorDiagnostic(
                 "E_TREMOLO_CONTENT",
                 "@tremolo 的目标必须包含发声音符",
@@ -284,15 +286,15 @@ class TremoloAttachment implements LayoutAttachment {
         };
     }
 
-    registerHorizontal(line: HorizontalLineView) {
+    private prepareLine(line: HorizontalLineView, { hostOf }: LayoutPrepareContext) {
         if (this.nodes.some(node => line.lineOf(node) !== line.index))
             throw new ErrorDiagnostic("E_TREMOLO_CROSS_LINE", "@tremolo 不支持跨谱面行", this.sourceSpan);
         if (this.endPoints.length === 1) {
-            const host = this.endPoints[0];
-            if (line.columnOf(host) < 0) return;
-            const size = host.ast.size;
+            const node = this.endPoints[0];
+            const host = hostOf(node);
+            const size = host.size;
             const space = host.box.w - host.box.anchor + size * 0.6;
-            line.registerHorizontalLayoutHook(host, host, ({ columns, start }) => {
+            line.registerHorizontalLayoutHook(node, node, ({ columns, start }) => {
                 for (const element of columns[start]) {
                     if (element.box !== host.box) continue;
                     element.WR = Math.max(element.WR, space);
@@ -312,34 +314,34 @@ class TremoloAttachment implements LayoutAttachment {
                 this.owner.sourceSpan,
             );
         }
-        const size = Math.max(from.ast.size, to.ast.size);
-        const right = from.box.w - from.box.anchor + size * 0.84;
+        const fromHost = hostOf(from);
+        const size = Math.max(fromHost.size, hostOf(to).size);
+        const right = fromHost.box.w - fromHost.box.anchor + size * 0.84;
         line.registerHorizontalLayoutHook(from, to, ({ columns }) => {
             for (const element of columns[start]) element.WR = Math.max(element.WR, right);
         });
     }
 
-    createGeometry({ lineOf }: AttachmentLayoutContext) {
+    createGeometry(context: AttachmentLayoutContext) {
         const { n } = this.owner;
-        const host = this.endPoints[0];
-        let size = host.ast.size;
+        const [host, to] = this.endPoints.map(context.hostOf);
+        let size = host.size;
         let left: number;
         let right: number;
         let centerY: number;
         let rise: number;
         let stepY: number;
 
-        if (this.endPoints.length === 1) {
+        if (!to) {
             left = host.box.x + host.box.w + size * 0.1;
             right = left + size * 0.34;
             centerY = host.box.y + host.box.visualAxis + size * 0.14;
             rise = size * 0.18;
             stepY = size * 0.12;
         } else {
-            const [from, to] = this.endPoints;
-            size = Math.max(from.ast.size, to.ast.size);
+            size = Math.max(host.size, to.size);
             const gap = size * 0.12;
-            const availLeft = from.box.x + from.box.w + gap;
+            const availLeft = host.box.x + host.box.w + gap;
             const availRight = to.box.x - gap;
             if (availRight <= availLeft) {
                 throw new ErrorDiagnostic(
@@ -352,7 +354,7 @@ class TremoloAttachment implements LayoutAttachment {
             const midX = (availLeft + availRight) / 2;
             left = midX - spanX / 2;
             right = midX + spanX / 2;
-            centerY = (visualCenterY(from) + visualCenterY(to)) / 2;
+            centerY = (visualCenterY(host.node, context) + visualCenterY(to.node, context)) / 2;
             rise = Math.min(size * 0.26, Math.max(size * 0.16, spanX * 0.32));
             stepY = size * 0.13;
         }
@@ -365,7 +367,7 @@ class TremoloAttachment implements LayoutAttachment {
             y: bounds.y - strokeWidth / 2,
             w: bounds.w + strokeWidth,
             h: bounds.h + strokeWidth,
-            line: lineOf(host),
+            line: context.lineOf(host.node),
             track: host.track,
         };
         return {

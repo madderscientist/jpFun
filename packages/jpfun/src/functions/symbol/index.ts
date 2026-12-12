@@ -1,5 +1,5 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import type { LayoutBox, LayoutPrepareContext, Rect } from "../../layout/types.js";
+import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
 import { MERGE_KEY_DEFAULT, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type {
@@ -220,15 +220,12 @@ type ResolvedSymbolNode = SymbolNode & { readonly definition: SymbolDefinition }
 
 class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
     declare ast: ResolvedSymbolNode;
-    declare box: LayoutBox;
 
     /** 符号自身坐标系里的固有包围盒，与布局轮次无关 */
     private readonly bounds: Rect;
     private readonly height: number;
     /** 文字记号的内容与字号，图形记号为空 */
     private readonly label?: { content: string; style: TextStyle };
-    private scale = 1;
-    private baseline = 0;
 
     constructor(ast: ResolvedSymbolNode) {
         super();
@@ -245,29 +242,31 @@ class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
             content: text.content,
             style: { fontSize: this.height, fontFamily: text.fontFamily, fontStyle: text.fontStyle },
         };
-        this.initLayoutBox();
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    /** 文字记号的 data 是基线，图形记号的 data 是缩放比 */
+    override prepareLayout(host: LayoutHost<number>, context: LayoutPrepareContext) {
+        const { box } = host;
+        const scale = this.height / this.bounds.h;
         if (this.label) {
             const metrics = context.textMeasurer.measureText(this.label.content, this.label.style);
-            this.box.w = metrics.w;
-            this.box.h = metrics.h;
-            this.baseline = metrics.baseline;
+            box.w = metrics.w;
+            box.h = metrics.h;
+            host.data = metrics.baseline;
         } else {
-            this.scale = this.height / this.bounds.h;
-            this.box.w = this.bounds.w * this.scale;
-            this.box.h = this.height + (this.ast.definition.paddingBottom ?? 0) * this.scale;
+            box.w = this.bounds.w * scale;
+            box.h = this.height + (this.ast.definition.paddingBottom ?? 0) * scale;
+            host.data = scale;
         }
-        this.box.anchor = !this.label && this.ast.definition.anchor !== undefined
-            ? (this.ast.definition.anchor - this.bounds.x) * this.scale
-            : this.box.w / 2;
-        this.box.visualAxis = this.box.h / 2;
+        box.anchor = !this.label && this.ast.definition.anchor !== undefined
+            ? (this.ast.definition.anchor - this.bounds.x) * scale
+            : box.w / 2;
+        box.visualAxis = box.h / 2;
     }
 
-    override paint(painter: Painter) {
-        if (this.label) painter.drawText(this.label.content, this.box.x, this.box.y + this.baseline, this.label.style);
-        else paintSymbol(painter, this.ast.definition.shapes ?? [], this.bounds, this.box, this.scale);
+    override paint({ box, data }: LayoutHost<number>, painter: Painter) {
+        if (this.label) painter.drawText(this.label.content, box.x, box.y + data, this.label.style);
+        else paintSymbol(painter, this.ast.definition.shapes ?? [], this.bounds, box, data);
     }
 
     /** 控制流在生成事件之前展开，emitPlayback 够不到，所以单独接一次 */

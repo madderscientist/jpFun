@@ -4,7 +4,6 @@ import { deepStrictEqual, throws } from "node:assert/strict";
 import { layoutDocument } from "../src/layout/engine.js";
 import type { LayoutAttachment } from "../src/layout/types.js";
 import { DEFAULT_PAGE_CONFIG, paginateLayoutLines } from "../src/layout/page.js";
-import { isVisualTemporalNode } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { paintLayoutPages } from "../src/render/paint.js";
@@ -31,14 +30,14 @@ test("换行、换页都是零时值标记，layout 才分配行号", () => {
         const lowered = lower(source);
         const nodes = lowered.columns.flat();
         const control = nodes.find(n => n.addon?.breakBefore)!;
-        assert(!isVisualTemporalNode(control) && control.T.isZero(), source);
+        assert(!control.visual && control.T.isZero(), source);
         if (boundary === "@page()") deepStrictEqual(control.ast.toString(source), boundary);
 
         const layout = layoutDocument(lowered, layoutContext);
         deepStrictEqual([layout.lineOf(control), layout.lineCount, layout.pages.length], [1, 2, pages]);
-        deepStrictEqual(layout.objects.map(layout.lineOf), [0, 0, 1, 1]);
+        deepStrictEqual(layout.hosts.map(host => layout.lineOf(host.node)), [0, 0, 1, 1]);
         assert(nodes.every(n => !("layoutLine" in n)), "layout must not store row numbers on time events");
-        const [first, , next] = layout.objects;
+        const [first, , next] = layout.hosts;
         assert(nearly(first.box.x, next.box.x) && next.box.y > first.box.y + first.box.h, source);
     }
 });
@@ -88,13 +87,13 @@ test("同一时间流重复排版不累加派生附件，折叠成员、小节�
 
 test("br 只换一行，行距由 gap 单处覆盖、@set 设置后续默认", () => {
     assert(layoutOf(`1 @br(2) 2`).lineCount === 2, "a positional br argument is a gap, not a line offset");
-    const { objects } = layoutOf(`@set(br.gap=5px) 1 @br() 2 @br(20px) 3 @set(br.gap=12px) @br() 4 @br(-3px) 5`);
-    deepStrictEqual(objects.slice(1).map((node, i) => Math.round(node.box.y - objects[i].box.y - objects[i].box.h)), [5, 20, 12, -3],
+    const { hosts } = layoutOf(`@set(br.gap=5px) 1 @br() 2 @br(20px) 3 @set(br.gap=12px) @br() 4 @br(-3px) 5`);
+    deepStrictEqual(hosts.slice(1).map((host, i) => Math.round(host.box.y - hosts[i].box.y - hosts[i].box.h)), [5, 20, 12, -3],
         "gap must override one break, @set must change later defaults, and negative gaps overlap lines");
 
     const lineTwoY = (source: string) => {
         const layout = layoutOf(source);
-        return layout.objects.find(node => layout.lineOf(node) === 1)!.box.y;
+        return layout.hosts.find(host => layout.lineOf(host.node) === 1)!.box.y;
     };
     assert(nearly(lineTwoY(`@stack({1 @br(gap=8px) 2}, {3 @br(gap=15px) 4})`), lineTwoY(`@stack({1 @br(gap=15px) 2}, {3 @br(gap=15px) 4})`)),
         "simultaneous breaks must use the larger gap");
@@ -106,7 +105,7 @@ test("br 只换一行，行距由 gap 单处覆盖、@set 设置后续默认", (
 
 test("负行距把后一行移到首行上方时，自然页完整容纳两行并正确衔接下一页", () => {
     const layout = layoutOf("1 @br(-140px) 2 @page() 3");
-    const [first, second, third] = layout.objects.map(node => node.box);
+    const [first, second, third] = layout.hosts.map(host => host.box);
     const { marginTop, marginBottom } = DEFAULT_PAGE_CONFIG;
     assert(nearly(second.y - first.y - first.h, -140), "the requested negative gap must be preserved");
     assert(nearly(second.y, marginTop) && nearly(layout.pages[0].bounds.h, first.y + first.h + marginBottom),
@@ -121,13 +120,13 @@ test("并行轨的同时刻 br 归并成一列，只换一次行；跨越换行�
         "simultaneous parallel br controls must merge into one column");
     const parallel = layoutDocument(lowered, layoutContext);
     assert(parallel.lineCount === 2, "simultaneous br controls on different tracks must break the score only once");
-    deepStrictEqual(parallel.objects.map(parallel.lineOf), [0, 0, 1, 1]);
+    deepStrictEqual(parallel.hosts.map(host => parallel.lineOf(host.node)), [0, 0, 1, 1]);
 
     assert(layoutOf(`1 @br() @br() 2`).lineCount === 3, "two br controls on one track must accumulate into two line offsets");
 
     // 只有一轨写了 br 时，同一合并列里的另一轨事件也要换到新行
     const singleBreak = layoutOf(`@stack({1 @br() 2}, {3 4})`);
-    deepStrictEqual(singleBreak.objects.filter(node => node.t.equals(1)).map(singleBreak.lineOf), [1, 1]);
+    deepStrictEqual(singleBreak.hosts.filter(host => host.t.equals(1)).map(host => singleBreak.lineOf(host.node)), [1, 1]);
 
     expectLayoutError(`@stack({1.},{2 @br() 3})`, "E_BREAK_INSIDE_EVENT");
 });
@@ -196,7 +195,7 @@ test("有限高度的页面把系统分页并分配行间距", () => {
     assert(paged.pages[0].bounds.h === 80 && paged.pages[1].bounds.y === 80, "finite pages must keep exact stacked paper bounds");
     assert(paged.bounds.w === 200 && paged.bounds.h === 160, "document bounds must include both complete pages");
 
-    const [pageLine0, pageLine1, pageLine2, pageLine3] = paged.objects;
+    const [pageLine0, pageLine1, pageLine2, pageLine3] = paged.hosts;
     const fullPageGap = pageLine1.box.y - pageLine0.box.y - pageLine0.box.h;
     const lastPageGap = pageLine3.box.y - pageLine2.box.y - pageLine2.box.h;
     const share = (80 - 10 - 10 - pageLine0.box.h - pageLine1.box.h - 5) / 2;
@@ -211,7 +210,7 @@ test("有限高度的页面把系统分页并分配行间距", () => {
 1 @br() 2
 `);
     assert(singlePerPage.pages.length === 2, "the sample must place one system on each page");
-    assert(nearly(singlePerPage.objects[0].box.y, 10),
+    assert(nearly(singlePerPage.hosts[0].box.y, 10),
         "a closed page with one system must keep it at the top instead of centering it");
 });
 
@@ -232,7 +231,7 @@ test("once 不改写默认值；自动续页沿用版心和编号，下一次显
     const layout = compileValid(`${first} 1 | ${once} 2 | @br() 3 | @page() 4 |`).layout;
     deepStrictEqual(layout.pages.map(p => p.bounds.w), [240, 320, 320, 240]);
     for (const [kind, shift] of [["note", 30], ["bar", 80]] as const) {
-        const [a, b, c, d] = layout.objects.filter(n => n.kind === kind).map(n => n.box.x);
+        const [a, b, c, d] = layout.hosts.filter(h => h.node.kind === kind).map(h => h.box.x);
         assert(nearly(b - a, shift) && nearly(c, b) && nearly(d, a), `${kind} must follow the active margins`);
     }
     const texts = layout.attachments.flatMap(attachmentCommands).filter(c => c.kind === "text").map(c => c.text);
@@ -316,7 +315,7 @@ test("有后置平移时，换页后继续复测附件占用", () => {
         const layout = layoutDocument(lowered, layoutContext);
         deepStrictEqual(layout.pages[0].lineEnd, 1, last);
         const [mark] = layout.attachments[0].regions;
-        const second = layout.objects.find(node => layout.lineOf(node) === 1)!;
+        const second = layout.hosts.find(host => layout.lineOf(host.node) === 1)!;
         assert(mark.y + mark.h <= second.box.y, `${last}: the attachment must not overlap the next line`);
     }
 });
@@ -418,7 +417,7 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     const singleLayout = layoutOf('@page(barNumbering="(1)")\nN: 1 2 4 5 | 1 2 3 4 |\n\nN: 1 2 4 5 | 1 2 3 4\n\nN: 1 2 4 5 | 1 2 3 4');
     const singleTexts = singleLayout.attachments.flatMap(att => attachmentCommands(att)).filter(cmd => cmd.kind === "text");
     deepStrictEqual(singleTexts.map(cmd => cmd.text), ["(3)"]);
-    const secondLineNote = singleLayout.objects.find(obj => singleLayout.lineOf(obj) === 1 && !obj.T.isZero())!;
+    const secondLineNote = singleLayout.hosts.find(host => singleLayout.lineOf(host.node) === 1 && !host.T.isZero())!;
     assert(singleTexts[0].x < secondLineNote.box.x && singleTexts[0].y < secondLineNote.box.y,
         "single-voice bar numbers must sit to the upper-left of the line");
 
@@ -443,8 +442,8 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     const mvAttachment = mvLayout.attachments.find(att => att.layer === "foreground" && att.regions.length === 1)!;
     const mvTexts = attachmentCommands(mvAttachment).filter(cmd => cmd.kind === "text");
     deepStrictEqual(mvTexts.map(cmd => cmd.text), ["(3)"]);
-    const topName = mvLayout.objects.find(obj => mvLayout.lineOf(obj) === 1 && obj.mergeKey === -2)!;
-    const topNote = mvLayout.objects.find(obj => mvLayout.lineOf(obj) === 1 && obj.T.compare(0) > 0)!;
+    const topName = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.node.mergeKey === -2)!;
+    const topNote = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.T.compare(0) > 0)!;
     assert(mvAttachment.regions.every(region => region.track === topNote.track),
         "multi-voice bar numbers must only claim the topmost track");
     assert(mvTexts[0].x < topNote.box.x && mvTexts[0].x > topName.box.x + topName.box.anchor,
@@ -482,7 +481,7 @@ test("分页器按所有行边界分页，强制封页精确复用空间分配",
             y >= bounds.y + 10 && y + 10 <= bounds.y + bounds.h - 10), "no line may spill into another page");
     }
 
-    const { objects: [a, b, c, d] } = compileValid(
+    const { hosts: [a, b, c, d] } = compileValid(
         "@page(height=250px) @set(page.justify=false, br.gap=5px) 1 @br() 2 @page() 3 @br() 4 @page(justify=true) 5",
     ).layout;
     assert(nearly(b.box.y - a.box.y - a.box.h, 5) && d.box.y - c.box.y - c.box.h > 5,

@@ -1,6 +1,5 @@
 import type { DocumentLayoutResult } from "../layout/engine.js";
-import type { PlacedAttachment, Rect } from "../layout/types.js";
-import type { VisualTemporalNode } from "../functions/temporal.js";
+import type { LayoutHost, PlacedAttachment, Rect } from "../layout/types.js";
 import type { PaintGroup, PaintStyle, Painter, PathCommand, PathTransform, TextStyle } from "./types.js";
 
 export function layoutPageBounds(result: DocumentLayoutResult): readonly Rect[] {
@@ -10,15 +9,15 @@ export function layoutPageBounds(result: DocumentLayoutResult): readonly Rect[] 
 }
 
 /**
- * 绘制一个可见时值对象：主体后接装饰，整体放进 node.kind 分组
+ * 绘制一个可见时值对象：主体后接装饰，整体放进节点 kind 分组
  *
  * up、grace、arpeggio 等容器绘制成员时也应调用它，成员的组因此嵌套在容器组内
  */
-export function paintVisual(painter: Painter, node: VisualTemporalNode) {
-    const kind = node.kind;
+export function paintVisual(painter: Painter, host: LayoutHost) {
+    const kind = host.node.kind;
     if (kind) painter.beginGroup?.({ kind });
-    node.paint(painter);
-    for (const decoration of node.decorations) decoration.paint?.(painter);
+    host.painter.paint?.(host, painter);
+    for (const decoration of host.decorations) decoration.paint?.(painter);
     if (kind) painter.endGroup?.();
 }
 
@@ -39,7 +38,7 @@ function paintAttachments(
 /** 按固定层级把布局结果绘制到一个 Painter */
 export function paintLayout(result: DocumentLayoutResult, painter: Painter) {
     paintAttachments(painter, result.attachments, "background");
-    for (const node of result.objects) paintVisual(painter, node);
+    for (const host of result.hosts) paintVisual(painter, host);
     paintAttachments(painter, result.attachments, "foreground");
 }
 

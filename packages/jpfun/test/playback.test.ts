@@ -121,7 +121,7 @@ test("音色按音轨固化并在反复后恢复", () => {
     const defaultProgram = compilePlayback(lower(`1`)).events
         .find(event => event.kind === "program-change");
     assert(defaultProgram?.program === 0, "未声明音色时应在首音前明确使用 program 0");
-    assert(lower(`@program(10) 1`).columns[0][0].box === undefined,
+    assert(!lower(`@program(10) 1`).columns[0][0].visual,
         "program 应进入时间列但不产生可见布局对象");
     for (const source of [`@program(-1)`, `@program(1.5)`, `@program(128)`]) {
         expectPlaybackError(() => lower(source), "E_PROGRAM_INVALID");

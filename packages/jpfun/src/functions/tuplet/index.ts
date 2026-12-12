@@ -3,10 +3,7 @@ import { Fraction } from "../../fraction.js";
 import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
-import {
-    isVisualTemporalNode,
-    type VisualTemporalNode,
-} from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import {
@@ -131,7 +128,7 @@ export class TupletNode extends ASTFunctionNode {
         timeOffset.copyFrom(start).add(shortest.mul(this.normal));
 
         // 括线只依附可见主体；时值缩放本身仍覆盖所有收集到的事件。
-        const visible = positive.filter(isVisualTemporalNode);
+        const visible = positive.filter(node => node.visual);
         if (visible.length >= 2) {
             const attachment = new TupletLayoutAttachment(visible, actual, this.sourceSpan, this.font, content);
             ctx.addAttachment(attachment);
@@ -172,7 +169,7 @@ class TupletLayoutAttachment implements LayoutAttachment {
     layer = "foreground" as const;
 
     /** lowering 固化的连音语义；重复 layout 时保持不变 */
-    readonly endPoints: readonly VisualTemporalNode[];
+    readonly endPoints: readonly TemporalNodeBase[];
     private readonly actual: number;
     readonly sourceSpan: SourceSpan;
 
@@ -180,12 +177,12 @@ class TupletLayoutAttachment implements LayoutAttachment {
     private readonly style: TextStyle;
     private readonly size: number;
 
-    constructor(endPoints: readonly VisualTemporalNode[], actual: number, sourceSpan: SourceSpan, font: string,
+    constructor(endPoints: readonly TemporalNodeBase[], actual: number, sourceSpan: SourceSpan, font: string,
         private readonly content: LoweringContent) {
         this.endPoints = endPoints;
         this.actual = actual;
         this.sourceSpan = sourceSpan;
-        this.size = endPoints.reduce((size, endpoint) => Math.max(size, endpoint.ast.size), 0);
+        this.size = endPoints.reduce((size, endpoint) => Math.max(size, sizeOf(endpoint)), 0);
         this.style = {
             fontSize: this.size * 0.72,
             fontFamily: font,
@@ -207,8 +204,10 @@ class TupletLayoutAttachment implements LayoutAttachment {
     }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const first = this.endPoints[0];
-        const last = this.endPoints[this.endPoints.length - 1];
+        const head = this.endPoints[0];
+        const tail = this.endPoints[this.endPoints.length - 1];
+        const first = context.hostOf(head);
+        const last = context.hostOf(tail);
 
         // 括线覆盖首末主体的核心范围；没有 body 端口时回退到完整盒边界。
         const firstLeft = first.ports["body.left"]?.x ?? 0;
@@ -224,9 +223,9 @@ class TupletLayoutAttachment implements LayoutAttachment {
         const hookHeight = this.size * 0.18;
         const hostGap = this.size * 0.14;
         // 范围避让与内容包含分别由系统查询，局部成员和正文使用同一入口。
-        const line = context.lineOf(first);
+        const line = context.lineOf(head);
         const axis = context.getVisualAxis(line, first.track);
-        const extent = context.getRangeExtents(line, [first, last], first.track);
+        const extent = context.getRangeExtents(line, [head, tail], first.track);
         const bounds = context.getContentBounds(this.content);
         const hostTop = Math.min(axis + (extent?.top ?? 0), bounds?.y ?? Infinity);
         const strokeWidth = Math.max(1, this.size * 0.055);

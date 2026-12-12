@@ -1,8 +1,8 @@
 import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { MERGE_KEY_ANCHOR, isVisualTemporalNode, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
-import type { HorizontalLineView, LayoutBox } from "../../layout/types.js";
+import type { HorizontalLineView, LayoutHost } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 
 export class BarNode extends ASTFunctionNode {
@@ -80,18 +80,19 @@ export class BarNode extends ASTFunctionNode {
 
 BarNode satisfies ASTFunctionClass;
 
+/** 竖线与反复点相对 anchor 的局部位置 */
+interface BarLayout {
+    lines: { x: number; w: number }[];
+    repeatDots: { x: number; y: number; r: number }[];
+}
+
 class BarTemporalNode extends TemporalNodeBase {
     declare ast: BarNode;
-    declare box: LayoutBox;
-
-    private lines: { x: number; w: number }[] = [];
-    private repeatDots: { x: number; y: number; r: number }[] = [];
 
     constructor(ast: BarNode) {
         super();
         this.ast = ast;
         this.mergeKey = MERGE_KEY_ANCHOR;
-        this.initLayoutBox();
     }
 
     override onTimeState(state: TimeState) {
@@ -101,12 +102,13 @@ class BarTemporalNode extends TemporalNodeBase {
     /**
      * 给 bar 两侧的相邻元素增加 mu，避免被压缩到一起
      */
-    override prepareHorizontal(line: HorizontalLineView) {
-        const host = this.rootHost;
-        if (!isVisualTemporalNode(host)) return;
-        const run = line.trackRuns.get(host.track);
-        const index = line.trackIndexOf(host);
+    override prepareHorizontal(_host: LayoutHost, line: HorizontalLineView) {
+        // 被包装时由外层主体代表本小节线
+        const root = this.rootHost;
+        const run = line.trackRuns.get(root.track);
+        const index = line.trackIndexOf(root);
         if (!run || index < 0) return;
+        const host = run[index];
 
         const left = run[index - 1];
         if (left) {
@@ -115,17 +117,18 @@ class BarTemporalNode extends TemporalNodeBase {
         }
         const right = run[index + 1];
         // 相邻两个 bar 的中间 gap 由右侧 bar 处理，避免重复增强
-        if (right && right.mergeKey !== MERGE_KEY_ANCHOR) {
+        if (right && right.node.mergeKey !== MERGE_KEY_ANCHOR) {
             host.springConfig.mu_R! *= 4;
             right.springConfig.mu_L! *= 4;
         }
     }
 
-    override prepareLayout() {
+    override prepareLayout(host: LayoutHost<BarLayout>) {
         // 由于有最小时长，因此设置alpha依然有效
-        this.springConfig = { alpha_L: 128, alpha_R: 128 };
+        host.springConfig = { alpha_L: 128, alpha_R: 128 };
         const { type, size } = this.ast;
-        this.lines.length = 0;
+        const { box } = host;
+        const lines: BarLayout["lines"] = [];
         const repeatDots: { x: number; y: number }[] = [];
 
         const h = size;
@@ -139,22 +142,22 @@ class BarTemporalNode extends TemporalNodeBase {
         let x = hasLeftDots ? dotRadius * 2 + dotGap : 0;
 
         if (type === 1) {
-            this.lines.push({ x, w: thin });
+            lines.push({ x, w: thin });
             x += thin + gap;
-            this.lines.push({ x, w: thin });
+            lines.push({ x, w: thin });
             x += thin;
         } else if (type === 2 || type === 4 || type === 5) {
-            this.lines.push({ x, w: thin });
+            lines.push({ x, w: thin });
             x += thin + gap;
-            this.lines.push({ x, w: thick });
+            lines.push({ x, w: thick });
             x += thick;
         } else if (type === 3) {
-            this.lines.push({ x, w: thick });
+            lines.push({ x, w: thick });
             x += thick + gap;
-            this.lines.push({ x, w: thin });
+            lines.push({ x, w: thin });
             x += thin;
         } else {
-            this.lines.push({ x, w: thin });
+            lines.push({ x, w: thin });
             x += thin;
         }
 
@@ -171,33 +174,21 @@ class BarTemporalNode extends TemporalNodeBase {
             x = dotX + dotRadius;
         }
 
-        this.box.w = x;
-        this.box.h = h;
-        const anchorLine = type >= 3 && type <= 5 ? this.lines[0] : undefined;
-        this.box.anchor = anchorLine ? anchorLine.x + anchorLine.w / 2 : x / 2;
-        this.box.visualAxis = h / 2;
-        for (const line of this.lines) line.x -= this.box.anchor;
-        this.repeatDots = repeatDots.map(dot => ({ x: dot.x - this.box.anchor, y: dot.y, r: dotRadius }));
+        box.w = x;
+        box.h = h;
+        const anchorLine = type >= 3 && type <= 5 ? lines[0] : undefined;
+        box.anchor = anchorLine ? anchorLine.x + anchorLine.w / 2 : x / 2;
+        box.visualAxis = h / 2;
+        for (const line of lines) line.x -= box.anchor;
+        host.data = { lines, repeatDots: repeatDots.map(dot => ({ x: dot.x - box.anchor, y: dot.y, r: dotRadius })) };
     }
 
-    override paint(painter: Painter) {
-        for (const line of this.lines) {
-            painter.drawRect(
-                this.box.x + this.box.anchor + line.x,
-                this.box.y,
-                line.w,
-                this.box.h,
-                { fill: "#000" },
-            );
+    override paint({ box, data }: LayoutHost<BarLayout>, painter: Painter) {
+        for (const line of data.lines) {
+            painter.drawRect(box.x + box.anchor + line.x, box.y, line.w, box.h, { fill: "#000" });
         }
-
-        for (const dot of this.repeatDots) {
-            painter.drawCircle(
-                this.box.x + this.box.anchor + dot.x,
-                this.box.y + dot.y,
-                dot.r,
-                { fill: "#000" },
-            );
+        for (const dot of data.repeatDots) {
+            painter.drawCircle(box.x + box.anchor + dot.x, box.y + dot.y, dot.r, { fill: "#000" });
         }
     }
 }

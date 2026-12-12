@@ -19,7 +19,7 @@ test("numeric arguments reject infinities and overflowing lengths", () => {
     }
     const result = compileScore(`@set(fontsize=${"9".repeat(309)}px) 1`);
     assert(result.diagnostics.some(item => item.code === "E_INVALID_LENGTH"), "overflowing length must be diagnosed");
-    assert(result.layout.objects.every(node => Number.isFinite(node.box.w) && Number.isFinite(node.box.x)), "fallback geometry must be finite");
+    assert(result.layout.hosts.every(host => Number.isFinite(host.box.w) && Number.isFinite(host.box.x)), "fallback geometry must be finite");
     for (const source of ["@div(1, 1024)", "@dot(1, 1024)", "@dot(@dot(1, 800), 800)"]) {
         throws(() => compileScore(source), RangeError, "finite counts must not hang when fraction arithmetic overflows");
     }

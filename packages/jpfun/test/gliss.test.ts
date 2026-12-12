@@ -31,30 +31,30 @@ function gliss(source: string, noPitch = false) {
 
 /** 按时间排序的 @a / @b 端点主体 */
 function endpoints(layout: ReturnType<typeof gliss>["layout"]) {
-    return layout.objects.filter(node => node.ast instanceof ASTFunctionNode
+    return layout.hosts.filter(({ node }) => node.ast instanceof ASTFunctionNode
         && (node.ast.label === "a" || node.ast.label === "b")).sort((a, b) => a.t.compare(b.t));
 }
 
 test("gliss draws upward, downward and unison arrows between explicit labels", () => {
     for (const [notes, direction] of [["1@a 5@b", -1], ["5@a 1@b", 1], ["1@a 1@b", 0]] as const) {
         const { layout, start, end, path } = gliss(`${notes} @gliss(a,b)`);
-        const [from, to] = layout.objects;
+        const [from, to] = layout.hosts;
         assert(start.x > from.box.x + from.box.w, "shaft must clear the source");
         assert(end.x < to.box.x, "arrowhead must clear the target");
         strictEqual(Math.sign(end.y - start.y), direction);
         strictEqual(path.commands.map(command => command.op).join(","), "M,L,M,L,L");
-        assert(end.x - start.x >= from.ast.size * 0.6, "reserve a readable horizontal shaft");
+        assert(end.x - start.x >= from.size * 0.6, "reserve a readable horizontal shaft");
     }
 });
 
 test("gliss uses the selected dash, searches its preceding pitch and clears dots and accidentals", () => {
     const { layout, start, end } = gliss("5 -@a - #1@b @gliss(a,b)");
-    const [, from, laterDash, to] = layout.objects;
+    const [, from, laterDash, to] = layout.hosts;
     assert(start.x > from.box.x + from.box.w && start.x < laterDash.box.x,
         "the selected dash, not the last dash, determines the visual start");
     assert(end.x < to.box.x && end.y > start.y, "preceding pitch determines slope while clearing accidentals");
     const dotted = gliss("1.@a 5@b @gliss(a,b)");
-    assert(dotted.start.x > dotted.layout.objects[0].box.x + dotted.layout.objects[0].box.w,
+    assert(dotted.start.x > dotted.layout.hosts[0].box.x + dotted.layout.hosts[0].box.w,
         "source dots must remain before the shaft");
 });
 
@@ -67,7 +67,7 @@ test("gliss orders positional endpoints by time regardless of argument order", (
         const forward = gliss(`${source} @gliss(a,b)`);
         const reverse = gliss(`${source} @gliss(b,a)`);
         deepStrictEqual(attachmentCommands(reverse.attachment), attachmentCommands(forward.attachment));
-        deepStrictEqual(reverse.layout.objects.map(node => node.box), forward.layout.objects.map(node => node.box));
+        deepStrictEqual(reverse.layout.hosts.map(node => node.box), forward.layout.hosts.map(node => node.box));
     }
 });
 
@@ -213,7 +213,7 @@ test("gliss leaves readable space on compact pages without stacking duplicate re
         const source = `@page(width=${width}px,left=5px,right=5px,fillRatio=2) 1@a 5@b @gliss(a,b)`;
         const single = gliss(source);
         const repeated = gliss(`${source} @gliss(a,b)`);
-        assert(single.end.x - single.start.x >= single.layout.objects[0].ast.size * 0.6,
+        assert(single.end.x - single.start.x >= single.layout.hosts[0].size * 0.6,
             "the shaft remains readable on a narrow page");
         deepStrictEqual(repeated.start, single.start);
         deepStrictEqual(repeated.end, single.end);
@@ -229,14 +229,14 @@ test("gliss distributes reservation across staggered multi-voice columns", () =>
             "N: 1 2 3/\nN: 4/ 5@a\n@br()\nN: 1/ 2/ 3/\nN: 4 6@b\n@gliss(a,b)",
         ],
     ] as const) {
-        const plain = compileValid(plainSrc).layout.objects;
+        const plain = compileValid(plainSrc).layout.hosts;
         const withGliss = gliss(glissSrc);
-        assert(withGliss.layout.objects.every((obj, i) => nearly(obj.box.x, plain[i].box.x)),
+        assert(withGliss.layout.hosts.every((obj, i) => nearly(obj.box.x, plain[i].box.x)),
             `sufficient natural multi-voice span must not shift notes in other voices: ${glissSrc}`);
     }
 
-    const plainTight = compileValid("N: 1/ 2/ 3//\nN: 4// 5/ 6/").layout.objects;
-    const tight = gliss("N: 1/ 2/ 3//\nN: 4// 5/@a 6/@b @gliss(a,b)").layout.objects;
+    const plainTight = compileValid("N: 1/ 2/ 3//\nN: 4// 5/ 6/").layout.hosts;
+    const tight = gliss("N: 1/ 2/ 3//\nN: 4// 5/@a 6/@b @gliss(a,b)").layout.hosts;
     const anchorOf = (objs: typeof tight, time: string) => {
         const obj = objs.find(item => item.box.w > 0 && item.t.toString() === time)!;
         return obj.box.x + obj.box.anchor;
@@ -247,7 +247,7 @@ test("gliss distributes reservation across staggered multi-voice columns", () =>
         "when stretching across intermediate columns, both sides must preserve the multi-voice gap ratio");
 
     const compressed = gliss("@page(width=130px,left=5px,right=5px,fillRatio=2)\nN: 1 2 3/\nN: 4/ 5@a 6@b @gliss(a,b)");
-    assert(compressed.end.x - compressed.start.x >= compressed.layout.objects[0].ast.size * 0.6,
+    assert(compressed.end.x - compressed.start.x >= compressed.layout.hosts[0].size * 0.6,
         "multi-voice gliss keeps a readable rigid lower bound under compression");
 });
 
@@ -260,8 +260,8 @@ test("gliss splits across lines into two segments with matching slope and final 
         const slope0 = (end0.y - start0.y) / (end0.x - start0.x);
         const slope1 = (end1.y - start1.y) / (end1.x - start1.x);
         assert(slope0 < 0 && nearly(slope0, slope1), "both segments share the same slope");
-        const line0 = layout.objects.find(node => layout.lineOf(node) === 0)!;
-        const line1 = layout.objects.find(node => layout.lineOf(node) === 1)!;
+        const line0 = layout.hosts.find(host => layout.lineOf(host.node) === 0)!;
+        const line1 = layout.hosts.find(host => layout.lineOf(host.node) === 1)!;
         assert(nearly(end0.y - (line0.box.y + line0.box.visualAxis), start1.y - (line1.box.y + line1.box.visualAxis)),
             "vertical offset is continuous across the line break");
     }

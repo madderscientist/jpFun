@@ -1,6 +1,6 @@
 import { ASTBraceNode, type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import { isLayoutAttachment, type LayoutAttachment, type LayoutBox, type LayoutPrepareContext } from "../../layout/types.js";
+import { isLayoutAttachment, type LayoutAttachment, type LayoutHost, type LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type { CallArgumentInfo, CallInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
@@ -9,7 +9,7 @@ import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
-import { isVisualTemporalNode, TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
+import { TemporalNodeBase } from "../temporal.js";
 import { lyricNameStyle, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
 import { VoicesNode } from "./voices.js";
 
@@ -27,7 +27,7 @@ export function voiceNameStyle(size: number, fontFamily: string): TextStyle {
 
 interface VoiceLyricsGroup extends LoweringGroup {
     readonly nameHost: VoiceNameTemporal;
-    readonly nodes: VisualTemporalNode[];
+    readonly nodes: TemporalNodeBase[];
     readonly frames: LayoutAttachment[];
 }
 
@@ -304,7 +304,7 @@ L: la la la
                 nodes: [],
                 frames: [],
                 onTemporal(node) {
-                    if (isVisualTemporalNode(node)) group.nodes.push(node);
+                    if (node.visual) group.nodes.push(node);
                 },
                 onAttachment(attachment) {
                     if (isLayoutAttachment(attachment) && attachment.layer === "background") group.frames.push(attachment);
@@ -396,11 +396,9 @@ L: la la la
 
 export class VoiceNameTemporal extends TemporalNodeBase {
     declare ast: VoiceNode;
-    declare box: LayoutBox;
 
     /** 名称右侧为大括号预留的横向空间，0 表示不需要 */
     private readonly braceSpace: number;
-    private preparedName: PreparedRichLine | null = null;
 
     constructor(ast: VoiceNode, braceSpace: number) {
         super();
@@ -408,16 +406,19 @@ export class VoiceNameTemporal extends TemporalNodeBase {
         this.braceSpace = braceSpace;
         this.mergeKey = -2;
         // 既没有名称、也不需要括号空间和标签列时只保留不可见的占位事件：
-        // 它不进入可见对象，也不让空声部失去默认槽位高度
-        if (ast.name || braceSpace > 0 || ast.lyrics.some(lyric => lyric.name)) this.initLayoutBox();
+        // 它不进入可见对象，也不让空声部失去默认槽位高度。遮住 prepareLayout 即退出视觉布局
+        if (!ast.name && braceSpace <= 0 && !ast.lyrics.some(lyric => lyric.name)) {
+            (this as TemporalNodeBase).prepareLayout = undefined;
+        }
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
-        this.preparedName = this.ast.name
+    override prepareLayout(host: LayoutHost<PreparedRichLine | null>, context: LayoutPrepareContext) {
+        const { box } = host;
+        const name = host.data = this.ast.name
             ? prepareRichLine(this.ast.name, voiceNameStyle(this.ast.size, this.ast.font), context.textMeasurer)
             : null;
         // 声部名和歌词行名称共用这一列，列宽取其中最宽的一个
-        let labelWidth = this.preparedName?.w ?? 0;
+        let labelWidth = name?.w ?? 0;
         const lyricStyle = lyricNameStyle(this.ast.size, this.ast.font);
         for (const lyric of this.ast.lyrics) {
             if (!lyric.name) continue;
@@ -430,18 +431,17 @@ export class VoiceNameTemporal extends TemporalNodeBase {
 
         // 对齐点放在标签右边界：同一列共享 `x + anchor`，因此长短不一的声部名会右对齐，
         // 括号空间统一落在对齐点右侧
-        this.box.w = labelWidth + rightSpace;
-        this.box.h = this.preparedName?.h ?? 0;
-        this.box.anchor = labelWidth;
-        this.box.visualAxis = this.box.h / 2;
+        box.w = labelWidth + rightSpace;
+        box.h = name?.h ?? 0;
+        box.anchor = labelWidth;
+        box.visualAxis = box.h / 2;
 
         // 声部名与第一个音符之间需要稳定但可压缩的横向间距
-        this.springConfig.alpha_R = 0.45;
+        host.springConfig.alpha_R = 0.45;
     }
 
-    override paint(painter: Painter) {
-        if (!this.preparedName) return;
-        paintRichLine(painter, this.preparedName, this.box.x + this.box.anchor, this.box.y + this.preparedName.baseline);
+    override paint({ box, data: name }: LayoutHost<PreparedRichLine | null>, painter: Painter) {
+        if (name) paintRichLine(painter, name, box.x + box.anchor, box.y + name.baseline);
     }
 }
 

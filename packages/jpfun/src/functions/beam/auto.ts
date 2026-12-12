@@ -1,8 +1,6 @@
 import {
     MERGE_KEY_ANCHOR,
-    isVisualTemporalNode,
     type TemporalNodeBase,
-    type VisualTemporalNode,
 } from "../temporal.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
@@ -18,18 +16,18 @@ import {
 } from "./layout.js";
 
 interface AutoBeamGroup {
-    nodes: VisualTemporalNode[];
+    nodes: TemporalNodeBase[];
     beat: number;
     endTime: Fraction;
 }
 
 /** 按最外层 div 作用域收集可见事件，顺序与最终时间列一致 */
-function collectDivScopes(result: LoweringResult): Map<DivNode, VisualTemporalNode[]> {
-    const scopes = new Map<DivNode, VisualTemporalNode[]>();
+function collectDivScopes(result: LoweringResult): Map<DivNode, TemporalNodeBase[]> {
+    const scopes = new Map<DivNode, TemporalNodeBase[]>();
     for (const column of result.columns) {
         for (let i = 0; i < column.length; i++) {
             const node = column[i];
-            if (!isVisualTemporalNode(node)) continue;
+            if (!node.visual) continue;
             const owner = getDivOwner(node);
             if (!owner) continue;
             const nodes = scopes.get(owner);
@@ -40,7 +38,7 @@ function collectDivScopes(result: LoweringResult): Map<DivNode, VisualTemporalNo
 }
 
 /** 范围覆盖端点所在的最外层 div，作用域连梁跨行时也指向这个 div */
-function createAutoBeam(nodes: VisualTemporalNode[]): LayoutAttachment {
+function createAutoBeam(nodes: TemporalNodeBase[]): LayoutAttachment {
     let start = Infinity;
     let end = -Infinity;
     for (const node of nodes) {
@@ -53,12 +51,12 @@ function createAutoBeam(nodes: VisualTemporalNode[]): LayoutAttachment {
 
 /** 同一个 div 内部始终按轨道连接，手工 beam 端点会截断自动片段；跨行由布局报错 */
 function createScopeBeams(
-    scopes: Iterable<readonly VisualTemporalNode[]>,
+    scopes: Iterable<readonly TemporalNodeBase[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];
-    const segments = new Map<TemporalNodeBase["track"], VisualTemporalNode[]>();
-    const flush = (segment: VisualTemporalNode[] | undefined) => {
+    const segments = new Map<TemporalNodeBase["track"], TemporalNodeBase[]>();
+    const flush = (segment: TemporalNodeBase[] | undefined) => {
         if (segment && segment.length >= 2) attachments.push(createAutoBeam(segment));
     };
 
@@ -90,7 +88,7 @@ function createScopeBeams(
  */
 function createAdjacentBeams(
     result: LoweringResult,
-    scopes: ReadonlyMap<DivNode, readonly VisualTemporalNode[]>,
+    scopes: ReadonlyMap<DivNode, readonly TemporalNodeBase[]>,
     explicitEndpoints: ReadonlySet<TemporalNodeBase>,
 ): LayoutAttachment[] {
     const attachments: LayoutAttachment[] = [];
@@ -136,8 +134,8 @@ function createAdjacentBeams(
 
         for (let i = 0; i < column.length; i++) {
             const node = column[i];
-            const owner = isVisualTemporalNode(node) ? getDivOwner(node) : undefined;
-            const isCandidate = isVisualTemporalNode(node)
+            const owner = node.visual ? getDivOwner(node) : undefined;
+            const isCandidate = node.visual
                 && owner !== undefined
                 && owner.autoBeamEnabled
                 && scopes.get(owner)?.length === 1
@@ -147,7 +145,7 @@ function createAdjacentBeams(
             if (!isCandidate) {
                 // 同轨可见元素必须打断相邻关系，即使它本身是零时长文本
                 // 不可见的 set/key/tempo 等零时长状态不会打断
-                if (isVisualTemporalNode(node) || !node.T.isZero()) flush(node.track);
+                if (node.visual || !node.T.isZero()) flush(node.track);
                 continue;
             }
 

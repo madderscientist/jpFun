@@ -1,6 +1,6 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import type { Extent, LayoutAttachment, LayoutPrepareContext, LayoutRegion } from "../../layout/types.js";
+import type { AttachmentLayoutContext, Extent, HorizontalLineView, LayoutAttachment, LayoutPrepareContext, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { MeasureFn, Track } from "../../lowering/track.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
@@ -327,66 +327,63 @@ N(女低): 1 2 3
  * 纵向跨度直接取首末声部名事件的视觉轴（无名声部的占位盒高度为 0，其 y 就是轨道视觉轴），
  * 因此不需要反查任何轨道信息
  */
+type BraceLabel = { richLine: PreparedRichLine; leftWidth: number } | undefined;
+
 class VoicesBraceAttachment implements LayoutAttachment {
     readonly kind = "voices";
     layer = "background" as const;
-    private leftWidth = 0;
-    private measuredLabels: ({ richLine: PreparedRichLine; leftWidth: number } | undefined)[] = [];
 
     get sourceSpan() { return this.ast.sourceSpan; }
 
     constructor(
-        private readonly names: readonly VoiceNameTemporal[],
+        readonly endPoints: readonly VoiceNameTemporal[],
         private readonly ast: VoicesNode,
         private readonly connections: readonly VoiceConnection[],
     ) {
-        const first = names[0];
-        const last = names.at(-1)!;
-        const prepareLayout = last.prepareLayout;
-        last.prepareLayout = context => {
-            prepareLayout.call(last, context);
-            this.prepareLabels(context);
-        };
-        const prepareHorizontal = first.prepareHorizontal;
-        first.prepareHorizontal = line => {
-            prepareHorizontal?.call(first, line);
-            if (this.leftWidth <= 0) return;
-            // 只扩大该列在求解器中的左占用；各声部名自身的 box 与 anchor 保持原位
-            line.registerHorizontalLayoutHook(first, first, ({ columns, start }) => {
-                for (const element of columns[start]) {
-                    element.WL = Math.max(element.WL, this.leftWidth);
-                }
-            });
+        // 包装首个声部名的横向准备，在它占列的行里为组名留出左侧空间
+        const [first] = endPoints;
+        const prepare = first.prepareHorizontal;
+        first.prepareHorizontal = (host, line, context) => {
+            prepare?.call(first, host, line, context);
+            if (line.columnOf(first) >= 0) this.prepareLine(line, context);
         };
     }
 
-    private prepareLabels(context: LayoutPrepareContext) {
+    /** 声部名都已定宽：测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位 */
+    private prepareLine(line: HorizontalLineView, context: LayoutPrepareContext) {
         const style = voiceNameStyle(this.ast.size, this.ast.font);
         const gap = this.ast.size * GROUP_NAME_GAP_RATIO;
         let maxLeftWidth = 0;
-        this.measuredLabels = this.connections.map(connection => {
+        const labels = this.connections.map<BraceLabel>(connection => {
             if (!connection.name) return undefined;
             const richLine = prepareRichLine(connection.name, style, context.textMeasurer);
             let innerWidth = 0;
             for (let i = connection.from - 1; i < connection.to; i++) {
-                innerWidth = Math.max(innerWidth, this.names[i].box.anchor);
+                innerWidth = Math.max(innerWidth, context.hostOf(this.endPoints[i]).box.anchor);
             }
             const leftWidth = (innerWidth > 0 ? innerWidth + gap : 0) + richLine.w;
             maxLeftWidth = Math.max(maxLeftWidth, leftWidth);
             return { richLine, leftWidth };
         });
-        this.leftWidth = maxLeftWidth;
+        context.scratch(this, () => labels);
+        if (maxLeftWidth <= 0) return;
+        const first = this.endPoints[0];
+        line.registerHorizontalLayoutHook(first, first, ({ columns, start }) => {
+            for (const element of columns[start]) element.WL = Math.max(element.WL, maxLeftWidth);
+        });
     }
 
-    createGeometry() {
-        const first = this.names[0].box;
+    createGeometry(context: AttachmentLayoutContext) {
+        const names = this.endPoints.map(context.hostOf);
+        const labelsOf = context.scratch<BraceLabel[]>(this, () => []);
+        const first = names[0].box;
         const em = this.ast.size;
         const axisY = (index: number) => {
-            const { y, visualAxis } = this.names[index].box;
+            const { y, visualAxis } = names[index].box;
             return y + visualAxis;
         };
         const top = axisY(0) - em * 0.5;
-        const bottom = axisY(this.names.length - 1) + em * 0.5;
+        const bottom = axisY(names.length - 1) + em * 0.5;
         if (bottom - top < 1e-6) return { regions: [], paint() {} };
 
         // 各部分尺寸都以粗竖线宽度为单位，比例取自常见简谱软件的括线
@@ -436,7 +433,7 @@ class VoicesBraceAttachment implements LayoutAttachment {
                 });
                 regions.push({ x: left, y: groupTop, w: width, h: groupBottom - groupTop });
             }
-            const label = this.measuredLabels[i];
+            const label = labelsOf[i];
             if (label) {
                 labels.push({
                     ...label.richLine,
@@ -447,7 +444,7 @@ class VoicesBraceAttachment implements LayoutAttachment {
         }
         bars.push(line);
         // 在首声部名称宿主上发布连谱号细竖线顶端坐标，供行首小节号直接居中对齐
-        this.names[0].ports["bar.number"] = {
+        names[0].ports["bar.number"] = {
             x: x + stem * 1.33 - first.x,
             y: Math.min(top, ...regions.map(region => region.y)) - first.y,
         };

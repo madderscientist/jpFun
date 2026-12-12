@@ -38,7 +38,7 @@ test("符号查表、正则变体与未知符号诊断", () => {
     }
 
     const fallback = compileScore(`@div($tr_2)`).lowering.columns[0]?.[0];
-    assert(fallback?.constructor === TemporalNodeBase && fallback.T.isZero() && !fallback.box,
+    assert(fallback?.constructor === TemporalNodeBase && fallback.T.isZero() && !fallback.visual,
         "未知 symbol 应降级为零时值、不可见的基础 Temporal");
 });
 
@@ -46,9 +46,9 @@ test("重复字形的边界与颤音尾巴几何及播放等价性", () => {
     const shape: SymbolShape = { path: [{ op: "M", x: 0, y: 0 }, { op: "L", x: 2, y: 1 }], style: { fill: "#000" } };
     deepStrictEqual(symbolBounds([shape, { ...shape, dx: 3 }]), { x: 0, y: 0, w: 5, h: 1 });
 
-    const base = compileValid("$tr").layout.objects[0].box;
+    const base = compileValid("$tr").layout.hosts[0].box;
     const extended = compileValid("$tr+++").layout;
-    const box = extended.objects[0].box;
+    const box = extended.hosts[0].box;
     const paths = recordCommands(extended).filter(command => command.kind === "path");
     assert(paths.length === 4 && nearly(box.h, base.h) && box.w > base.w && nearly(box.anchor, base.anchor),
         "每个加号增加一截尾巴，保持高度与原对齐点不变");
@@ -169,15 +169,15 @@ test("内置 symbol 使用固定图形生成稳定几何、支持大小写与等
         "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff"];
     for (const name of names) {
         const layout = compileValid(`$${name}`).layout;
-        const box = layout.objects[0].box;
-        assert(layout.objects.length === 1 && box.w > 0 && box.h > 0 && recordCommands(layout).length > 0, `$${name}`);
+        const box = layout.hosts[0].box;
+        assert(layout.hosts.length === 1 && box.w > 0 && box.h > 0 && recordCommands(layout).length > 0, `$${name}`);
     }
     for (const name of ["tenuto", "marcato", "staccato", "turn", "iturn", "harmonic"]) {
         const layout = compileValid(`$${name}`).layout;
         deepStrictEqual(recordCommands(compileValid(`$${name.toUpperCase()}`).layout), recordCommands(layout));
         deepStrictEqual(recordCommands(compileValid(`@symbol(${name})`).layout), recordCommands(layout));
-        const box = layout.objects[0].box;
-        const doubled = compileValid(`@symbol(${name}, size=1em)`).layout.objects[0].box;
+        const box = layout.hosts[0].box;
+        const doubled = compileValid(`@symbol(${name}, size=1em)`).layout.hosts[0].box;
         assert(nearly(doubled.w, box.w * 2) && nearly(doubled.h, box.h * 2), name);
     }
 });
@@ -219,7 +219,7 @@ test("力度记号横向拼接字形，默认力度与 MuseScore 一致", () => 
         deepStrictEqual(playedNotes(compilePlayback(result.lowering)).map(note => note.velocity),
             [velocity, velocity, DEFAULT_VELOCITY], name);
     }
-    const boxes = ["p", "pp", "ppp"].map(name => layoutOf(`$${name}`).objects[0].box);
+    const boxes = ["p", "pp", "ppp"].map(name => layoutOf(`$${name}`).hosts[0].box);
     assert(boxes.every(item => nearly(item.h, boxes[0].h)) && boxes[0].w < boxes[1].w && boxes[1].w < boxes[2].w,
         "同族记号应等高且逐个变宽");
 });

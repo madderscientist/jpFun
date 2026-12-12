@@ -183,7 +183,7 @@ test("voice all measurement and attachment paths match painted styles", () => {
         const samples = measured.filter(item => item.text === label);
         ok(samples.length > 0 && samples.every(item => item.style.fontFamily === "Wide"), label);
     }
-    const name = compiled.layout.objects.find(object => object.ast instanceof ASTFunctionNode && object.ast.callName === "voice")!;
+    const name = compiled.layout.hosts.find(({ node }) => node.ast instanceof ASTFunctionNode && node.ast.callName === "voice")!;
     strictEqual(name.box.anchor, "LongRow".length * 30);
 });
 

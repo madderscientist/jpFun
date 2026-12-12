@@ -1,5 +1,5 @@
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
-import { unionLayoutBoxes } from "../../layout/engine.js";
+import { unionLayoutBoxes } from "../../layout/host.js";
 import { lineEntryX, lineRightX } from "../../layout/range.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -9,7 +9,7 @@ import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { isVisualTemporalNode, type TemporalNodeBase, type VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 
 export class OttavaNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -100,7 +100,7 @@ export class OttavaNode extends ASTFunctionNode {
     override loweringEnter(ctx: LoweringContext) {
         const head = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
         const tail = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!head || !tail || !isVisualTemporalNode(head) || !isVisualTemporalNode(tail)) {
+        if (!head?.visual || !tail?.visual) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("ottava", this.sourceSpan));
             return [];
         }
@@ -124,12 +124,12 @@ OttavaNode satisfies ASTFunctionClass;
 class OttavaAttachment implements LayoutAttachment {
     readonly kind = "ottava";
     readonly layer = "foreground" as const;
-    readonly endPoints: readonly [VisualTemporalNode, VisualTemporalNode];
+    readonly endPoints: readonly [TemporalNodeBase, TemporalNodeBase];
 
     constructor(
         readonly ast: OttavaNode,
-        from: VisualTemporalNode,
-        to: VisualTemporalNode,
+        from: TemporalNodeBase,
+        to: TemporalNodeBase,
     ) {
         this.endPoints = (from.t.compare(to.t) || from.order - to.order) > 0
             ? [to, from] : [from, to];
@@ -138,12 +138,13 @@ class OttavaAttachment implements LayoutAttachment {
     get sourceSpan() { return this.ast.sourceSpan; }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const [from, to] = this.endPoints;
-        const firstLine = context.lineOf(from);
-        const lastLine = context.lineOf(to);
-        if (context.lines[firstLine].columnOf(from) < 0 || context.lines[lastLine].columnOf(to) < 0) {
+        const [head, tail] = this.endPoints;
+        const firstLine = context.lineOf(head);
+        const lastLine = context.lineOf(tail);
+        if (context.lines[firstLine].columnOf(head) < 0 || context.lines[lastLine].columnOf(tail) < 0) {
             return { regions: [], paint() {} };
         }
+        const [from, to] = this.endPoints.map(context.hostOf);
 
         const { size, font, shift } = this.ast;
         const above = shift > 0;

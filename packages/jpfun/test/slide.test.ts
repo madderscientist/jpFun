@@ -9,7 +9,7 @@ test("slide draws the four directions outside its host", () => {
     for (const side of ["pre", "post"]) {
         for (const direction of ["up", "down"]) {
             const { layout } = compileValid(`1 @slide(#5'., side=${side}, direction=${direction}) 3`);
-            const host = layout.objects[1];
+            const host = layout.hosts[1];
             const path = attachmentCommands(layout.attachments[0]).find(item => item.kind === "path");
             assert(path?.kind === "path", "slide paints a path");
             const [start, end] = path.commands;
@@ -18,11 +18,11 @@ test("slide draws the four directions outside its host", () => {
             assert(end.x > start.x && nearly(Math.abs(end.y - start.y), end.x - start.x), "45-degree shaft follows time");
             assert(nearly(Math.max(start.y, end.y), host.box.y + host.box.visualAxis),
                 "lower endpoint lies on the digit centerline");
-            assert(nearly(Math.min(start.y, end.y), host.box.y + host.ports["shoulder"].y - host.ast.size * 0.1),
+            assert(nearly(Math.min(start.y, end.y), host.box.y + host.ports["shoulder"].y - host.size * 0.1),
                 "upper endpoint sits slightly above the digit top");
             assert(side === "pre"
-                ? end.x < host.box.x && start.x > layout.objects[0].box.x + layout.objects[0].box.w
-                : start.x > host.box.x + host.box.w && end.x < layout.objects[2].box.x, `${side} space clears neighbors`);
+                ? end.x < host.box.x && start.x > layout.hosts[0].box.x + layout.hosts[0].box.w
+                : start.x > host.box.x + host.box.w && end.x < layout.hosts[2].box.x, `${side} space clears neighbors`);
         }
     }
 });
@@ -40,7 +40,7 @@ test("slide decorates only the boundary and accepts composite and unpitched cont
         const path = attachmentCommands(layout.attachments[0]).find(item => item.kind === "path");
         const first = path?.kind === "path" ? path.commands[0] : undefined;
         assert(first?.op === "M"
-            && (side === "pre" ? first.x < layout.objects[0].box.x : first.x > layout.objects[2].box.x), "correct boundary");
+            && (side === "pre" ? first.x < layout.hosts[0].box.x : first.x > layout.hosts[2].box.x), "correct boundary");
     }
 });
 
@@ -51,10 +51,10 @@ test("slide preserves playback and is stable on repeated layout", () => {
     const document = lower("@slide(1) 2");
     const first = layoutDocument(document, layoutContext);
     const commands = attachmentCommands(first.attachments[0]);
-    const boxes = first.objects.map(node => ({ ...node.box }));
+    const boxes = first.hosts.map(node => ({ ...node.box }));
     const second = layoutDocument(document, layoutContext);
     deepStrictEqual(attachmentCommands(second.attachments[0]), commands);
-    deepStrictEqual(second.objects.map(node => node.box), boxes);
+    deepStrictEqual(second.hosts.map(node => node.box), boxes);
 });
 
 test("slide supports local layouts, nesting and multi-line content", () => {
@@ -72,7 +72,7 @@ test("slide supports local layouts, nesting and multi-line content", () => {
     }
     const once = compileValid("1 @slide(2) 3");
     const twice = compileValid("1 @slide(@slide(2)) 3");
-    deepStrictEqual(twice.layout.objects.map(node => node.box), once.layout.objects.map(node => node.box));
+    deepStrictEqual(twice.layout.hosts.map(node => node.box), once.layout.hosts.map(node => node.box));
 });
 
 test("slide scales with the host font and validates arguments", () => {

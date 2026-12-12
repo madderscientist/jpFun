@@ -87,6 +87,8 @@ export {
     type PageStart,
 } from "./layout/page.js";
 export * from "./layout/engine.js";
+export { getLayoutBounds, prepareLayoutHost, unionLayoutBoxes } from "./layout/host.js";
+export { layoutLocalSequence } from "./layout/horizontal.js";
 export * from "./layout/lineBreak.js";
 export * from "./layout/path.js";
 export * from "./layout/range.js";

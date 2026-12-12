@@ -1,13 +1,9 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { layoutHorizontalRegion } from "../../layout/model.js";
-import type { HorizontalLayoutHookContext, HorizontalLineView, LayoutBox, Extent } from "../../layout/types.js";
+import type { HorizontalLayoutHookContext, HorizontalLineView, LayoutHost, LayoutPrepareContext, Extent, Scratch } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
-import {
-    isVisualTemporalNode,
-    TemporalNodeBase,
-    type VisualTemporalNode,
-} from "../temporal.js";
+import { TemporalNodeBase } from "../temporal.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
 import {
@@ -88,19 +84,36 @@ function layoutHeadSlot(
     } else X[end] = X[start];
 }
 
+/** 首边界协调整块 Head 所需的本轮主体 */
+interface HeadLayout {
+    members: LayoutHost[];
+    slots: { start: LayoutHost; end: LayoutHost }[];
+    /** 侧栏横向重排在一轮布局中只执行一次：后置平移后的 onPlaced 里成员已含各自平移，不能再作为基准 */
+    aligned: boolean;
+}
+
+/** 纵向求解时三槽共享的中间量：标题首行底边与两侧整组范围 */
+interface HeadRows {
+    titleBottom: number;
+    sideExtents: Record<SideName, Extent | null>;
+}
+
+function stretch({ springConfig }: LayoutHost, side: "L" | "R") {
+    const alpha = side === "L" ? "alpha_L" : "alpha_R";
+    const beta = side === "L" ? "beta_L" : "beta_R";
+    // alpha 撑开槽间空间；beta 反向缩放，避免弹簧刚度随 alpha 一起失控
+    springConfig[alpha] = springConfig[alpha]! * HEAD_STRETCH;
+    springConfig[beta] = springConfig[beta]! * 3 / HEAD_STRETCH;
+}
+
 class HeadBoundaryTemporal extends TemporalNodeBase {
     declare ast: HeadSlotNode;
-    declare box: LayoutBox;
     members: TemporalNodeBase[] = [];
     slots: { ast: HeadSlotNode; start: HeadBoundaryTemporal; end: HeadBoundaryTemporal }[] = [];
-    private titleBottom = 0;
-    private aligned = false; // 侧栏横向重排在一轮布局中只执行一次：后置平移后的 onPlaced 里成员已含各自平移，不能再作为基准
-    private sideExtents: Record<SideName, Extent | null> = { left: null, right: null };
 
     constructor(ast: HeadSlotNode) {
         super();
         this.ast = ast;
-        this.initLayoutBox();
     }
 
     validateDuration() {
@@ -115,109 +128,109 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         }
     }
 
-    override prepareLayout() {
-        this.box.w = this.box.h = this.box.anchor = this.box.visualAxis = 0;
-        this.aligned = false;
+    /** 边界零尺寸；首边界顺带取得整块 Head 的本轮主体 */
+    override prepareLayout(host: LayoutHost<HeadLayout>, { hostOf }: LayoutPrepareContext) {
+        if (this.slots.length === 0) return;
+        host.data = {
+            members: this.members.filter(node => node.visual).map(hostOf),
+            slots: this.slots.map(slot => ({ start: hostOf(slot.start), end: hostOf(slot.end) })),
+            aligned: false,
+        };
     }
 
-    override prepareHorizontal(line: HorizontalLineView) {
+    override prepareHorizontal({ data }: LayoutHost<HeadLayout>, line: HorizontalLineView) {
         // 只由第一个边界协调一次整块 Head，避免六个边界重复改弹簧
-        if (this.slots.length > 0) this.prepareHead(line);
+        if (this.slots.length > 0) this.prepareHead(data, line);
     }
 
-    override onPlaced() {
-        if (this.slots.length > 0 && !this.aligned) {
-            this.aligned = true;
-            this.alignHead();
-        }
+    override onPlaced({ data }: LayoutHost<HeadLayout>) {
+        if (this.slots.length === 0 || data.aligned) return;
+        data.aligned = true;
+        this.alignHead(data);
     }
 
     onTemporal(node: TemporalNodeBase) { this.members.push(node); }
 
     createTracks(slot: HeadSlotNode): TrackArrangement {
         const { name, owner } = slot;
+        const rowsOf = (scratch: Scratch) => scratch<HeadRows>(this, () => ({
+            titleBottom: 0,
+            sideExtents: { left: null, right: null },
+        }));
         return {
             laneKey: `head/rows/${owner.sourceSpan.start}/${name}`,
             hostIndex: null,
-            measure: members => {
+            measure: (members, _gap, scratch) => {
                 // 行从上到下排列，同一遍取得标题首行底边和侧栏整组范围
+                const rows = rowsOf(scratch);
                 let top: number | undefined;
                 let bottom: number | undefined;
-                if (name === "center") this.titleBottom = 0;
+                if (name === "center") rows.titleBottom = 0;
                 const placements = members.map(extent => {
                     if (!extent) return null;
                     const offset = bottom === void 0 ? 0 : bottom + owner.gap - extent.top;
-                    if (bottom === void 0 && name === "center") this.titleBottom = extent.bottom;
+                    if (bottom === void 0 && name === "center") rows.titleBottom = extent.bottom;
                     top ??= offset + extent.top;
                     bottom = offset + extent.bottom;
                     return { offset, extent };
                 });
                 if (name !== "center") {
-                    this.sideExtents[name] = top === void 0 || bottom === void 0 ? null : { top, bottom };
+                    rows.sideExtents[name] = top === void 0 || bottom === void 0 ? null : { top, bottom };
                 }
                 return placements;
             },
-            place: name === "center" ? undefined : () => {
-                const extent = this.sideExtents[name];
-                if (!extent) return this.titleBottom;
-                const { left, right } = this.sideExtents;
+            place: name === "center" ? undefined : (_host, _group, _gap, scratch) => {
+                const { titleBottom, sideExtents } = rowsOf(scratch);
+                const extent = sideExtents[name];
+                if (!extent) return titleBottom;
+                const { left, right } = sideExtents;
                 const leftHeight = left ? left.bottom - left.top : 0;
                 const rightHeight = right ? right.bottom - right.top : 0;
                 // 两侧共享底边；以较高侧定总高度，使它的顶部恰好贴标题底边
-                const targetBottom = this.titleBottom + Math.max(leftHeight, rightHeight);
+                const targetBottom = titleBottom + Math.max(leftHeight, rightHeight);
                 return targetBottom - extent.bottom;
             },
         };
     }
 
-    private prepareHead(line: HorizontalLineView) {
+    private prepareHead({ slots }: HeadLayout, line: HorizontalLineView) {
         const boundary = this.members.find(node => node.addon?.breakBefore);
         if (boundary) throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内部不能换行或换页；第一层内容已经表示视觉行", boundary.ast.sourceSpan);
-        if (this.members.some(node => isVisualTemporalNode(node) && line.lineOf(node) !== line.index)) {
+        if (this.members.some(node => node.visual && line.lineOf(node) !== line.index)) {
             throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内容不能跨谱面行", this.ast.owner.sourceSpan);
         }
-        const [left, center, right] = this.slots;
+        const [left, center, right] = slots;
         // 最外侧不受墙的推力，两个点才能落在纸面边缘
         left.start.springConfig.alpha_L = 0;
         right.end.springConfig.alpha_R = 0;
         // 串联弹簧的静长是两端之和、刚度由软端主导，所以只需 center 自己向两侧撑开
-        this.stretch(center.start, "L");
-        this.stretch(center.end, "R");
-        for (const slot of this.slots) {
-            line.registerHorizontalLayoutHook(slot.start, slot.end,
-                context => layoutHeadSlot(context, slot === center));
-        }
+        stretch(center.start, "L");
+        stretch(center.end, "R");
+        this.slots.forEach((slot, index) => {
+            line.registerHorizontalLayoutHook(slot.start, slot.end, context => layoutHeadSlot(context, index === 1));
+        });
     }
 
-    private alignHead() {
+    private alignHead({ members, slots }: HeadLayout) {
         // 全局列已经完成求解；这里不改 TimeColumn，只覆盖 left/right 主体的最终 box.x
         // center 不参与后置重排，继续使用全局列坐标
-        const cells = new Map<ASTNodeBase, VisualTemporalNode[]>();
-        for (const member of this.members) {
-            if (!isVisualTemporalNode(member)) continue;
-            const cell = this.sideCellOf(member.ast);
+        const cells = new Map<ASTNodeBase, LayoutHost[]>();
+        for (const member of members) {
+            const cell = this.sideCellOf(member.node.ast);
             if (!cell) continue;
-            const members = cells.get(cell);
-            if (members) members.push(member);
+            const hosts = cells.get(cell);
+            if (hosts) hosts.push(member);
             else cells.set(cell, [member]);
         }
         const [left, , right] = this.slots;
-        this.packRows(left.ast, left.start.box.x, cells);
-        this.packRows(right.ast, right.end.box.x, cells);
-    }
-
-    private stretch(node: VisualTemporalNode, side: "L" | "R") {
-        const alpha = side === "L" ? "alpha_L" : "alpha_R";
-        const beta = side === "L" ? "beta_L" : "beta_R";
-        // alpha 撑开槽间空间；beta 反向缩放，避免弹簧刚度随 alpha 一起失控
-        node.springConfig[alpha] = node.springConfig[alpha]! * HEAD_STRETCH;
-        node.springConfig[beta] = node.springConfig[beta]! * 3 / HEAD_STRETCH;
+        this.packRows(left.ast, slots[0].start.box.x, cells);
+        this.packRows(right.ast, slots[2].end.box.x, cells);
     }
 
     private packRows(
         slot: HeadSlotNode,
         target: number,
-        cells: ReadonlyMap<ASTNodeBase, VisualTemporalNode[]>,
+        cells: ReadonlyMap<ASTNodeBase, LayoutHost[]>,
     ) {
         const gap = this.ast.owner.size * ITEM_GAP_EM;
         const fromLeft = slot.name === "left";
@@ -241,12 +254,11 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
                 const offset = cursor - (fromLeft ? left : right);
                 for (const member of members) member.box.x += offset;
                 // 复合单元先整体平移，再让其内部成员读取彼此的最终坐标
-                for (const member of members) member.onPlaced?.();
+                for (const member of members) member.painter.onPlaced?.(member);
                 cursor += direction * (right - left + gap);
             }
         }
     }
-
     /** 找到成员所属侧栏行的顶层单元；复合节点内部成员会归回同一个直接子节点 */
     private sideCellOf(ast: ASTNodeBase): ASTNodeBase | null {
         let cell = ast;

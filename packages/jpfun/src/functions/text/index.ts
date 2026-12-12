@@ -3,7 +3,7 @@ import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
-import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
+import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 
@@ -107,42 +107,39 @@ TextNode satisfies ASTFunctionClass;
 
 class TextTemporalNode extends TemporalNodeBase {
     declare ast: TextNode;
-    declare box: LayoutBox;
-
-    private preparedLines: PreparedRichLine[] = [];
 
     constructor(ast: TextNode) {
         super();
         this.ast = ast;
         this.mergeKey = MERGE_KEY_DEFAULT;
-        this.initLayoutBox();
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost<PreparedRichLine[]>, context: LayoutPrepareContext) {
         const { text, align, size, font, lineHeight } = this.ast;
+        const { box } = host;
         const style: TextStyle = { fontSize: size, fontFamily: font, fill: "#000", textAlign: align };
-        this.preparedLines = parseRichText(text).map(runs => prepareRichLine(runs, style, context.textMeasurer));
-        const first = this.preparedLines[0];
-        const width = Math.max(...this.preparedLines.map(l => l.w));
+        const lines = host.data = parseRichText(text).map(runs => prepareRichLine(runs, style, context.textMeasurer));
+        const first = lines[0];
+        const width = Math.max(...lines.map(l => l.w));
 
-        this.box.w = width;
-        this.box.h = (this.preparedLines.length - 1) * lineHeight * size + first.h;
-        this.box.visualAxis = this.box.h / 2;
-        if (align === "center") this.box.anchor = width / 2;
+        box.w = width;
+        box.h = (lines.length - 1) * lineHeight * size + first.h;
+        box.visualAxis = box.h / 2;
+        if (align === "center") box.anchor = width / 2;
         else {
             // 左/右对齐时锚点落在首行首/末字符中心，单字标记才能像音符一样对准宿主
             const edgeIdx = align === "right" ? -1 : 0;
             const edgeRun = first.runs.at(edgeIdx);
             const half = edgeRun ? context.textMeasurer.measureText([...edgeRun.text].at(edgeIdx)!, edgeRun.style).w / 2 : 0;
-            this.box.anchor = align === "right" ? width - half : half;
+            box.anchor = align === "right" ? width - half : half;
         }
     }
 
-    override paint(painter: Painter) {
+    override paint({ box, data: lines }: LayoutHost<PreparedRichLine[]>, painter: Painter) {
         const { align, lineHeight, size } = this.ast;
-        const x = this.box.x + (align === "center" ? this.box.w / 2 : align === "right" ? this.box.w : 0);
-        let y = this.box.y + this.preparedLines[0].baseline;
-        for (const line of this.preparedLines) {
+        const x = box.x + (align === "center" ? box.w / 2 : align === "right" ? box.w : 0);
+        let y = box.y + lines[0].baseline;
+        for (const line of lines) {
             paintRichLine(painter, line, x, y);
             y += lineHeight * size;
         }

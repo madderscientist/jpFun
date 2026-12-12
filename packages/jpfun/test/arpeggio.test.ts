@@ -92,7 +92,7 @@ test("波浪线和箭头完整落在复合盒内", () => {
         `@arp({1 ^ {3 ^ b5}})`,
     ]) {
         const layout = layoutOf(source);
-        const { box } = layout.objects[0];
+        const { box } = layout.hosts[0];
         const commands = recordCommands(layout);
         const paths = commands.filter(command => command.kind === "path");
         assert(paths.length > 0, "arpeggio must paint a path");
@@ -152,6 +152,6 @@ test("琶音保留内层单主体 box 的上下留白，且波形只对齐和弦
     const plainWave = pathBounds(recordCommands(plain).find(command => command.kind === "path")!.commands);
     const boxedWave = pathBounds(recordCommands(boxed).find(command => command.kind === "path")!.commands);
     assert(nearly(boxedWave.h, plainWave.h), "inner box padding must not stretch the arpeggio wave");
-    assert(nearly(boxed.objects[0].box.h, plain.objects[0].box.h + 22),
+    assert(nearly(boxed.hosts[0].box.h, plain.hosts[0].box.h + 22),
         "arpeggio composite box must reserve the inner box's vertical padding");
 });

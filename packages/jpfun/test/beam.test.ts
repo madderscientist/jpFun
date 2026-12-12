@@ -29,9 +29,9 @@ test("相邻分割音符自动连梁，连梁内的音符间距更紧凑", () =>
     const disabled = layoutOf(`@set(div.autobeam=false) 1/ 2// 3/`);
     assert(auto.attachments.length === 1 && disabled.attachments.length === 0,
         "autobeam=false must keep separately written divs independent");
-    for (let i = 1; i < disabled.objects.length; i++) {
-        const gap = auto.objects[i].box.x - auto.objects[i - 1].box.x;
-        assert(gap < disabled.objects[i].box.x - disabled.objects[i - 1].box.x, "连梁内侧应比独立分割音符更紧凑");
+    for (let i = 1; i < disabled.hosts.length; i++) {
+        const gap = auto.hosts[i].box.x - auto.hosts[i - 1].box.x;
+        assert(gap < disabled.hosts[i].box.x - disabled.hosts[i - 1].box.x, "连梁内侧应比独立分割音符更紧凑");
     }
     // 自动连梁合并共享层并保留一条内层短梁；关闭后各自在本地绘制
     deepStrictEqual([rectCount(auto), rectCount(disabled)], [2, 4]);
@@ -148,7 +148,7 @@ test("增时线可显式连梁，也参与最近两个端点的回退", () => {
         const layout = layoutOf(`@set(div.autobeam=false) 1/ 2/@a -/@b ${relation}`);
         assert(layout.attachments.length === 1, "one explicit beam must be created");
         const lines = attachmentCommands(layout.attachments[0]).filter(command => command.kind === "rect");
-        const [, start, end] = layout.objects;
+        const [, start, end] = layout.hosts;
         assert(lines.length === 1
             && nearly(lines[0].x, start.box.x + start.ports[divLinePortName(0, "left")].x)
             && nearly(lines[0].x + lines[0].w, end.box.x + end.ports[divLinePortName(0, "right")].x),
@@ -165,19 +165,19 @@ test("显式 beam 跨小节线连接，保留小节线间距与自动分组边�
         assert(explicit.attachments.length === 1, "explicit beams must cross bar lines");
         const lines = attachmentCommands(explicit.attachments[0]).filter(command => command.kind === "rect");
         assert(lines.length === 2, "both div levels must connect across the bar line");
-        const first = explicit.objects[0];
-        const last = explicit.objects.at(-1)!;
+        const first = explicit.hosts[0];
+        const last = explicit.hosts.at(-1)!;
         for (const line of lines) {
             assert(line.h > 0, "cross-bar beams must remain horizontal");
-            assert(line.x < explicit.objects[1].box.x && line.x + line.w > explicit.objects[1].box.x,
+            assert(line.x < explicit.hosts[1].box.x && line.x + line.w > explicit.hosts[1].box.x,
                 "beam lines must span the bar line");
         }
         assert(nearly(lines[0].x, first.box.x + first.ports[divLinePortName(0, "left")].x),
             "beam must start at the first note div port");
         assert(nearly(lines[0].x + lines[0].w, last.box.x + last.ports[divLinePortName(0, "right")].x),
             "beam must end at the last note div port");
-        for (let index = 0; index < explicit.objects.length; index++) {
-            assert(nearly(explicit.objects[index].box.x, automatic.objects[index].box.x),
+        for (let index = 0; index < explicit.hosts.length; index++) {
+            assert(nearly(explicit.hosts[index].box.x, automatic.hosts[index].box.x),
                 "cross-bar beams must preserve horizontal spacing");
         }
     }
@@ -192,8 +192,8 @@ test("写在 up 成员上的标签是合法的 beam 端点", () => expectBeams([
 // 下八度点与最后一条减时线的间距由 decoration.test.ts 检查
 test("减时线在数字与下八度点之间保持水平", () => {
     const layout = layoutOf(`@div({1 2,}, 1)`);
-    const beamY = (node: typeof layout.objects[number]) => node.box.y + node.ports[divLinePortName(0, "left")].y;
-    assert(nearly(beamY(layout.objects[0]), beamY(layout.objects[1])),
+    const beamY = (node: typeof layout.hosts[number]) => node.box.y + node.ports[divLinePortName(0, "left")].y;
+    assert(nearly(beamY(layout.hosts[0]), beamY(layout.hosts[1])),
         "same-level div lines must stay horizontal across lower-octave notes");
     const commands = recordCommands(layout);
     const numberTexts = commands.filter(command => command.kind === "text");

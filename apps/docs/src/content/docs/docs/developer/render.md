@@ -90,12 +90,12 @@ const compiled = compileScore(source, { textMeasurer });
 ## 绘制顺序
 `paintLayout` 按以下顺序绘制，后画的内容覆盖在前面的内容之上：
 1. `background` attachment，例如 box。
-2. Temporal 对象及其装饰，例如附点、减时线和上下八度点。每个对象由 `paintVisual(painter, node)` 绘制：先开组，再画主体和装饰，最后闭组。
+2. Temporal 对象及其装饰，例如附点、减时线和上下八度点。每个主体由 `paintVisual(painter, host)` 绘制：先开组，再画主体和装饰，最后闭组。
 3. `foreground` attachment，例如 tie、beam 和歌词。
 
 装饰按 `decorations` 的注册顺序绘制，不按上下空间的 `order` 重新排序。省略 `paint` 的装饰只预留布局空间，不产生绘制命令；外框留白和实际边框的绘制职责分别由装饰空间与 background attachment 承担。
 
-`up`、`down`、`grace`、`arp` 等容器在自己的 `paint` 中对每个成员调用 `paintVisual`，因此成员连同装饰一起绘制，成员的组嵌套在容器的组内。这些成员不在 `DocumentLayoutResult.objects` 中，所以引擎不会再画一遍。自定义容器绘制成员时也应调用 `paintVisual`，而不是直接调用成员的 `paint`，否则成员的装饰和分组都会丢失。
+`up`、`down`、`grace`、`arp` 等容器在自己的 `paint` 中对每个成员调用 `paintVisual`，因此成员连同装饰一起绘制，成员的组嵌套在容器的组内。这些成员不在 `DocumentLayoutResult.hosts` 中，所以引擎不会再画一遍。自定义容器绘制成员时也应调用 `paintVisual`，而不是直接调用成员的 `paint`，否则成员的装饰和分组都会丢失。
 
 ## 语义分组
 每个可见的时值对象、每个 attachment 在绘制时各包一层分组，`SvgPainter` 把它输出为 `<g data-kind="…">`。宿主可以用 CSS 选择器或 DOM 查询按类型选中图形，例如 `g[data-kind="tie"]` 选中所有连音线。

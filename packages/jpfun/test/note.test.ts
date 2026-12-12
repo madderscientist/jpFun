@@ -3,7 +3,7 @@ import strictAssert from "node:assert/strict";
 
 import { ASTTextNode, type ASTFunctionNode } from "../src/functions/ASTtypes.js";
 import { layoutDocument } from "../src/layout/engine.js";
-import { isVisualTemporalNode, type VisualTemporalNode } from "../src/functions/temporal.js";
+import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import { pathBounds } from "../src/layout/path.js";
 import { compileScore } from "../src/pipeline.js";
 import { transformNotes, type NoteTransform } from "../src/functions/note/index.js";
@@ -98,7 +98,7 @@ test("升降号贴在数字左上角，与附点一起悬在节奏范围之外",
 });
 
 test("升降号不移动对齐中心，也不改变核心范围", () => {
-    const [plainNumber, accidentalNumber] = layoutOf(`@stack({1}, {#1})`).objects;
+    const [plainNumber, accidentalNumber] = layoutOf(`@stack({1}, {#1})`).hosts;
     const coreLeft = (object: typeof plainNumber) => object.box.anchor - (object.ports["body.left"]?.x ?? 0);
     const coreRight = (object: typeof plainNumber) =>
         (object.ports["body.right"]?.x ?? object.box.w) - object.box.anchor;
@@ -124,7 +124,7 @@ test("附点优先使用宿主端口，缺失时才退回右边界", () => {
 
     const defaultDotResult = layoutOf(`@dot(@text("x"), 1)`);
     const defaultDot = recordCommands(defaultDotResult).find(command => command.kind === "circle");
-    const defaultDotTarget = defaultDotResult.objects[0];
+    const defaultDotTarget = defaultDotResult.hosts[0];
     assert(defaultDot?.kind === "circle", "a target without a dot port must still emit an augmentation dot");
     assert(defaultDotTarget.ports["dot"] === undefined, "the generic dot fallback must not mutate target ports");
     assert(
@@ -140,11 +140,12 @@ for (const [alias, digit, glyph] of [["X", "9", "X"], ["Z", "0", "0"]]) {
         const glyphs = recordCommands(result)
             .filter(command => command.kind === "text")
             .map(command => command.text);
-        const notes = result.objects as (VisualTemporalNode & { resolvedMidi: number | null })[];
+        const notes = result.hosts;
+        const nodes = notes.map(note => note.node as TemporalNodeBase & { resolvedMidi: number | null });
 
         strictAssert.deepEqual(glyphs, [glyph, glyph, glyph]);
-        assert(notes.every(note => note.resolvedMidi === null), `${alias} 和 ${digit} 都不具有旋律音高`);
-        assert(notes.every(note => note.ast.toString(source).startsWith(`@n(${digit},`)),
+        assert(nodes.every(note => note.resolvedMidi === null), `${alias} 和 ${digit} 都不具有旋律音高`);
+        assert(nodes.every(note => note.ast.toString(source).startsWith(`@n(${digit},`)),
             `${alias}、@note(${alias}) 和 ${digit} 的去糖写法必须归一为 ${digit}`);
         assert(nearly(notes[0].box.w, notes[2].box.w) && nearly(notes[0].box.h, notes[2].box.h),
             `${alias} 和 ${digit} 必须使用相同的记谱盒`);
@@ -177,9 +178,9 @@ test("numberweight controls note, meter and rest with default 700 and lexical sc
 
 test("小节线与音符共享视觉中心轴，并加强附近的弹簧", () => {
     const barAlignmentResult = layoutOf(`1 | 2/ 3, |`);
-    const visualAxes = barAlignmentResult.objects.map(object => object.box.y + object.box.visualAxis);
+    const visualAxes = barAlignmentResult.hosts.map(object => object.box.y + object.box.visualAxis);
     assert(visualAxes.every(axis => nearly(axis, visualAxes[0])), "bar and note-like objects must share one visual center axis");
-    const [noteBeforeBar, firstBar, noteAfterBar] = barAlignmentResult.objects;
+    const [noteBeforeBar, firstBar, noteAfterBar] = barAlignmentResult.hosts;
     // 朝向小节线的两侧弹簧用 4 倍 mu，背离一侧保持基础值
     strictAssert.deepEqual([noteBeforeBar.springConfig.mu_L, noteBeforeBar.springConfig.mu_R,
         firstBar.springConfig.mu_L, firstBar.springConfig.mu_R, noteAfterBar.springConfig.mu_L], [16, 64, 64, 64, 64]);
@@ -205,7 +206,7 @@ test("小节线与音符共享视觉中心轴，并加强附近的弹簧", () =>
 test("反复线落在指定线条的 anchor 上，adjust 扩位不移动墨迹", () => {
     const geometry = (source: string) => {
         const result = layoutOf(source);
-        const anchor = result.objects[0].box.x + result.objects[0].box.anchor;
+        const anchor = result.hosts[0].box.x + result.hosts[0].box.anchor;
         const commands = recordCommands(result);
         return {
             anchor,
@@ -252,7 +253,7 @@ test("双竖线使用两条细线，三竖线使用原终止线样式", () => {
         "|| must render as two equally thin lines");
     assert(final.length === 2 && final[1].w > final[0].w,
         "||| must render as a thin line followed by a thick final line");
-    assert(layoutOf("|||").objects.length === 1,
+    assert(layoutOf("|||").hosts.length === 1,
         "||| must parse as one final bar rather than || followed by |");
 });
 
@@ -260,8 +261,8 @@ test("不规范的调性先按音高归一化，读不懂才退回 C4，严格�
     /** 源码里数字 1 解析出的 MIDI，说明最终生效的到底是哪个调 */
     const tonicOf = (tonality: string) => {
         const compiled = compileScore(`@1(${tonality}) 1`);
-        const key = compiled.layout.objects[0].ast as { tonality?: string };
-        const note = compiled.layout.objects[1] as VisualTemporalNode & { resolvedMidi: number };
+        const key = compiled.layout.hosts[0].node.ast as { tonality?: string };
+        const note = compiled.layout.hosts[1].node as TemporalNodeBase & { resolvedMidi: number };
         return { tonality: key.tonality, midi: note.resolvedMidi, diagnostics: compiled.lowering.diagnostics };
     };
 
@@ -301,19 +302,18 @@ test("tempo 与 key 自己上谱，set 纯词法，不可见事件不分配布�
     const stateResult = layoutDocument(loweredState, layoutContext);
     const invisibleStateEvents = loweredState.columns
         .flat()
-        .filter(event => !isVisualTemporalNode(event));
-    const stateNote = stateResult.objects[2] as VisualTemporalNode & {
+        .filter(event => !event.visual);
+    const stateNote = stateResult.hosts[2].node as TemporalNodeBase & {
         resolvedMidi: number;
         ast: ASTFunctionNode & { color: string };
     };
 
     const noteColumn = loweredState.columns.find(column => column.includes(stateNote))!;
-    assert(stateResult.objects.length === 3, "tempo and key draw themselves; set stays purely lexical");
+    assert(stateResult.hosts.length === 3, "tempo and key draw themselves; set stays purely lexical");
     assert(noteColumn.bpm === 90, "tempo must be frozen into the column at its score position");
     assert(stateNote.resolvedMidi === 62, "key D4 must resolve jianpu 1 to MIDI 62");
     assert(stateNote.ast.color === "#f00", "set must solidify the note color during parsing");
-    assert(invisibleStateEvents.every(event => event.box === undefined && event.springConfig === undefined
-        && event.ports === undefined && event.decorations === undefined),
+    assert(invisibleStateEvents.every(event => stateResult.hostOf(event) === undefined),
     "invisible state events must not allocate box, springs, ports or decorations");
     strictAssert.deepEqual(invisibleStateEvents.map(event => event.addon), [undefined, { breakBefore: { gap: 18, minGap: 7.2 } }],
         "only the boundary control needs addon; an ordinary program state event must not allocate it");
@@ -324,7 +324,7 @@ test("JE 谱括号按局部作用域调整八度，去糖后不重复应用", ()
     strictAssert.deepEqual(midis(`(1 [2] 3) 4 [[5]] {(6} 7`), [48, 62, 52, 65, 91, 57, 71]);
 
     const source = `(@note(1))`;
-    const { ast } = compileScore(source).layout.objects[0];
+    const { ast } = compileScore(source).layout.hosts[0].node;
     const replaced = source.slice(0, ast.sourceSpan.start) + ast.toString(source) + source.slice(ast.sourceSpan.end);
     // 替换为音符的去糖写法后，外层 JE 括号不能重复施加偏移
     strictAssert.deepEqual([...midis(source), ...midis(replaced)], [48, 48]);

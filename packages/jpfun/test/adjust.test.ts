@@ -3,48 +3,47 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { isLayoutAttachment, type PlacedAttachment, type Rect } from "../src/layout/types.js";
-import { isVisualTemporalNode } from "../src/functions/temporal.js";
 import { assert, attachmentCommands, commandsOfKind, expectLayoutError, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
 test("dx/dy 在排版之后平移，邻居完全不动", () => {
     const base = layoutOf(`1 2`);
     const moved = layoutOf(`@adjust({1}, dx=3px, dy=-4px) 2`);
-    assert(nearly(moved.objects[0].box.x, base.objects[0].box.x + 3)
-        && nearly(moved.objects[0].box.y, base.objects[0].box.y - 4), "dx/dy 必须精确平移目标");
-    deepStrictEqual(moved.objects[1].box, base.objects[1].box);
+    assert(nearly(moved.hosts[0].box.x, base.hosts[0].box.x + 3)
+        && nearly(moved.hosts[0].box.y, base.hosts[0].box.y - 4), "dx/dy 必须精确平移目标");
+    deepStrictEqual(moved.hosts[1].box, base.hosts[1].box);
 });
 
 test("dw/dh 在排版之前生效，邻居会让开", () => {
     const wider = layoutOf(`@adjust({1}, dw=10px) 2`);
     const base = layoutOf(`1 2`);
     assert(nearly(
-        wider.objects[0].box.anchor / wider.objects[0].box.w,
-        base.objects[0].box.anchor / base.objects[0].box.w,
+        wider.hosts[0].box.anchor / wider.hosts[0].box.w,
+        base.hosts[0].box.anchor / base.hosts[0].box.w,
     ), "dw 必须按原左右占位比例分配");
-    assert(nearly(wider.objects[1].box.x, base.objects[1].box.x + 10), "dw 必须把右邻推开同样的距离");
+    assert(nearly(wider.hosts[1].box.x, base.hosts[1].box.x + 10), "dw 必须把右邻推开同样的距离");
 
     const taller = layoutOf(`@adjust({1}, dh=10px) @br() 2`);
     const twoLines = layoutOf(`1 @br() 2`);
-    assert(nearly(taller.objects[1].box.y, twoLines.objects[1].box.y + 10), "dh 必须把下一行推开同样的距离");
+    assert(nearly(taller.hosts[1].box.y, twoLines.hosts[1].box.y + 10), "dh 必须把下一行推开同样的距离");
 });
 
 test("括住多个对象时逐个施加同一增量", () => {
     const base = layoutOf(`1 2 3`);
     const moved = layoutOf(`@adjust({1 2 3}, dy=-4px)`);
-    strictEqual(moved.objects.length, 3);
-    assert(moved.objects.every((object, i) => nearly(object.box.y, base.objects[i].box.y - 4)
-        && nearly(object.box.x, base.objects[i].box.x)), "每个对象都必须一起纵向平移");
+    strictEqual(moved.hosts.length, 3);
+    assert(moved.hosts.every((object, i) => nearly(object.box.y, base.hosts[i].box.y - 4)
+        && nearly(object.box.x, base.hosts[i].box.x)), "每个对象都必须一起纵向平移");
 });
 
 test("嵌套 adjust 的位置与尺寸增量逐层叠加", () => {
     const base = layoutOf(`1 2`);
     const nested = layoutOf(`@adjust(@adjust(1, dx=2px, dy=-3px, dw=4px, dh=5px), dx=7px, dy=-11px, dw=6px, dh=8px) 2`);
-    const [from, to] = [base.objects[0].box, nested.objects[0].box];
+    const [from, to] = [base.hosts[0].box, nested.hosts[0].box];
     assert(nearly(to.x - from.x, 9) && nearly(to.y - from.y, -14) && nearly(to.w - from.w, 10) && nearly(to.h - from.h, 13),
         "嵌套 dx/dy/dw/dh 必须叠加");
-    assert(nearly(nested.objects[1].box.x, base.objects[1].box.x + 10), "右邻只受累计 dw 影响");
+    assert(nearly(nested.hosts[1].box.x, base.hosts[1].box.x + 10), "右邻只受累计 dw 影响");
 
-    const clamped = layoutOf(`@adjust(@adjust(1, dw=-100px, dh=-100px), dw=100px, dh=100px)`).objects[0].box;
+    const clamped = layoutOf(`@adjust(@adjust(1, dw=-100px, dh=-100px), dw=100px, dh=100px)`).hosts[0].box;
     assert(nearly(clamped.w, 100) && nearly(clamped.h, 100), "嵌套尺寸增量必须先执行内层截断，再执行外层增量");
 });
 
@@ -67,7 +66,7 @@ test("adjust 外包 fold 时成员跟随当前 anchor", () => {
     const barOffset = (source: string) => {
         const result = layoutOf(source);
         const line = recordCommands(result).find(command => command.kind === "rect")!;
-        return line.x + line.w / 2 - result.objects[0].box.x - result.objects[0].box.anchor;
+        return line.x + line.w / 2 - result.hosts[0].box.x - result.hosts[0].box.anchor;
     };
 
     assert(nearly(barOffset(`@adjust(|, dw=20px)`), 0), "直接调整的小节线必须落在自己的 anchor 上");
@@ -79,16 +78,16 @@ test("连音线跟着被微调的端点走", () => {
     const moved = layoutOf(`@adjust({1@x}, dy=-4px) 2@y @tie(x,y)`);
 
     // 连音线抬高后会申报更多上方占用，整行因此下移，所以只有相对关系是不变量
-    assert(nearly(moved.objects[0].box.y - moved.objects[1].box.y, base.objects[0].box.y - base.objects[1].box.y - 4),
+    assert(nearly(moved.hosts[0].box.y - moved.hosts[1].box.y, base.hosts[0].box.y - base.hosts[1].box.y - 4),
         "被微调的音符必须比邻居高 4px");
-    assert(nearly(tieStart(moved).y - moved.objects[0].box.y, tieStart(base).y - base.objects[0].box.y),
+    assert(nearly(tieStart(moved).y - moved.hosts[0].box.y, tieStart(base).y - base.hosts[0].box.y),
         "弧线起点必须黏在被微调的音符上");
 });
 
 test("作用域里没有对象时，平移的是关系对象本身", () => {
     const base = layoutOf(`1@x 2@y @tie(x,y)`);
     const moved = layoutOf(`1@x 2@y @adjust(@tie(x,y), dy=-6px)`);
-    assert(nearly(tieOf(moved).regions[0].y - moved.objects[0].box.y, tieOf(base).regions[0].y - base.objects[0].box.y - 6),
+    assert(nearly(tieOf(moved).regions[0].y - moved.hosts[0].box.y, tieOf(base).regions[0].y - base.hosts[0].box.y - 6),
         "整条连音线必须离主体更远 6px");
 
     // 框内的关系对象被替换成包装对象，外层 box 必须仍能取到它的边界
@@ -115,12 +114,12 @@ test("重排两轮与重复调用 layoutDocument 时平移只施加一次", () =
     const moved = layoutDocument(movedLowering, layoutContext);
     assert(calls === 2, `顶层重排时附件只需测 layoutOnly 与最终几何共 2 次，实际 ${calls} 次`);
     const movedAgain = layoutDocument(movedLowering, layoutContext);
-    assert(nearly(moved.objects[0].box.x, base.objects[0].box.x + 5), "两轮放置也只能平移一次");
-    deepStrictEqual(movedAgain.objects[0].box, moved.objects[0].box);
+    assert(nearly(moved.hosts[0].box.x, base.hosts[0].box.x + 5), "两轮放置也只能平移一次");
+    deepStrictEqual(movedAgain.hosts[0].box, moved.hosts[0].box);
 
     // 新放置的布局坐标恰好等于上一轮平移后的坐标（含单轴偏移）时，不能吞掉偏移
     const collidedY = layoutOf(`@box({@adjust(1, dy=10px) 2}, padding=10px, stroke=0px)`);
-    assert(nearly(collidedY.objects[0].box.y - collidedY.objects[1].box.y, 10),
+    assert(nearly(collidedY.hosts[0].box.y - collidedY.hosts[1].box.y, 10),
         "重排纵向增量与单轴 dy 相等时仍须施加 dy");
     const graceBase = textCommands(`@page(left=20px) 2>1`);
     const collidedX = textCommands(`@page(left=20px) @adjust(2, dx=20px)>1`);
@@ -129,7 +128,7 @@ test("重排两轮与重复调用 layoutDocument 时平移只施加一次", () =
 
     const enclosed = layoutOf(`@adjust({1@a 2@b @tie(a,b,height=60px)}, dx=5px)`);
     const start = tieStart(enclosed);
-    assert(nearly(start.x, enclosed.objects[0].box.x + enclosed.objects[0].box.anchor),
+    assert(nearly(start.x, enclosed.hosts[0].box.x + enclosed.hosts[0].box.anchor),
         "内部关系对象在第二轮也只能读取一次偏移后的端点");
 });
 
@@ -141,7 +140,7 @@ test("外层依赖子域里平移过的关系对象时，平移仍不参与占�
     ]) {
         const moved = layoutOf(source);
         const base = layoutOf(source.replace("dy=-20px", "dy=0px"));
-        assert(moved.objects.every((object, index) => nearly(object.box.y, base.objects[index].box.y)),
+        assert(moved.hosts.every((object, index) => nearly(object.box.y, base.hosts[index].box.y)),
             `平移不能撑高外层占用：${source}`);
     }
 });
@@ -151,11 +150,11 @@ test("引擎统一施加 placementOffset，声明方无需自行平移", () => {
     const base = layoutOf(source);
 
     const hostLowered = lower(source);
-    hostLowered.columns.flat().find(isVisualTemporalNode)!.placementOffset = { x: 3, y: -4 };
+    hostLowered.columns.flat().find(node => node.visual)!.placementOffset = { x: 3, y: -4 };
     const host = layoutDocument(hostLowered, layoutContext);
-    assert(nearly(host.objects[0].box.x, base.objects[0].box.x + 3) && nearly(host.objects[0].box.y, base.objects[0].box.y - 4),
+    assert(nearly(host.hosts[0].box.x, base.hosts[0].box.x + 3) && nearly(host.hosts[0].box.y, base.hosts[0].box.y - 4),
         "主体的 placementOffset 必须在排版后叠加到 box");
-    deepStrictEqual(host.objects[1].box, base.objects[1].box);
+    deepStrictEqual(host.hosts[1].box, base.hosts[1].box);
 
     const tieLowered = lower(source);
     tieLowered.attachments.find(isLayoutAttachment)!.placementOffset = { x: 2, y: -6 };
@@ -182,12 +181,12 @@ test("外包复合函数时保留对象身份与既有布局机制", () => {
 });
 
 test("负 dw/dh 缩小占位但最终尺寸保持非负", () => {
-    const base = layoutOf(`1`).objects[0].box;
-    const shrunk = layoutOf(`@adjust(1, dw=-5px, dh=-5px)`).objects[0].box;
+    const base = layoutOf(`1`).hosts[0].box;
+    const shrunk = layoutOf(`@adjust(1, dw=-5px, dh=-5px)`).hosts[0].box;
     assert(nearly(shrunk.w, Math.max(0, base.w - 5)) && nearly(shrunk.h, Math.max(0, base.h - 5)), "负 dw/dh 必须缩小尺寸");
     assert(nearly(shrunk.anchor / shrunk.w, base.anchor / base.w), "缩小时也必须保持左右占位比例");
 
-    const collapsed = layoutOf(`@adjust(1, dw=-100px, dh=-100px)`).objects[0].box;
+    const collapsed = layoutOf(`@adjust(1, dw=-100px, dh=-100px)`).hosts[0].box;
     // 尺寸增量不能产生负宽高，宽度归零时左右占位也归零
     deepStrictEqual([collapsed.w, collapsed.h, collapsed.anchor], [0, 0, 0]);
 });

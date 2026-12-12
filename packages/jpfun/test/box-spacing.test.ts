@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
-import { isVisualTemporalNode } from "../src/functions/temporal.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { assert, compileValid, expectLayoutError, layoutContext, nearly } from "./helpers.js";
 
@@ -16,12 +15,13 @@ test("box 的上下留白在 up 和 down 内参与成员间距", () => {
         ]) {
             const source = `@${side}(1,@box(${content},padding=10px,stroke=2px))`;
             const result = compileValid(source);
-            const host = [...result.lowering.astToTemporal.values()].flat()
-                .find(node => isVisualTemporalNode(node) && node.ast.sourceSpan.start === source.indexOf("1,"));
-            assert(host && isVisualTemporalNode(host), source);
+            const node = [...result.lowering.astToTemporal.values()].flat()
+                .find(node => node.visual && node.ast.sourceSpan.start === source.indexOf("1,"));
+            const host = node && result.layout.hostOf(node);
+            assert(host, source);
             const frame = frames(result.layout).at(-1);
             assert(frame, source);
-            const gap = host.ast.size * 0.12;
+            const gap = host.size * 0.12;
             assert(side === "up"
                 ? frame.y + frame.h <= host.box.y - gap + 1e-6
                 : frame.y >= host.box.y + host.box.h + gap - 1e-6, source);
@@ -32,7 +32,7 @@ test("box 的上下留白在 up 和 down 内参与成员间距", () => {
 test("范围框只扩外围占用，不改变跨轨内容的内部间距", () => {
     const plain = compileValid("@box(@stack(1,2),padding=0px,stroke=0px)").layout;
     const padded = compileValid("@box(@stack(1,2),padding=10px,stroke=2px)").layout;
-    const axes = (layout: typeof plain) => layout.objects.map(node => node.box.y + node.box.visualAxis);
+    const axes = (layout: typeof plain) => layout.hosts.map(node => node.box.y + node.box.visualAxis);
     const [before, after] = [axes(plain), axes(padded)];
     assert(nearly(after[1] - after[0], before[1] - before[0]), "padding must not expand the internal track gap");
     assert(nearly(after[0] - before[0], 11), "the upper perimeter must reserve padding and half the stroke");
@@ -96,7 +96,7 @@ test("box 的后置平移不被占用重排抵消，也不移动邻轨", () => {
             const [before] = frames(baseline.layout);
             const [after] = frames(shifted.layout);
             assert(nearly(after.y - before.y, dy), `${content}: the frame must follow dy exactly`);
-            const neighbor = (result: typeof baseline) => result.layout.objects.find(node =>
+            const neighbor = (result: typeof baseline) => result.layout.hosts.find(({ node }) =>
                 "name" in node.ast && node.ast.name === "3")!.box.y;
             assert(nearly(neighbor(baseline), neighbor(shifted)), `${content}: dy must not move the other track`);
             const repeated = layoutDocument(shifted.lowering, layoutContext);
@@ -109,7 +109,7 @@ test("多个内层框共用最低轨占用，各原始轨的多行歌词只排�
     const { layout } = compileValid(
         '@voice(@stack(@box({1 2},padding=4px),@box({3 4},padding=15px)),Lead,"la la la la",Row="ho ho ho ho")',
     );
-    const notes = layout.objects.filter(node => node.box.h > 0);
+    const notes = layout.hosts.filter(node => node.box.h > 0);
     const lowest = notes.reduce((left, right) =>
         left.box.y + left.box.visualAxis > right.box.y + right.box.visualAxis ? left : right);
     const lyrics = layout.attachments.find(item => item.layer === "foreground" && item.regions.length);
@@ -125,7 +125,7 @@ test("歌词不把 voice 作用域外的框当成自己的避让对象", () => {
     const plain = compileValid('1 @voice(2,Lead,la)').layout;
     const framed = compileValid('@box(1,padding=40px) @voice(2,Lead,la)').layout;
     const gap = (layout: typeof plain) => {
-        const target = layout.objects.at(-1)!;
+        const target = layout.hosts.at(-1)!;
         const lyrics = layout.attachments.find(item => item.layer === "foreground" && item.regions.length);
         assert(lyrics, "lyrics must be measured");
         return lyrics.regions[0].y - target.box.y;
@@ -146,5 +146,5 @@ test("子域成员分别微调时，外层位移仍只作用一次且不移动�
     const [before, after] = [frames(baseline), frames(shifted)];
     assert(before.length === 2 && before.every((frame, index) =>
         nearly(after[index].x - frame.x, 13) && nearly(after[index].y - frame.y, 17)), "each frame follows outer dx/dy once");
-    assert(nearly(shifted.objects.at(-1)!.box.y, baseline.objects.at(-1)!.box.y), "the other track stays fixed");
+    assert(nearly(shifted.hosts.at(-1)!.box.y, baseline.hosts.at(-1)!.box.y), "the other track stays fixed");
 });

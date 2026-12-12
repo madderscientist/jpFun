@@ -1,6 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import type { HorizontalLineView, LayoutBox, LayoutPrepareContext, TimeLineEvent } from "../../layout/types.js";
+import type { HorizontalLineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { TimeColumn, type LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Track } from "../../lowering/track.js";
@@ -10,7 +10,7 @@ import {
     ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
     type LengthValue, type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { MERGE_KEY_ANCHOR, isVisualTemporalNode, TemporalNodeBase, type TimeState, type VisualTemporalNode } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
 
 // 同刻状态先固化，休止只与休止合列，普通音符随后进入
 const REST_KEY = Number.MAX_VALUE;
@@ -142,12 +142,14 @@ export class RestNode extends ASTFunctionNode {
 
 RestNode satisfies ASTFunctionClass;
 
+interface RestLayout {
+    metrics: GlyphMetrics;
+    lineWidth: number;
+}
+
 class RestTemporal extends TemporalNodeBase {
     declare ast: RestNode;
-    declare box: LayoutBox;
     readonly measureDuration = new Fraction();
-    private metrics!: GlyphMetrics;
-    private lineWidth = 0;
     private readonly textStyle: TextStyle;
 
     constructor(ast: RestNode) {
@@ -155,7 +157,6 @@ class RestTemporal extends TemporalNodeBase {
         this.ast = ast;
         this.mergeKey = REST_KEY;
         (this as RestHost)[REST_HOST] = this;
-        this.initLayoutBox();
         this.textStyle = { fontSize: ast.size, fontFamily: ast.font, fontWeight: ast.weight, textAlign: "center" };
     }
 
@@ -181,27 +182,29 @@ class RestTemporal extends TemporalNodeBase {
         emitter.span({ start: emitter.start, end: emitter.end });
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost<RestLayout>, context: LayoutPrepareContext) {
         const size = this.ast.size;
+        const { box } = host;
         // 抵消布局器的时长平方根缩放，左右弹簧自然长度固定为 6px
         const alpha = 6 / Math.sqrt(this.T.toNumber());
-        this.springConfig = { alpha_L: alpha, alpha_R: alpha };
-        this.metrics = context.textMeasurer.measureText(String(this.ast.count), this.textStyle);
-        this.lineWidth = Math.max(this.ast.width, this.metrics.w + size * 0.5);
-        this.box.w = this.lineWidth + size * 0.25;
-        this.box.h = this.metrics.h + size * 0.5;
-        this.box.anchor = size * 0.4;
-        this.box.visualAxis = this.box.h - size * 0.65 / 2;
+        host.springConfig = { alpha_L: alpha, alpha_R: alpha };
+        const metrics = context.textMeasurer.measureText(String(this.ast.count), this.textStyle);
+        const lineWidth = Math.max(this.ast.width, metrics.w + size * 0.5);
+        host.data = { metrics, lineWidth };
+        box.w = lineWidth + size * 0.25;
+        box.h = metrics.h + size * 0.5;
+        box.anchor = size * 0.4;
+        box.visualAxis = box.h - size * 0.65 / 2;
     }
 
-    override prepareHorizontal(line: HorizontalLineView) {
-        let host: VisualTemporalNode = this;
+    override prepareHorizontal(_host: LayoutHost, line: HorizontalLineView) {
+        let node: TemporalNodeBase = this;
         // 向外寻找实际占据布局列的宿主，让被包装的休止也能注册横向约束
-        while (line.columnOf(host) < 0 && host.foldedInto && isVisualTemporalNode(host.foldedInto)) host = host.foldedInto;
-        const column = line.columnOf(host);
+        while (line.columnOf(node) < 0 && node.foldedInto) node = node.foldedInto;
+        const column = line.columnOf(node);
         if (column < 0) return;
         const barAt = (index: number) => line.columns[index]?.find(
-            node => node.track === host.track && node.mergeKey === MERGE_KEY_ANCHOR) ?? host;
+            host => host.track === node.track && host.node.mergeKey === MERGE_KEY_ANCHOR)?.node ?? node;
         const first = barAt(column - 1);
         const last = barAt(column + 1);
         if (first === last) return;
@@ -215,7 +218,8 @@ class RestTemporal extends TemporalNodeBase {
                     const left = columns[i][row];
                     const right = columns[i + 1][row];
                     // 右侧留隙已在休止盒内，只给左侧补同样的墨迹间距
-                    const rest = (right.time as RestHost)[REST_HOST];
+                    // 缺损轨的占位元素没有主体
+                    const rest = ((right.time as Partial<LayoutHost>).node as RestHost | undefined)?.[REST_HOST];
                     const gap = rest ? rest.ast.size * 0.25 : 0;
                     distance = Math.max(distance, left.WR + right.WL + gap);
                 }
@@ -230,17 +234,17 @@ class RestTemporal extends TemporalNodeBase {
         });
     }
 
-    override paint(painter: Painter) {
+    override paint({ box, data: { metrics, lineWidth } }: LayoutHost<RestLayout>, painter: Painter) {
         const { size, count } = this.ast;
-        const left = this.box.x;
-        const axis = this.box.y + this.box.visualAxis;
+        const left = box.x;
+        const axis = box.y + box.visualAxis;
         const stroke = size * 0.12;
         const barStroke = stroke * 2;
         const capHeight = size * 0.65;
         const style = { fill: "#000" };
-        painter.drawRect(left, axis - barStroke / 2, this.lineWidth, barStroke, style);
+        painter.drawRect(left, axis - barStroke / 2, lineWidth, barStroke, style);
         painter.drawRect(left, axis - capHeight / 2, stroke, capHeight, style);
-        painter.drawRect(left + this.lineWidth - stroke, axis - capHeight / 2, stroke, capHeight, style);
-        painter.drawText(String(count), left + this.lineWidth / 2, this.box.y + this.metrics.baseline, this.textStyle);
+        painter.drawRect(left + lineWidth - stroke, axis - capHeight / 2, stroke, capHeight, style);
+        painter.drawText(String(count), left + lineWidth / 2, box.y + metrics.baseline, this.textStyle);
     }
 }

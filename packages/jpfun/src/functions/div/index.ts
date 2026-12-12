@@ -139,8 +139,8 @@ export class DivNode extends ASTFunctionNode {
         const count = Math.max(0, Math.floor(Number(value) || 0));
         if (count === 0) return null;
 
-        const lineGap = host.ast.size * 0.14;
-        const strokeWidth = divLineWidth(host.ast.size);
+        const lineGap = host.size * 0.14;
+        const strokeWidth = divLineWidth(host.size);
         const lineBlockHeight = (count - 1) * lineGap + strokeWidth;
         let lineLeft = 0;
         let lineRight = 0;
@@ -150,7 +150,7 @@ export class DivNode extends ASTFunctionNode {
             below: {
                 order: 0,
                 // 画线沿用正文盒基准，间距换算到装饰排列起点。
-                gap: host.box.h - (host.ports["decoration.below"]?.y ?? host.box.h) - host.ast.size * 0.08,
+                gap: host.box.h - (host.ports["decoration.below"]?.y ?? host.box.h) - host.size * 0.08,
                 height: lineBlockHeight,
                 place(y) {
                     lineLeft = host.ports["body.left"]?.x ?? 0;

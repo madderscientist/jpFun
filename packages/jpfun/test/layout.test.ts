@@ -2,11 +2,12 @@ import { deepStrictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { GraceTemporal } from "../src/functions/grace/index.js";
-import { getLayoutBounds, layoutDocument } from "../src/layout/engine.js";
+import { layoutDocument } from "../src/layout/engine.js";
+import { getLayoutBounds } from "../src/layout/host.js";
 import { chooseLineBreaks } from "../src/layout/lineBreak.js";
 import { solveSpring } from "../src/layout/model.js";
 import { isLayoutAttachment, type HorizontalSolver, type LayoutAttachment } from "../src/layout/types.js";
-import { MERGE_KEY_ANCHOR, isVisualTemporalNode } from "../src/functions/temporal.js";
+import { MERGE_KEY_ANCHOR } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { assert, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
@@ -14,15 +15,15 @@ import { assert, layoutContext, layoutOf, lower, nearly, recordCommands } from "
 const result = compileScore(`1 #2'./ | - @text("进入")`, { rowGap: 12 }).layout;
 
 /** 指定行内各小节线锚点的横坐标 */
-const barAnchors = (layout: ReturnType<typeof layoutOf>, line: number) => layout.objects
-    .filter(node => layout.lineOf(node) === line && node.mergeKey === MERGE_KEY_ANCHOR)
-    .map(node => node.box.x + node.box.anchor);
+const barAnchors = (layout: ReturnType<typeof layoutOf>, line: number) => layout.hosts
+    .filter(host => layout.lineOf(host.node) === line && host.node.mergeKey === MERGE_KEY_ANCHOR)
+    .map(host => host.box.x + host.box.anchor);
 const sameXs = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => nearly(x, b[i]));
 
 test("horizontalOnly 保留横向约束与子域尺寸，跳过文档放置、附件测量与分页", () => {
     const run = (horizontalOnly: boolean) => {
         const lowered = lower("@grace(1/@a,{@box({2/ 3/},padding=8px)}) 1/@b | @tie(a,b) @br() @stack({2/ 3/},{4})");
-        const first = lowered.columns.flat().find(isVisualTemporalNode)!;
+        const first = lowered.columns.flat().find(node => node.visual)!;
         let subdomainMeasured = 0;
         for (const attachment of lowered.attachments) {
             if (!isLayoutAttachment(attachment)) continue;
@@ -31,10 +32,10 @@ test("horizontalOnly 保留横向约束与子域尺寸，跳过文档放置、�
         }
         let prepared = 0, placed = 0, docMeasured = 0;
         const onPlaced = first.onPlaced?.bind(first);
-        first.onPlaced = () => { placed++; onPlaced?.(); };
+        first.onPlaced = host => { placed++; onPlaced?.(host); };
         const probe: LayoutAttachment = {
             layer: "foreground",
-            prepareHorizontal() { prepared++; first.springConfig.alpha_R! *= 0.5; },
+            prepareHorizontal(_lines, { hostOf }) { prepared++; hostOf(first).springConfig.alpha_R! *= 0.5; },
             createGeometry() { docMeasured++; return { regions: [], paint() {} }; },
         };
         lowered.attachments.push(probe);
@@ -45,8 +46,8 @@ test("horizontalOnly 保留横向约束与子域尺寸，跳过文档放置、�
     };
     const complete = run(false);
     const horizontal = run(true);
-    const geometry = (layout: typeof complete.layout) => layout.objects
-        .map(node => [layout.lineOf(node), node.box.x, node.box.w, node.box.h, node.box.anchor]);
+    const geometry = (layout: typeof complete.layout) => layout.hosts
+        .map(host => [layout.lineOf(host.node), host.box.x, host.box.w, host.box.h, host.box.anchor]);
     deepStrictEqual(geometry(horizontal.layout), geometry(complete.layout));
     assert(horizontal.layout.lineCount === complete.layout.lineCount, "横向测量必须保留全部行");
     assert(horizontal.counts.subdomainMeasured > 0, "子域内部附件仍须参与复合体尺寸计算");
@@ -85,10 +86,10 @@ test("endpoint occupancy remains isolated between compressed local sequences", (
 test("document ranges across a multi-voice grace avoid every voice", () => {
     const source = "1@a {3 & 5}>2 4@b @dyn(a,b,24)";
     const layout = layoutOf(source);
-    const grace = layout.objects.find(object => object instanceof GraceTemporal);
+    const grace = layout.hosts.find(({ node }) => node instanceof GraceTemporal)?.node;
     const hairpin = layout.attachments.find(attachment => attachment.sourceSpan?.start === source.indexOf("@dyn"));
     assert(grace instanceof GraceTemporal && hairpin, "expected a grace and a hairpin");
-    assert(hairpin.regions[0].y + hairpin.regions[0].h <= Math.min(...grace.graces.map(member => member.box.y)) + 1e-6,
+    assert(hairpin.regions[0].y + hairpin.regions[0].h <= Math.min(...grace.graces.map(member => layout.hostOf(member)!.box.y)) + 1e-6,
         "a document range must clear the upper grace voice");
 });
 
@@ -101,21 +102,21 @@ test("repeated placement synchronization and painting do not accumulate offsets"
     ];
     for (const source of sources) {
         const layout = layoutOf(source);
-        const boxes = layout.objects.map(object => ({ ...object.box }));
+        const boxes = layout.hosts.map(object => ({ ...object.box }));
         const commands = recordCommands(layout);
         for (let repeat = 0; repeat < 2; repeat++) {
-            for (const object of layout.objects) object.onPlaced?.();
+            for (const host of layout.hosts) host.painter.onPlaced?.(host);
             deepStrictEqual(recordCommands(layout), commands);
-            deepStrictEqual(layout.objects.map(object => ({ ...object.box })), boxes);
+            deepStrictEqual(layout.hosts.map(object => ({ ...object.box })), boxes);
         }
     }
 });
 
 test("综合样例的每个 LayoutBox 都有效且保持横向顺序", () => {
-    assert(result.objects.length === 5, `Expected 5 visible objects, got ${result.objects.length}`);
+    assert(result.hosts.length === 5, `Expected 5 visible objects, got ${result.hosts.length}`);
 
     let previousX = -Infinity;
-    for (const { box } of result.objects) {
+    for (const { box } of result.hosts) {
         assert([box.x, box.y, box.w, box.h, box.anchor, box.visualAxis].every(Number.isFinite), "Every LayoutBox field must be finite");
         assert(box.w > 0 && box.h > 0, "Visible objects must have positive size");
         assert(box.anchor >= 0 && box.anchor <= box.w && box.visualAxis >= 0 && box.visualAxis <= box.h,
@@ -124,10 +125,10 @@ test("综合样例的每个 LayoutBox 都有效且保持横向顺序", () => {
         previousX = box.x;
     }
 
-    const decoratedNote = result.objects[1];
+    const decoratedNote = result.hosts[1];
     assert(decoratedNote.decorations.length === 3, "octave dots, dot and div must create independent decorations");
-    assert(decoratedNote.box.w > decoratedNote.ast.size * 0.62, "dot must extend the note width");
-    assert(getLayoutBounds(decoratedNote).h > decoratedNote.ast.size, "div or octave dots must extend occupied height");
+    assert(decoratedNote.box.w > decoratedNote.size * 0.62, "dot must extend the note width");
+    assert(getLayoutBounds(decoratedNote).h > decoratedNote.size, "div or octave dots must extend occupied height");
 });
 
 test("增时线与附点之间保留细小间隙", () => {
@@ -168,10 +169,10 @@ test("自定义求解算法按时值等比排列，@box 定宽仍由框架保证
         return true;
     };
     const anchors = compileScore("@key(C) @meter(4,4) 1 - 2 3", { solver: proportional, horizontalOnly: "natural" })
-        .layout.objects.slice(-4).map(object => object.box.x + object.box.anchor);
+        .layout.hosts.slice(-4).map(object => object.box.x + object.box.anchor);
     assert(anchors.slice(1).every((x, i) => nearly(x - anchors[i], 24)), `每拍应相距 24px: ${anchors}`);
     const [first, , , , last] = compileScore("@box({1 2 | 3 4}, padding=0px, stroke=0px, width=200px) 5", { solver: proportional })
-        .layout.objects;
+        .layout.hosts;
     assert(nearly(last.box.x + last.box.w - first.box.x, 200), "定宽 @box 的成员跨度由框架撑满，不依赖算法");
 });
 
@@ -179,7 +180,7 @@ test("所有行超过半页时横向撑满，短行保持自然宽度", () => {
     const page = "@page(width=200px,left=10px,right=10px) ";
     const firstLine = (body: string, setting = page) => {
         const layout = layoutOf(setting + body);
-        return layout.objects.filter(object => layout.lineOf(object) === 0);
+        return layout.hosts.filter(host => layout.lineOf(host.node) === 0);
     };
     const right = (line: ReturnType<typeof firstLine>) => line.at(-1)!.box.x + line.at(-1)!.box.w;
     // 非末行、需要压缩的行与末行，只要超过半页都从左边界撑到右边界
@@ -216,10 +217,10 @@ test("可见附件保留最终区域与源码范围", () => {
 });
 
 test("字号选项与解析期字号驱动所有几何缩放", () => {
-    assert(layoutOf(`1`, 18).objects[0].ast.size === 18, "compileScore fontSize must initialize the root parse scope");
+    assert(layoutOf(`1`, 18).hosts[0].size === 18, "compileScore fontSize must initialize the root parse scope");
 
-    const small = layoutOf(`1.// |`, 20).objects;
-    const large = layoutOf(`2.// |`, 40).objects;
+    const small = layoutOf(`1.// |`, 20).hosts;
+    const large = layoutOf(`2.// |`, 40).hosts;
     for (let i = 0; i < 2; i++) {
         assert(nearly(large[i].box.w, small[i].box.w * 2) && nearly(large[i].box.h, small[i].box.h * 2),
             "dot, div and bar geometry must scale with the parse-time font size");
@@ -229,7 +230,7 @@ test("字号选项与解析期字号驱动所有几何缩放", () => {
 test("重复调用 layoutDocument 重置 springConfig，不累乘连梁、小节线与谱头弹簧参数", () => {
     const lowered = lower(`@head(center={@text(标题)}, right={@text(作者)}) @br() 1/ 2/ | @up(3/, 5) 2>4 @arp({1^3})`);
     const first = layoutDocument(lowered, layoutContext);
-    const snapshot = (layout: typeof first) => layout.objects.map(node => ({
+    const snapshot = (layout: typeof first) => layout.hosts.map(node => ({
         box: { ...node.box },
         springConfig: { ...node.springConfig },
     }));

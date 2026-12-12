@@ -1,6 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { pathBounds } from "../../layout/path.js";
-import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LayoutAttachment, LayoutHost } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -8,7 +8,7 @@ import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { isVisualTemporalNode, type VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 
 export class SlideNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -56,7 +56,7 @@ export class SlideNode extends ASTFunctionNode {
         const group: SlideGroup = {
             // 只保留首端或末端，不收集整段内容
             onTemporal(node) {
-                if (isVisualTemporalNode(node) && (!pre || !group.host)) group.host = node;
+                if (node.visual && (!pre || !group.host)) group.host = node;
             },
         };
         ctx.beginLoweringGroup(this, group);
@@ -70,24 +70,8 @@ export class SlideNode extends ASTFunctionNode {
             "@slide 的内容必须包含可绘制对象",
             this.sourceSpan
         );
-        const attachment = new SlideAttachment(host, this);
-        ctx.addAttachment(attachment);
-        const prepare = host.prepareHorizontal;
-        host.prepareHorizontal = line => {
-            prepare?.call(host, line);
-            if (line.columnOf(host) < 0) return;
-            line.registerHorizontalLayoutHook(host, host, ({ columns, start }) => {
-                const pre = this.side === "pre";
-                const edge = pre ? "WL" : "WR";
-                const inset = pre ? host.box.anchor : host.box.w - host.box.anchor;
-                const space = inset + attachment.length + host.ast.size * 0.22;
-                // 只扩大宿主的求解占位，重复记号不累加，原始盒子保持不变
-                for (const element of columns[start]) {
-                    if (element.box !== host.box) continue;
-                    element[edge] = Math.max(element[edge], space);
-                }
-            });
-        }; return [];
+        ctx.addAttachment(new SlideAttachment(host, this));
+        return [];
     }
 
     override toString(source: string) {
@@ -98,29 +82,45 @@ export class SlideNode extends ASTFunctionNode {
 SlideNode satisfies ASTFunctionClass;
 
 interface SlideGroup extends LoweringGroup {
-    host?: VisualTemporalNode;
+    host?: TemporalNodeBase;
+}
+
+/** 线长取宿主视觉轴到肩线的距离 */
+function slideLength(host: LayoutHost) {
+    return host.box.visualAxis - (host.ports["shoulder"]?.y ?? 0) + host.size * 0.1;
 }
 
 class SlideAttachment implements LayoutAttachment {
     readonly kind = "slide";
     readonly layer = "foreground" as const;
-    readonly endPoints: readonly VisualTemporalNode[];
+    readonly endPoints: readonly TemporalNodeBase[];
     get sourceSpan() { return this.owner.sourceSpan; }
 
-    constructor(private readonly host: VisualTemporalNode, private readonly owner: SlideNode) {
-        this.endPoints = [host];
+    constructor(node: TemporalNodeBase, private readonly owner: SlideNode) {
+        this.endPoints = [node];
+        // 包装宿主的横向准备，在宿主占列的行里为滑音线留出横向空间
+        const prepare = node.prepareHorizontal;
+        node.prepareHorizontal = (host, line, context) => {
+            prepare?.call(node, host, line, context);
+            const pre = owner.side === "pre";
+            const edge = pre ? "WL" : "WR";
+            const inset = pre ? host.box.anchor : host.box.w - host.box.anchor;
+            const space = inset + slideLength(host) + host.size * 0.22;
+            line.registerHorizontalLayoutHook(node, node, ({ columns, start }) => {
+                // 只扩大宿主的求解占位，重复记号不累加，原始盒子保持不变
+                for (const element of columns[start]) {
+                    if (element.box === host.box) element[edge] = Math.max(element[edge], space);
+                }
+            });
+        };
     }
 
-    get length() {
-        const { host } = this;
-        return host.box.visualAxis - (host.ports["shoulder"]?.y ?? 0) + host.ast.size * 0.1;
-    }
-
-    createGeometry({ lineOf }: AttachmentLayoutContext) {
-        const { host, owner } = this;
-        const size = host.ast.size;
+    createGeometry({ lineOf, hostOf }: AttachmentLayoutContext) {
+        const { owner } = this;
+        const host = hostOf(this.endPoints[0]);
+        const size = host.size;
         const pre = owner.side === "pre";
-        const length = this.length;
+        const length = slideLength(host);
         const up = owner.direction === "up";
         const bottom = host.box.y + host.box.visualAxis;
         const left = pre ? host.box.x - size * 0.12 - length : host.box.x + host.box.w + size * 0.12;
@@ -142,7 +142,7 @@ class SlideAttachment implements LayoutAttachment {
         const region = {
             x: bounds.x - strokeWidth / 2, y: bounds.y - strokeWidth / 2,
             w: bounds.w + strokeWidth, h: bounds.h + strokeWidth,
-            line: lineOf(host), track: host.track,
+            line: lineOf(host.node), track: host.track,
         };
         return {
             regions: [region],

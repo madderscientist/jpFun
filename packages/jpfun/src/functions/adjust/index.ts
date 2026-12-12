@@ -1,14 +1,9 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { isVisualTemporalNode, type VisualTemporalNode } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import {
-    isLayoutAttachment,
-    type LayoutAttachment,
-    type LayoutPoint,
-    type LayoutPrepareContext,
-} from "../../layout/types.js";
+import { isLayoutAttachment, type LayoutAttachment, type LayoutPoint } from "../../layout/types.js";
 
 export class AdjustNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -66,7 +61,7 @@ export class AdjustNode extends ASTFunctionNode {
             temporals: 0,
             attachments: [],
             onTemporal: node => {
-                if (!isVisualTemporalNode(node)) return;
+                if (!node.visual) return;
                 group.temporals++;
                 addOffset(node, this.dx, this.dy);
                 resizeTemporal(node, this.dw, this.dh);
@@ -125,15 +120,16 @@ function addOffset(target: { placementOffset?: LayoutPoint }, dx: number, dy: nu
     target.placementOffset = { x: (offset?.x ?? 0) + dx, y: (offset?.y ?? 0) + dy };
 }
 
-/** 尺寸增量在原对象上组合 finalizeLayout，保持布局索引依赖的对象身份 */
-function resizeTemporal(node: VisualTemporalNode, dw: number, dh: number) {
+/** 尺寸增量包装节点的 finalizeLayout：内层先包装，因此由内向外逐层施加，每层都先截断到不小于 0 */
+function resizeTemporal(node: TemporalNodeBase, dw: number, dh: number) {
     if (dw === 0 && dh === 0) return;
     const finalize = node.finalizeLayout;
-    node.finalizeLayout = (context: LayoutPrepareContext) => {
-        finalize?.call(node, context);
-        const width = Math.max(0, node.box.w + dw);
-        node.box.anchor = node.box.w > 0 ? node.box.anchor * width / node.box.w : 0;
-        node.box.w = width;
-        node.box.h = Math.max(0, node.box.h + dh);
+    node.finalizeLayout = (host, context) => {
+        finalize?.call(node, host, context);
+        const { box } = host;
+        const width = Math.max(0, box.w + dw);
+        box.anchor = box.w > 0 ? box.anchor * width / box.w : 0;
+        box.w = width;
+        box.h = Math.max(0, box.h + dh);
     };
 }

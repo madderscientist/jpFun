@@ -19,8 +19,8 @@ import {
 test("单音震音在右下角绘制 1..3 条平行斜杠并预留水平空间", () => {
     for (const n of [1, 2, 3]) {
         const { layout } = compileValid(`1 @tremolo(5, n=${n}) 3`);
-        const host = layout.objects[1];
-        const next = layout.objects[2];
+        const host = layout.hosts[1];
+        const next = layout.hosts[2];
         const path = attachmentCommands(layout.attachments[0]).find(item => item.kind === "path");
         assert(path?.kind === "path", "tremolo paints a path");
         strictEqual(path.commands.length, n * 2);
@@ -35,7 +35,7 @@ test("单音震音在右下角绘制 1..3 条平行斜杠并预留水平空间",
     }
 
     const withDash = compileValid("@tremolo({5 - -}) 3").layout;
-    const [, , lastDash, afterDash] = withDash.objects;
+    const [, , lastDash, afterDash] = withDash.hosts;
     const dashSlash = attachmentCommands(withDash.attachments[0]).find(item => item.kind === "path");
     assert(dashSlash?.kind === "path" && dashSlash.commands[0].op === "M" && dashSlash.commands[1].op === "L"
         && dashSlash.commands[0].x > lastDash.box.x + lastDash.box.w && dashSlash.commands[1].x < afterDash.box.x,
@@ -44,7 +44,7 @@ test("单音震音在右下角绘制 1..3 条平行斜杠并预留水平空间",
 
 test("双音震音在两组音符或和弦之间居中绘制斜杠并保留自动连梁", () => {
     const chordPair = compileValid("@meter(2, 4) @tremolo({#5,^7, 2^4}) | @tremolo({#5,/^7,/ 2/^4/}) @tremolo({#5,^7, 2^4})/").layout;
-    const [, first, second] = chordPair.objects;
+    const [, first, second] = chordPair.hosts;
     const path = attachmentCommands(chordPair.attachments[0]).find(item => item.kind === "path");
     assert(path?.kind === "path" && path.commands.length === 6, "default n=3 draws 3 slashes");
     const [m0, l0] = path.commands;
@@ -156,7 +156,7 @@ test("tremolo 支持局部子域、外框、微调、延长记号与重复布局
     const firstLayout = layoutDocument(lowered, layoutContext);
     const secondLayout = layoutDocument(lowered, layoutContext);
     deepStrictEqual(attachmentCommands(secondLayout.attachments[0]), attachmentCommands(firstLayout.attachments[0]));
-    deepStrictEqual(secondLayout.objects.map(n => n.box), firstLayout.objects.map(n => n.box));
+    deepStrictEqual(secondLayout.hosts.map(n => n.box), firstLayout.hosts.map(n => n.box));
     strictEqual(
         parse("@tremolo(5, 2)").content[0].toString("@tremolo(5, 2)"),
         '@tremolo(@n(5, "", 0, #000), n=2)',

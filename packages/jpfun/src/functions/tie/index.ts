@@ -1,17 +1,15 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import {
-    isVisualTemporalNode,
-    type TemporalNodeBase,
-    type VisualTemporalNode,
-} from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import { pathBounds } from "../../layout/path.js";
-import { getLayoutBounds } from "../../layout/engine.js";
+import { getLayoutBounds } from "../../layout/host.js";
 import { lineEntryX, lineRightX } from "../../layout/range.js";
 import type {
     AttachmentLayoutContext,
     LayoutAttachment,
+    LayoutDecoration,
+    LayoutHost,
     LayoutPoint,
     Rect,
 } from "../../layout/types.js";
@@ -23,13 +21,14 @@ import type {
 } from "../../playback/types.js";
 import type { Track } from "../../lowering/track.js";
 
-/** 挂在连音线端点上的最大弧高，同时标记 prepareLayout 已注入留白，播放也借此只索引端点 */
+/** lowering 时挂在连音线端点上：各连音线的最大弧高，播放也借此只索引端点 */
 const TIE_PEAK = Symbol("tie.peak");
+type TieEndpoint = TemporalNodeBase & { [TIE_PEAK]?: number };
 const TIE_NOTES = Symbol("tie.notes");
 
 function endpointNotes(
     context: PlaybackRelationContext & { [TIE_NOTES]?: Map<TemporalNodeBase, Readonly<PlaybackNote>[]> },
-    endpoint: VisualTemporalNode
+    endpoint: TemporalNodeBase
 ): readonly Readonly<PlaybackNote>[] {
     let index = context[TIE_NOTES];
     if (!index) {
@@ -108,7 +107,7 @@ export class TieNode extends ASTFunctionNode {
     override loweringEnter(ctx: LoweringContext) {
         const endPoints = this.endPoints
             .map(ast => ctx.getTemporalNodes(ast).at(-1))
-            .filter((temporal): temporal is VisualTemporalNode => !!temporal && isVisualTemporalNode(temporal));
+            .filter((temporal): temporal is TemporalNodeBase => !!temporal?.visual);
 
         if (endPoints.length < 2) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("tie", this.sourceSpan));
@@ -133,6 +132,20 @@ interface TieSegment extends Rect {
     track: Track;
 }
 
+/**
+ * 端点上方的纯留白：没有 paint，以实现 tie 的避让效果，且 box 会忽略纯留白
+ * 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度
+ */
+function tieClearance({ box, ports, size }: LayoutHost, peak: number): LayoutDecoration {
+    const left = ports["body.left"]?.x ?? 0;
+    const right = ports["body.right"]?.x ?? box.w;
+    const halfWidth = Math.max(0, box.anchor - left, right - box.anchor);
+    const u = Math.min(0.5, halfWidth / (size * AUTO_SPAN_RATIO));
+    let t = Math.min(0.5, u / 0.75);
+    for (let i = 0; i < 2; i++) t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
+    return { above: { order: 200, height: size * 0.1 + 4 * t * (1 - t) * peak } };
+}
+
 class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     readonly kind = "tie";
     layer = "foreground" as const;
@@ -141,35 +154,25 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private readonly thickness: number;
 
     constructor(
-        readonly endPoints: VisualTemporalNode[],
+        readonly endPoints: TemporalNodeBase[],
         private readonly height: number,
         private readonly level: number,
         readonly sourceSpan: SourceSpan,
     ) {
         // 跨轨弧线必然穿过两轨之间，加高端点留空只会撑开轨距，因此只有同轨连音线按显式弧高留空
         const fixed = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
-        for (const endpoint of endPoints as (VisualTemporalNode & { [TIE_PEAK]?: number })[]) {
+        for (const endpoint of endPoints as TieEndpoint[]) {
             const peak = endpoint[TIE_PEAK];
-            endpoint[TIE_PEAK] = Math.max(peak ?? 0, fixed || endpoint.ast.size * AUTO_HEIGHT_RATIO);
+            endpoint[TIE_PEAK] = Math.max(peak ?? 0, fixed || sizeOf(endpoint) * AUTO_HEIGHT_RATIO);
+            // 端点上的各连音线只由第一条包装留白，弧高在排版时读取最终的最大值
             if (peak !== undefined) continue;
-            const prepareLayout = endpoint.prepareLayout;
-            endpoint.prepareLayout = context => {
-                prepareLayout.call(endpoint, context);
-                const size = endpoint.ast.size;
-                const left = endpoint.ports["body.left"]?.x ?? 0;
-                const right = endpoint.ports["body.right"]?.x ?? endpoint.box.w;
-                const halfWidth = Math.max(0, endpoint.box.anchor - left, right - endpoint.box.anchor);
-                const u = Math.min(0.5, halfWidth / (size * AUTO_SPAN_RATIO));
-                let t = Math.min(0.5, u / 0.75);
-                for (let i = 0; i < 2; i++) t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
-                // 上方留空使用没有 paint 的纯留白 decoration，以实现 tie 的避让效果，且 box 会忽略纯留白
-                // 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度，弧高取该端点上各连音线的最大值
-                endpoint.decorations.push({
-                    above: { order: 200, height: size * 0.1 + 4 * t * (1 - t) * endpoint[TIE_PEAK]! },
-                });
+            const prepare = endpoint.prepareLayout!;
+            endpoint.prepareLayout = (host, context) => {
+                prepare.call(endpoint, host, context);
+                host.decorations.push(tieClearance(host, endpoint[TIE_PEAK]!));
             };
         }
-        this.size = Math.max(...endPoints.map(endpoint => endpoint.ast.size));
+        this.size = Math.max(...endPoints.map(sizeOf));
         this.thickness = Math.max(1.2, this.size * THICKNESS_RATIO);
     }
 
@@ -220,24 +223,15 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         };
     }
 
-    private tiePort(node: VisualTemporalNode): LayoutPoint {
-        const port = node.ports["tie.top"];
-        if (port) {
-            return {
-                x: node.box.x + port.x,
-                y: node.box.y + port.y,
-            };
-        }
-
-        return {
-            x: node.box.x + node.box.anchor,
-            y: getLayoutBounds(node, true).y,
-        };
+    private tiePort(host: LayoutHost): LayoutPoint {
+        const port = host.ports["tie.top"];
+        if (port) return { x: host.box.x + port.x, y: host.box.y + port.y };
+        return { x: host.box.x + host.box.anchor, y: getLayoutBounds(host, true).y };
     }
 
     /** 同行同轨的连续端点整段比较，高差不超过 level 时统一抬到最高端点，共用端点在两侧弧线上因此同高 */
-    private levelPorts(lines: readonly number[]) {
-        const ports = this.endPoints.map(node => this.tiePort(node));
+    private levelPorts(context: AttachmentLayoutContext, lines: readonly number[]) {
+        const ports = this.endPoints.map(node => this.tiePort(context.hostOf(node)));
         if (this.level <= 0) return ports;
         for (let start = 0, end = 1; start < ports.length; start = end++) {
             const { track } = this.endPoints[start];
@@ -255,7 +249,7 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private createSegments(context: AttachmentLayoutContext) {
         const segments: TieSegment[] = [];
         const lines = this.endPoints.map(node => context.lineOf(node));
-        const ports = this.levelPorts(lines);
+        const ports = this.levelPorts(context, lines);
 
         for (let i = 1; i < this.endPoints.length; i++) {
             // 标签书写顺序不保证时间顺序，先按谱面行升序规范化
@@ -429,6 +423,8 @@ function cubicLift(height: number, drop: number) {
     for (let i = 0; i < 12; i++) v -= (2 * v ** 4 - slope * v + 3 / 8) / (8 * v ** 3 - slope);
     return drop * (0.25 - v * v) / v;
 }
+
+/** 可见节点都在 parse 时冻结了字号 */
 
 function makeSegment(
     commands: PathCommand[],

@@ -43,7 +43,8 @@
     "build:bundle": "node ../../scripts/build-jpfun-bundles.mjs && node --test ../../scripts/test-jpfun-bundles.mjs",
     "prepack": "pnpm run build",
     "typecheck": "tsc -p test/tsconfig.json",
-    "test": "node --import tsx --test \"test/*.test.ts\""
+    "test": "node --import tsx --test \"test/*.test.ts\"",
+    "bench": "node --import tsx test/bench.ts"
   },
   "keywords": [
     "numbered-musical-notation",

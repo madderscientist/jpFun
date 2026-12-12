@@ -1,4 +1,4 @@
-import { isVisualTemporalNode, TemporalNodeBase } from "../functions/temporal.js";
+import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { Track } from "../lowering/track.js";
 import type { AttachmentLayoutContext, HorizontalLineView, LayoutHost, LayoutRange } from "./types.js";
 
@@ -34,13 +34,11 @@ export function liftInto(root: Track): (track: Track) => Track {
     };
 }
 
-/** 本域里代表 host 的列：折叠成员沿 foldedInto 上溯到本域的主体 */
-function columnOf(view: QueryLine, host: LayoutHost): number {
-    for (let node: LayoutHost | undefined = host; node;) {
-        const column = view.columnOf(node);
+/** 本域里代表节点的列：折叠成员沿 foldedInto 上溯到本域的主体 */
+function columnOf(view: QueryLine, node: TemporalNodeBase): number {
+    for (let current: TemporalNodeBase | undefined = node; current; current = current.foldedInto) {
+        const column = view.columnOf(current);
         if (column >= 0) return column;
-        const folded: TemporalNodeBase | undefined = node instanceof TemporalNodeBase ? node.foldedInto : undefined;
-        node = folded && isVisualTemporalNode(folded) ? folded : undefined;
     }
     return -1;
 }

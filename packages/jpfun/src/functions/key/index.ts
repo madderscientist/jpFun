@@ -4,7 +4,7 @@ import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "../note/noteName.js";
 import { acc2Offset, FLAT_NOTE_NAMES, NoteNameMap, SHARP_NOTE_NAMES, wrapPitchClass } from "../../parser/parse-utils/note-utils.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "../note/accidentals.js";
-import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
+import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 
 /**
@@ -100,13 +100,14 @@ KeyNode satisfies ASTFunctionClass;
 
 const PREFIX = "1=";
 
+interface KeyLayout {
+    accidentals: PlacedAccidental[];
+    nameX: number;
+    textBaselineY: number;
+}
+
 class KeyTemporalNode extends TemporalNodeBase {
     declare ast: KeyNode;
-    declare box: LayoutBox;
-
-    private accidentals: PlacedAccidental[] = [];
-    private nameX = 0;
-    private textBaselineY = 0;
 
     /** 字号在解析时已经固化，样式随之不再变 */
     private readonly style: TextStyle;
@@ -119,7 +120,6 @@ class KeyTemporalNode extends TemporalNodeBase {
             fontFamily: ast.font,
             fill: "#000",
         };
-        this.initLayoutBox();
     }
 
     override onTimeState(state: TimeState) {
@@ -127,39 +127,33 @@ class KeyTemporalNode extends TemporalNodeBase {
         state.accidentals.clear();
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost<KeyLayout>, context: LayoutPrepareContext) {
         const size = this.ast.size;
-        const style = this.style;
+        const { style } = this;
+        const { box } = host;
         const prefix = context.textMeasurer.measureText(PREFIX, style);
         const name = context.textMeasurer.measureText(this.ast.displayName, style);
 
         const { placed, right, top } = placeAccidentals(
             this.ast.displayAcc, size, prefix.w, prefix.baseline,
         );
-        this.accidentals = placed;
 
         // 升降号抬高后可能高过文字，整块下移把它装回盒子里
         const shift = -top;
         for (const p of placed) p.y += shift;
 
-        this.nameX = right;
-        this.textBaselineY = shift + prefix.baseline;
-        this.box.w = right + name.w;
-        this.box.h = shift + Math.max(prefix.h, name.h);
+        host.data = { accidentals: placed, nameX: right, textBaselineY: shift + prefix.baseline };
+        box.w = right + name.w;
+        box.h = shift + Math.max(prefix.h, name.h);
         // 与 @text 同规则：对齐点在第一个字符的中心
-        this.box.anchor = context.textMeasurer.measureText(PREFIX[0], style).w / 2;
-        this.box.visualAxis = this.box.h / 2;
+        box.anchor = context.textMeasurer.measureText(PREFIX[0], style).w / 2;
+        box.visualAxis = box.h / 2;
     }
 
-    override paint(painter: Painter) {
-        const style = this.style;
-        painter.drawText(PREFIX, this.box.x, this.box.y + this.textBaselineY, style);
-        for (const placed of this.accidentals) paintAccidental(painter, placed, this.box, "#000");
-        painter.drawText(
-            this.ast.displayName,
-            this.box.x + this.nameX,
-            this.box.y + this.textBaselineY,
-            style,
-        );
+    override paint({ box, data }: LayoutHost<KeyLayout>, painter: Painter) {
+        const { style } = this;
+        painter.drawText(PREFIX, box.x, box.y + data.textBaselineY, style);
+        for (const placed of data.accidentals) paintAccidental(painter, placed, box, "#000");
+        painter.drawText(this.ast.displayName, box.x + data.nameX, box.y + data.textBaselineY, style);
     }
 }

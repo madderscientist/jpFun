@@ -148,7 +148,7 @@ test("meter 失配诊断覆盖整个小节，并按声明处 strict 决定是否
 
 test("meter 使用紧凑字号绘制真分数", () => {
     const layout = layoutOf(`@meter(4,4)`);
-    const meter = layout.objects[0];
+    const meter = layout.hosts[0];
     assert(meter.box.w > 0 && meter.box.h > 0 && nearly(meter.box.anchor, meter.box.w / 2),
         "meter must create a centered visible box");
     const commands = recordCommands(layout);
@@ -191,7 +191,7 @@ test("meter 散板与固定拍号之间切换校验与连续休止状态", () =>
 test("meter 散板只绘制路径，墨迹与布局盒按 size 缩放", () => {
     for (const size of [12, 24]) {
         const layout = layoutOf(`@meter(0,0,size=${size}px)`);
-        const box = layout.objects[0].box;
+        const box = layout.hosts[0].box;
         const commands = recordCommands(layout);
         const paths = commands.filter(command => command.kind === "path");
         assert(paths.length > 0 && paths.length === commands.length,

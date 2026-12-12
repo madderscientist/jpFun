@@ -2,7 +2,7 @@ import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
 import { compileScore } from "../src/pipeline.js";
 
-import type { TemporalNodeBase, VisualTemporalNode } from "../src/functions/temporal.js";
+import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import {
     assert,
     attachmentCommands,
@@ -78,7 +78,7 @@ test("tuplet 在整组上方绘制居中的单位数与括线", () => {
     const commands = attachmentCommands(attachment);
     const number = commands.find(command => command.kind === "text" && command.text === "5");
     const lines = commands.filter(command => command.kind === "line");
-    const members = result.objects as VisualTemporalNode[];
+    const members = result.hosts;
     const memberLeft = members[0].box.x + (members[0].ports["body.left"]?.x ?? 0);
     const memberRight = members.at(-1)!.box.x
         + (members.at(-1)!.ports["body.right"]?.x ?? members.at(-1)!.box.w);
@@ -95,7 +95,7 @@ test("tuplet 括线只避让自己盖住的列，区间外的高对象顶不起�
     const bracketGap = (source: string) => {
         const result = layoutOf(source);
         const region = bracketOf(result)!.regions[0];
-        return result.objects[0].box.y - (region.y + region.h);
+        return result.hosts[0].box.y - (region.y + region.h);
     };
     assert(nearly(bracketGap(`@tuplet({1/23},4) 3`), bracketGap(`@tuplet({1/23},4) 3^4^5`)),
         "content outside the tuplet range must not push the bracket away from its members");
@@ -117,7 +117,7 @@ test("tuplet 主体横移或纵移后仍按最终位置避让", () => {
     for (const adjustment of ["dx=200px", "dy=-40px"]) {
         const result = layoutOf(`@adjust({@tuplet({1/23},4)}, ${adjustment})`);
         const bracket = bracketOf(result)!.regions[0];
-        assert(bracket.y + bracket.h <= Math.min(...result.objects.map(host => host.box.y)) + 1e-6,
+        assert(bracket.y + bracket.h <= Math.min(...result.hosts.map(host => host.box.y)) + 1e-6,
             `the bracket must stay above adjusted hosts: ${adjustment}`);
     }
 });
@@ -130,7 +130,8 @@ test("tuplet brackets stay above folded grace members", () => {
         const result = compileScore(source);
         const bracket = bracketOf(result.layout, "3")?.regions[0];
         const members = [...result.lowering.astToTemporal.values()].flat()
-            .filter(node => node.foldedInto && node.ast.sourceSpan.start > source.indexOf("tuplet")) as VisualTemporalNode[];
+            .filter(node => node.foldedInto && node.ast.sourceSpan.start > source.indexOf("tuplet"))
+            .map(node => result.layout.hostOf(node)!);
         assert(bracket && members.length === 3, "all folded tuplet members must remain addressable");
         assert(bracket.y + bracket.h <= Math.min(...members.map(node => node.box.y)),
             "the entire bracket must clear its folded members");

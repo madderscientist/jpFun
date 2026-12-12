@@ -1,7 +1,8 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
-import { getLayoutBounds, layoutDocument } from "../src/layout/engine.js";
+import { layoutDocument } from "../src/layout/engine.js";
+import { getLayoutBounds } from "../src/layout/host.js";
 import { transformNotes } from "../src/functions/note/index.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { defaultTextMeasurer } from "../src/render/text.js";
@@ -29,8 +30,8 @@ test("八度号包含首末音，端点顺序不限，不改变记谱音高或�
             deepStrictEqual(playedNotes(compilePlayback(result.lowering)).map(note => note.midi),
                 [60, 62 + 12 * shift, 64 + 12 * shift, 65]);
             // 八度号不产生时间列，记谱八度点、宽高与时值不变
-            deepStrictEqual(result.layout.objects.map(note => [note.box.w, note.box.h, note.T.toString()]),
-                plain.objects.map(note => [note.box.w, note.box.h, note.T.toString()]));
+            deepStrictEqual(result.layout.hosts.map(note => [note.box.w, note.box.h, note.T.toString()]),
+                plain.hosts.map(note => [note.box.w, note.box.h, note.T.toString()]));
         }
     }
     deepStrictEqual(pitches("1@a 2 @ottava(a,a)"), [72, 62]);
@@ -96,7 +97,7 @@ test("高低多八度号分别在上下方，虚线避开文字，只有末端�
         // 断开的虚线而非实线；只有末端有折钩，高八度下折，低八度上折
         assert(horizontal.length > 2 && hooks.length === 1 && (hooks[0].y2 - hooks[0].y1) * shift > 0, `shift=${shift}`);
         const region = attachment.regions[0];
-        const bounds = layout.objects.map(object => getLayoutBounds(object));
+        const bounds = layout.hosts.map(object => getLayoutBounds(object));
         const top = Math.min(...bounds.map(box => box.y));
         const bottom = Math.max(...bounds.map(box => box.y + box.h));
         assert(shift > 0 ? region.y + region.h < top : region.y > bottom,
@@ -118,8 +119,8 @@ test("高低多八度号分别在上下方，虚线避开文字，只有末端�
 test("八度号贴所在音轨的端点主体，不吸附小节线或后续增时线，支持端点微调", () => {
     const source = "@stack({| 1 2 | #3@a 4 -@b - :| 5}, {#5' #6' #7' #1'' #2'' #3'' #4''}) @ottava(a,b)";
     const { layout, attachment, commands } = ottavaCommands(source);
-    const head = layout.objects.find(object => source.slice(object.ast.sourceSpan.start, object.ast.sourceSpan.end) === "#3")!;
-    const tail = layout.objects.filter(object => object.ast.toString("") === "-")[0];
+    const head = layout.hosts.find(({ node }) => source.slice(node.ast.sourceSpan.start, node.ast.sourceSpan.end) === "#3")!;
+    const tail = layout.hosts.filter(({ node }) => node.ast.toString("") === "-")[0];
     const left = head.box.x + head.ports["body.left"].x;
     const right = tail.box.x + (tail.ports["body.right"]?.x ?? tail.box.w);
     const hook = commands.find(command => command.kind === "line" && nearly(command.x1, command.x2))!;
@@ -133,7 +134,7 @@ test("八度号贴所在音轨的端点主体，不吸附小节线或后续增�
 test("短区间不缩小标签或移动端点，容不下虚线时不绘制或登记虚线占用", () => {
     for (const [size, shift] of [[14, 1], [28, -1], [28, 2], [56, -3], [28, 15]]) {
         const { layout, attachment, commands } = ottavaCommands(`1@a @ottava(a,a,${shift})`, size);
-        const note = layout.objects[0];
+        const note = layout.hosts[0];
         const label = commands.find(command => command.kind === "text")!;
         const horizontal = commands.find(command => command.kind === "line" && command.x1 < command.x2
             && nearly(command.y1, command.y2));
@@ -162,7 +163,7 @@ test("跨行含空白行续画，首尾标记不重复，后声明的八度号�
         assert(attachment.regions.length === 3 && commands.filter(command => command.kind === "text").length === 1,
             "跨行续画");
         const hooks = commands.filter(command => command.kind === "line" && nearly(command.x1, command.x2));
-        const last = layout.objects.at(-1)!;
+        const last = layout.hosts.at(-1)!;
         assert(hooks.length === 1 && hooks[0].kind === "line"
             && nearly(hooks[0].x1, last.box.x + last.box.w), "末段终止于末音右沿");
         const middle = attachment.regions[1];

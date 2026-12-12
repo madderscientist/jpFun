@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
 
-import { getLayoutBounds } from "../src/layout/engine.js";
+import { getLayoutBounds } from "../src/layout/host.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { secondsToScoreTime, scoreTimeToSeconds } from "../src/playback/time.js";
 import { assert, attachmentCommands, layoutOf, lower, nearly, playedNotes } from "./helpers.js";
@@ -157,8 +157,8 @@ test("反复段起点是标记，写进和弦里一样找得到", () => {
 
 test("括线两端贴在相邻的小节线上", () => {
     const layout = layoutOf(`|: 1 2 | 3@a 4@b :| 5@c 6@d || @volta(a, b, 1) @volta(c, d, 2)`);
-    const anchors = layout.objects
-        .filter(object => object.ast.toString("").startsWith("@bar"))
+    const anchors = layout.hosts
+        .filter(host => host.node.ast.toString("").startsWith("@bar"))
         .map(bar => bar.box.x + bar.box.anchor);
     assert(anchors.length === 4, `应有四条小节线，实际 ${anchors.length}`);
 
@@ -178,7 +178,7 @@ test("括线两端贴在相邻的小节线上", () => {
     // 两侧都没有小节线时仍按内容取边
     const bare = layoutOf(`1 2 3@a 4@b 5 @volta(a, b, 1)`);
     const line = attachmentCommands(bare.attachments[0]).find(command => command.kind === "line")!;
-    const notes = bare.objects;
+    const notes = bare.hosts;
     assert(line.x1 > notes[1].box.x + notes[1].box.w && line.x2 < notes[4].box.x,
         "没有相邻小节线时括线只覆盖自己的内容");
 });
@@ -187,7 +187,7 @@ test("房子标到增时线时完整覆盖延音、按整列跳过其他声部�
     const source = `|: 1 2@a 3 -@b :| 5 @volta(a,b,1)`;
     const layout = layoutOf(source);
     const top = attachmentCommands(houseOf(layout, source)).find(c => c.kind === "line")!;
-    const bar = layout.objects.at(-2)!;
+    const bar = layout.hosts.at(-2)!;
     assert(nearly(top.x2, bar.box.x + bar.box.anchor), "the labeled dash must snap to the adjacent repeat bar");
     const plan = compilePlayback(lower(source));
     assert(playedNotes(plan).map(n => n.midi).join() === "60,62,64,60,67" && plan.performanceDuration.equals(6),
@@ -195,7 +195,7 @@ test("房子标到增时线时完整覆盖延音、按整列跳过其他声部�
 
     const stopLayout = layoutOf(`|: 1@a 6 -@b 2 :| @volta(a,b,1)`);
     const stopTop = attachmentCommands(stopLayout.attachments[0]).find(c => c.kind === "line")!;
-    assert(nearly(stopTop.x2, stopLayout.objects.at(-3)!.box.x + stopLayout.objects.at(-3)!.box.w),
+    assert(nearly(stopTop.x2, stopLayout.hosts.at(-3)!.box.x + stopLayout.hosts.at(-3)!.box.w),
         "the volta must stop at the labeled dash");
 
     const multiVoice = compilePlayback(lower(`@stack({|: 1 6@a -@b :|}, {|: 3 5 - :|}) @volta(a,b,1)`));
@@ -209,9 +209,9 @@ test("跨谱面行时逐行补满，只有真正的首尾下折", () => {
 
     const lines = attachmentCommands(house).filter(command => command.kind === "line");
     const horizontal = lines.filter(command => nearly(command.y1, command.y2));
-    const objectsOn = (line: number) => layout.objects.filter(object => layout.lineOf(object) === line);
-    const firstTimedOn = (line: number) => objectsOn(line).find(object => !object.T.isZero())!;
-    const visualRightOn = (line: number) => Math.max(...objectsOn(line).map(object => object.box.x + object.box.w));
+    const hostsOn = (line: number) => layout.hosts.filter(host => layout.lineOf(host.node) === line);
+    const firstTimedOn = (line: number) => hostsOn(line).find(host => !host.T.isZero())!;
+    const visualRightOn = (line: number) => Math.max(...hostsOn(line).map(host => host.box.x + host.box.w));
     assert(nearly(horizontal[0].x2, visualRightOn(0)) && nearly(horizontal[1].x2, visualRightOn(1)),
         "跨行首段和中间段应止于各自系统的视觉最右边");
     assert(nearly(horizontal[1].x1, firstTimedOn(1).box.x)
@@ -253,13 +253,13 @@ N: 45
     const house = houseOf(layout, source);
     const lastRegion = house.regions.at(-1)!;
     assert(house.regions.length === 2, `跨轨端点位于下一行时应画两段，实际 ${house.regions.length}`);
-    const lineTop = Math.min(...layout.objects
-        .filter(object => layout.lineOf(object) === lastRegion.line)
-        .map(object => object.box.y));
+    const lineTop = Math.min(...layout.hosts
+        .filter(host => layout.lineOf(host.node) === lastRegion.line)
+        .map(host => host.box.y));
     const lastLineTop = horizontalsOf(house).at(-1)!;
     assert(lastLineTop.y1 < lineTop, "跨行房子应画在 voices 全部主体的上方");
-    const firstTimedHost = layout.objects.find(object => layout.lineOf(object) === lastRegion.line
-        && object.track === lastRegion.track && !object.T.isZero())!;
+    const firstTimedHost = layout.hosts.find(host => layout.lineOf(host.node) === lastRegion.line
+        && host.track === lastRegion.track && !host.T.isZero())!;
     assert(nearly(lastLineTop.x1, firstTimedHost.box.x),
         "跨行房子的续行入口应跳过声部名，从本轨首个正时值主体起笔");
 
@@ -270,7 +270,7 @@ N: 4@y 5
 
 @volta(x,y,1)`;
     const lowerLayout = layoutOf(lowerSource);
-    const topHost = lowerLayout.objects.find(object => object.ast.sourceSpan.start === lowerSource.indexOf("2 @set"))!;
+    const topHost = lowerLayout.hosts.find(host => host.node.ast.sourceSpan.start === lowerSource.indexOf("2 @set"))!;
     assert(nearly(horizontalsOf(houseOf(lowerLayout, lowerSource)).at(-1)!.x2,
         topHost.box.x + (topHost.ports["body.right"]?.x ?? topHost.box.w)),
     "终点标签在下声部时，房子右端仍应取该列最上面的对象");
@@ -280,7 +280,7 @@ test("括线高度只看房子覆盖的列", () => {
     // 高标记会把整行的轴一起压低，所以只能比相对距离
     const clearance = (source: string) => {
         const layout = layoutOf(source);
-        const end = layout.objects.find(object => object.ast.sourceSpan.start === source.indexOf("3@b"))!;
+        const end = layout.hosts.find(host => host.node.ast.sourceSpan.start === source.indexOf("3@b"))!;
         return end.box.y - horizontalsOf(houseOf(layout, source))[0].y1;
     };
 
@@ -303,20 +303,20 @@ test("房子中间只为横线留白，两端分别避让折钩和编号", () =>
         return { layout, top: lines[0], hook: lines[1].y2 - lines[1].y1 };
     };
     const middle = inspect("1@a 2 3'''' 4 5@b");
-    assert(nearly(getLayoutBounds(middle.layout.objects[2]).y - middle.top.y1, gap + halfStroke),
+    assert(nearly(getLayoutBounds(middle.layout.hosts[2]).y - middle.top.y1, gap + halfStroke),
         "a tall interior note must clear only the horizontal stroke plus the gap");
     const without = layoutOf("1@a 2 3'''' 4 5@b @br() 6", size);
-    assert(nearly(middle.layout.objects.at(-1)!.box.y - without.objects.at(-1)!.box.y, gap + 2 * halfStroke),
+    assert(nearly(middle.layout.hosts.at(-1)!.box.y - without.hosts.at(-1)!.box.y, gap + 2 * halfStroke),
         "line spacing must reserve only the actual added height, not the hook height");
 
     for (const [notes, index] of [["1''''@a 2 3 4 5@b", 0], ["1@a 2 3 4 5''''@b", 4]] as const) {
         const ending = inspect(notes);
-        const host = ending.layout.objects[index];
+        const host = ending.layout.hosts[index];
         assert(getLayoutBounds(host).y - ending.top.y1 >= ending.hook + gap + halfStroke - 1e-6,
             "a tall endpoint must clear the full vertical hook");
     }
     const label = inspect("1@a 2 3'''' 4 5@b", "1,2,3,4,5,6,7,8,9");
-    assert(getLayoutBounds(label.layout.objects[2]).y - label.top.y1 > gap + halfStroke + 1,
+    assert(getLayoutBounds(label.layout.hosts[2]).y - label.top.y1 > gap + halfStroke + 1,
         "a long pass label must avoid tall notes underneath its actual width");
 });
 
@@ -349,7 +349,7 @@ test("open 的终点不再为竖钩避让", () => {
     const clearance = (open: boolean) => {
         const layout = layoutOf(`1@a 2 3 4 5''''@b @volta(a,b,1,open=${open}) @br() 6`, size);
         const house = layout.attachments[0];
-        return { value: getLayoutBounds(layout.objects[4]).y - horizontalsOf(house)[0].y1, house };
+        return { value: getLayoutBounds(layout.hosts[4]).y - horizontalsOf(house)[0].y1, house };
     };
     const closed = clearance(false);
     const hook = verticalsOf(closed.house)[1];

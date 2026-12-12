@@ -2,8 +2,8 @@ import { type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "./noteName.js";
 import type { GrammarCallNodeTyped, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import type { LayoutBox, LayoutDecoration, LayoutPrepareContext } from "../../layout/types.js";
-import { getLayoutBounds } from "../../layout/engine.js";
+import type { LayoutDecoration, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
+import { getLayoutBounds } from "../../layout/host.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "./accidentals.js";
 import type { LoweringResult } from "../../lowering/types.js";
@@ -303,9 +303,14 @@ import {
 // 8 是隐形占位，9 是固定打击音的节拍记号，空串表示不绘制
 const NOTE_GLYPH: Record<string, string> = { "8": "", "9": "X" };
 
+/** 本轮的数字基线与升降号位置 */
+interface NoteLayout {
+    numberY: number;
+    accidentals: PlacedAccidental[];
+}
+
 class NoteTemporalNode extends TemporalNodeBase {
     declare ast: NoteNode;
-    declare box: LayoutBox;
 
     // 时间固化后的参数
     resolvedMidi: number | null = null; // 按调性解析的记谱音高，不含播放偏移
@@ -317,13 +322,8 @@ class NoteTemporalNode extends TemporalNodeBase {
     displayAcc?: string;            // carry 开启的字母音名或 force 推导出的显示记号；undefined 表示按 acc 显示
     carrySlot?: AccidentalReading;  // 本音在变音记忆中的位置
 
-    /** prepareLayout 生成的局部升降号位置 */
-    private accidentals: PlacedAccidental[] = [];
-
     /** 字号和颜色在解析时已经固化，样式随之不再变 */
     private readonly numberStyle: TextStyle;
-
-    private numberY = 0;
 
     constructor(ast: NoteNode) {
         super();
@@ -340,34 +340,33 @@ class NoteTemporalNode extends TemporalNodeBase {
             textAlign: "center",
             fill: ast.color,
         };
-        this.initLayoutBox();
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost<NoteLayout>, context: LayoutPrepareContext) {
         const { size, color } = this.ast;
+        const { box, ports } = host;
         const mainMetrics = context.textMeasurer.measureText("0", this.numberStyle);
-
-        this.numberY = mainMetrics.baseline;
+        const numberY = mainMetrics.baseline;
 
         // 升降号盒直接紧挨数字盒左缘，按同一 baseline 排在数字左侧
-        const { placed, right: mainX } = placeAccidentals(this.displayAcc ?? this.acc, size, 0, this.numberY);
-        this.accidentals = placed;
+        const { placed, right: mainX } = placeAccidentals(this.displayAcc ?? this.acc, size, 0, numberY);
+        host.data = { numberY, accidentals: placed };
 
-        this.box.w = mainX + mainMetrics.w;
-        this.box.h = mainMetrics.h;
-        this.box.anchor = mainX + mainMetrics.w / 2;
-        this.box.visualAxis = mainMetrics.h / 2;
+        box.w = mainX + mainMetrics.w;
+        box.h = mainMetrics.h;
+        box.anchor = mainX + mainMetrics.w / 2;
+        box.visualAxis = mainMetrics.h / 2;
 
         // 升降号和附点参与完整盒布局，但不计入数字主体范围，减时线因此只画在数字下
-        this.ports["body.left"] = { x: this.box.anchor - mainMetrics.w / 2, y: this.box.visualAxis };
-        this.ports["body.right"] = { x: this.box.anchor + mainMetrics.w / 2, y: this.box.visualAxis };
-        this.ports["shoulder"] = { x: this.box.anchor, y: 0 };
+        ports["body.left"] = { x: box.anchor - mainMetrics.w / 2, y: box.visualAxis };
+        ports["body.right"] = { x: box.anchor + mainMetrics.w / 2, y: box.visualAxis };
+        ports["shoulder"] = { x: box.anchor, y: 0 };
         // 下方装饰从数字基线附近起排，不把 em 盒底部的留白算作可见正文。
-        this.ports["decoration.below"] = { x: this.box.anchor, y: this.numberY + size * 0.04 };
+        ports["decoration.below"] = { x: box.anchor, y: numberY + size * 0.04 };
 
         // 覆盖 dot 的默认“右边界 + 视觉轴”，让附点贴合数字字形的视觉位置
-        this.ports["dot"] = {
-            x: this.box.w,
+        ports["dot"] = {
+            x: box.w,
             y: mainMetrics.h * 0.64,
         };
 
@@ -394,38 +393,29 @@ class NoteTemporalNode extends TemporalNodeBase {
                 for (let i = 0; i < dotCount; i++) {
                     const y = above ? dotY + height - dotRadius - i * dotStep : dotY + dotRadius + i * dotStep;
                     painter.drawCircle(
-                        this.box.x + this.box.anchor,
-                        this.box.y + y,
+                        box.x + box.anchor,
+                        box.y + y,
                         dotRadius,
                         dotStyle,
                     );
                 }
             },
         };
-        this.decorations.push(dots);
+        host.decorations.push(dots);
     }
 
-    override finalizeLayout() {
-        this.ports["lyric"] = { x: this.box.anchor, y: this.box.h };
-        this.ports["tie.top"] = {
-            x: this.box.anchor,
-            y: getLayoutBounds(this, true).y - this.box.y - this.ast.size * 0.1,
-        };
+    override finalizeLayout(host: LayoutHost) {
+        const { box, ports } = host;
+        ports["lyric"] = { x: box.anchor, y: box.h };
+        ports["tie.top"] = { x: box.anchor, y: getLayoutBounds(host, true).y - box.y - this.ast.size * 0.1 };
     }
 
-    override paint(painter: Painter) {
+    override paint({ box, data }: LayoutHost<NoteLayout>, painter: Painter) {
         const color = this.ast.color;
-        for (const accidental of this.accidentals) paintAccidental(painter, accidental, this.box, color);
+        for (const accidental of data.accidentals) paintAccidental(painter, accidental, box, color);
 
         const glyph = NOTE_GLYPH[this.name] ?? this.name;
-        if (glyph) {
-            painter.drawText(
-                glyph,
-                this.box.x + this.box.anchor,
-                this.box.y + this.numberY,
-                this.numberStyle,
-            );
-        }
+        if (glyph) painter.drawText(glyph, box.x + box.anchor, box.y + data.numberY, this.numberStyle);
     }
 
     /** 固化记谱位置的音高、力度和音色，并保留基于该调性的相对移调能力 */

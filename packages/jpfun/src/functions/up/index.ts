@@ -5,17 +5,15 @@ import { ErrorDiagnostic } from "../../diagnostic.js";
 import {
     MERGE_KEY_ANCHOR,
     MERGE_KEY_DEFAULT,
-    transferFunctionAddons,
-    isVisualTemporalNode,
     TemporalNodeBase,
     type TimeState,
-    type VisualTemporalNode,
 } from "../temporal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { Fraction } from "../../fraction.js";
 import type { Track } from "../../lowering/track.js";
-import { getLayoutBounds, layoutLocalSequence } from "../../layout/engine.js";
-import type { HorizontalLineView, LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
+import { getLayoutBounds } from "../../layout/host.js";
+import { layoutLocalSequence } from "../../layout/horizontal.js";
+import type { HorizontalLineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
@@ -36,7 +34,7 @@ import type { PlaybackEmitter } from "../../playback/types.js";
  * - mergeKey
  * - onTimeState
  *
- * 此时 up 的每个元素就只允许为一个 VisualTemporalNode，不再需要处理子内容了
+ * 此时 up 的每个元素就只允许为一个可见节点，不再需要处理子内容了
  */
 
 type FoldSide = "above" | "below";
@@ -72,7 +70,7 @@ function formatStack(
  *
  * `contents[0]` 是宿主，其余向上；`belows` 全部向下。两个方向共用一个容器，
  * 所以混写的 `^` / `_` 会全部绑到同一个宿主，不需要括号分组。
- * 每个参数只能产生一个 VisualTemporalNode，外层统一承担对齐、时值和合列
+ * 每个参数只能产生一个可见节点，外层统一承担对齐、时值和合列
  */
 export class FoldNode extends ASTFunctionNode {
     declare static readonly side: FoldSide;
@@ -133,13 +131,13 @@ export class FoldNode extends ASTFunctionNode {
 
     /** 参数复用普通 hook，并收敛为单个可见 Temporal 成员 */
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const members: VisualTemporalNode[] = [];
+        const members: TemporalNodeBase[] = [];
         // 成员不是外层分组的成员，折叠体才是；否则 voice 的歌词会按下标错位
         ctx.isolateFromLoweringGroups(() => {
             for (const content of this.children) {
                 const columns = ctx.trackedEvents(content, new Fraction(), track);
                 const member = columns.length === 1 && columns[0].length === 1 ? columns[0][0] : undefined;
-                if (!member || !isVisualTemporalNode(member)) {
+                if (!member?.visual) {
                     throw new ErrorDiagnostic(
                         "E_UP_INVALID_CHILD",
                         "@{fn} 的每个参数必须恰好产生一个可见元素，且不能换行或包含多声部结构",
@@ -280,17 +278,13 @@ DownNode satisfies ASTFunctionClass;
 
 class FoldTemporal extends TemporalNodeBase {
     declare ast: FoldNode;
-    declare box: LayoutBox;
 
-    readonly members: readonly VisualTemporalNode[];
+    readonly members: readonly TemporalNodeBase[];
 
     /** members[0] 是宿主，`[1, aboveCount)` 向上叠，`[aboveCount, end)` 向下叠 */
     private readonly aboveCount: number;
 
-    /** 每个成员相对本盒顶部的纵向偏移，onPlaced 时同步为绝对坐标 */
-    private readonly verticalOffsets: number[] = [];
-
-    constructor(ast: FoldNode, members: readonly VisualTemporalNode[]) {
+    constructor(ast: FoldNode, members: readonly TemporalNodeBase[]) {
         super();
         this.ast = ast;
         this.members = members;
@@ -302,7 +296,6 @@ class FoldTemporal extends TemporalNodeBase {
         // 普通组保留 `$p ^ 1` 的时值回退，专属组不借附属音符提前推进游标
         const fallback = this.mergeKey === MERGE_KEY_DEFAULT || this.mergeKey === MERGE_KEY_ANCHOR;
         if (!fallback && host) this.T.copyFrom(host.T);
-        this.initLayoutBox();
 
         // 宿主决定折叠体的时值，它的修饰语义也随之成为整体的修饰，
         // 自动连梁等语义处理才能看到这个折叠体的节奏；
@@ -328,9 +321,9 @@ class FoldTemporal extends TemporalNodeBase {
      * 固化与播放共用的成员顺序：零时长成员（记号、设置、文字）→ 有时长成员 → 宿主，组内倒序。
      * 记号因此先写入状态、先注册效果，上下两侧的音都能读到；宿主始终最后
      */
-    private memberOrder(): VisualTemporalNode[] {
-        const marks: VisualTemporalNode[] = [];
-        const notes: VisualTemporalNode[] = [];
+    private memberOrder(): TemporalNodeBase[] {
+        const marks: TemporalNodeBase[] = [];
+        const notes: TemporalNodeBase[] = [];
         for (let i = this.members.length - 1; i > 0; i--) {
             const member = this.members[i];
             (member.T.isZero() ? marks : notes).push(member);
@@ -371,8 +364,8 @@ class FoldTemporal extends TemporalNodeBase {
         for (const member of this.memberOrder()) emitter.play(member);
     }
 
-    override prepareHorizontal(line: HorizontalLineView) {
-        this.members[0]?.prepareHorizontal?.(line);
+    override prepareHorizontal({ data: { members: [first] } }: LayoutHost<FoldLayout>, line: HorizontalLineView, context: LayoutPrepareContext) {
+        first?.painter.prepareHorizontal?.(first, line, context);
     }
 
     /**
@@ -381,82 +374,86 @@ class FoldTemporal extends TemporalNodeBase {
      * 成员不进入全局 columns，因此它们的准备、定位和绘制都由本节点负责；
      * 每个成员独立执行局部横排，宿主继承含框约束的占位，其余成员仍沿宿主锚点悬挂。
      */
-    override prepareLayout(context: LayoutPrepareContext) {
-        // lowering 期间修饰挂在折叠体上（augmenter 要看到整体节奏），渲染时交给宿主：
-        // 减时线要落在它的数字与下八度点之间，而不是压在整个盒子下面
-        if (this.members[0]) transferFunctionAddons(this, this.members[0]);
-        const first = this.members[0];
-        if (!first) {
-            this.box.w = this.box.h = 0;
-            this.box.anchor = this.box.visualAxis = 0;
-            return;
-        }
-        this.box.w = layoutLocalSequence([first], context);
-        for (let index = 1; index < this.members.length; index++) layoutLocalSequence([this.members[index]], context);
+    override prepareLayout(host: LayoutHost<FoldLayout>, context: LayoutPrepareContext) {
+        const members = this.members.map(context.hostOf);
+        const offsets: number[] = [];
+        host.data = { members, offsets };
+        const { box, ports } = host;
+        const [first] = members;
+        if (!first) return;
+        // 整体的修饰交给宿主绘制：减时线落在它的数字与下八度点之间，而不是压在整个盒子下面
+        first.addon = host.addon;
+        host.addon = undefined;
+        box.w = layoutLocalSequence([first], context);
+        for (let index = 1; index < members.length; index++) layoutLocalSequence([members[index]], context);
 
-        this.springConfig = { ...first.springConfig };
+        host.springConfig = { ...first.springConfig };
 
         // 横向完全等于宿主：上下的标记（变速、注释、力度）常常比音符宽得多，
         // 让它们撑宽盒子会把右邻推开一大截；它们画在基线外侧，伸出盒外也不会碰撞
         const anchor = first.box.x + first.box.anchor;
-        this.verticalOffsets.length = this.members.length;
-        this.verticalOffsets[0] = 0;
+        offsets[0] = 0;
 
         // 以宿主盒顶为 0，向上得到负坐标、向下得到正坐标，最后整体下移
         const firstBounds = getLayoutBounds(first);
         let top = firstBounds.y;
         for (let i = 1; i < this.aboveCount; i++) {
             const gap = this.ast.aboveGaps[i - 1];
-            const bounds = getLayoutBounds(this.members[i]);
-            this.verticalOffsets[i] = top - gap - bounds.y - bounds.h;
+            const bounds = getLayoutBounds(members[i]);
+            offsets[i] = top - gap - bounds.y - bounds.h;
             top -= gap + bounds.h;
         }
         let bottom = firstBounds.y + firstBounds.h;
-        for (let i = this.aboveCount; i < this.members.length; i++) {
+        for (let i = this.aboveCount; i < members.length; i++) {
             const gap = this.ast.belowGaps[i - this.aboveCount];
-            const bounds = getLayoutBounds(this.members[i]);
-            this.verticalOffsets[i] = bottom + gap - bounds.y;
+            const bounds = getLayoutBounds(members[i]);
+            offsets[i] = bottom + gap - bounds.y;
             bottom += gap + bounds.h;
         }
-        for (let i = 0; i < this.verticalOffsets.length; i++) this.verticalOffsets[i] -= top;
+        for (let i = 0; i < offsets.length; i++) offsets[i] -= top;
 
-        this.box.h = bottom - top;
-        this.box.anchor = anchor;
+        box.h = bottom - top;
+        box.anchor = anchor;
         // 宿主对齐轨道基线，两侧成员各自向外撑开行高
-        this.box.visualAxis = first.box.visualAxis - top;
+        box.visualAxis = first.box.visualAxis - top;
 
         // 端口：宿主代表整个折叠体，把它发布的端口原样上提，
         // 减时线、歌词等端口于是与普通音符完全一致，关系函数不需要认识 up
-        const firstOffset = this.verticalOffsets[0];
         for (const name in first.ports) {
             const port = first.ports[name];
-            this.ports[name] = { ...port, x: first.box.x + port.x, y: firstOffset + port.y };
+            ports[name] = { ...port, x: first.box.x + port.x, y: offsets[0] + port.y };
         }
 
         // 代表成员没声明核心范围时退回它的整个盒子
-        this.ports["body.left"] ??= { x: first.box.x, y: this.box.visualAxis };
-        this.ports["body.right"] ??= { x: first.box.x + first.box.w, y: this.box.visualAxis };
+        ports["body.left"] ??= { x: first.box.x, y: box.visualAxis };
+        ports["body.right"] ??= { x: first.box.x + first.box.w, y: box.visualAxis };
 
         // 唯一的例外：连音线要接到最上面那个成员的顶部
         const topIndex = this.aboveCount - 1;
-        const topOffset = this.verticalOffsets[topIndex];
-        this.ports["tie.top"] = {
+        const topMember = members[topIndex];
+        ports["tie.top"] = {
             x: anchor,
-            y: topOffset + (this.members[topIndex].ports["tie.top"]?.y ?? getLayoutBounds(this.members[topIndex], true).y),
+            y: offsets[topIndex] + (topMember.ports["tie.top"]?.y ?? getLayoutBounds(topMember, true).y),
         };
     }
 
     /** 引擎每次改变本节点坐标后，按当前 anchor 与准备阶段的纵向偏移重算成员绝对坐标 */
-    override onPlaced() {
-        for (let i = 0; i < this.members.length; i++) {
-            const member = this.members[i];
-            member.box.x = this.box.x + this.box.anchor - member.box.anchor;
-            member.box.y = this.box.y + this.verticalOffsets[i];
-            member.onPlaced?.();
+    override onPlaced({ box, data: { members, offsets } }: LayoutHost<FoldLayout>) {
+        for (let i = 0; i < members.length; i++) {
+            const member = members[i];
+            member.box.x = box.x + box.anchor - member.box.anchor;
+            member.box.y = box.y + offsets[i];
+            member.painter.onPlaced?.(member);
         }
     }
 
-    override paint(painter: Painter) {
-        for (const member of this.members) paintVisual(painter, member);
+    override paint({ data: { members } }: LayoutHost<FoldLayout>, painter: Painter) {
+        for (const member of members) paintVisual(painter, member);
     }
+}
+
+/** 本轮成员主体及其相对折叠盒顶部的纵向偏移 */
+interface FoldLayout {
+    members: LayoutHost[];
+    offsets: number[];
 }

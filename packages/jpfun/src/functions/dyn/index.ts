@@ -4,11 +4,7 @@ import { lineEntryX, lineRightX } from "../../layout/range.js";
 import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
-import {
-    isVisualTemporalNode,
-    type TemporalNodeBase,
-    type VisualTemporalNode,
-} from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter } from "../../render/types.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
@@ -206,7 +202,7 @@ export class DynNode extends ASTFunctionNode {
     override loweringEnter(ctx: LoweringContext) {
         const fromHost = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
         const toHost = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!fromHost || !toHost || !isVisualTemporalNode(fromHost) || !isVisualTemporalNode(toHost)) {
+        if (!fromHost?.visual || !toHost?.visual) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("dyn", this.sourceSpan));
             return [];
         }
@@ -272,8 +268,8 @@ class DynAttachment implements LayoutAttachment {
 
     constructor(
         private readonly ast: DynNode,
-        public fromHost: VisualTemporalNode,
-        public toHost: VisualTemporalNode,
+        public fromHost: TemporalNodeBase,
+        public toHost: TemporalNodeBase,
         /** lowering 时两端同刻，方向要等时间固化后才能确定 */
         private readonly unordered: boolean,
     ) {}
@@ -300,6 +296,7 @@ class DynAttachment implements LayoutAttachment {
         const fromLine = context.lineOf(this.fromHost);
         const toLine = context.lineOf(this.toHost);
         const endpoints = [this.fromHost, this.toHost] as const;
+        const [from, to] = endpoints.map(context.hostOf);
         const ranges: HairpinRange[] = [];
         let size = this.ast.size;
 
@@ -308,15 +305,15 @@ class DynAttachment implements LayoutAttachment {
             if (!columns.some(column => column.length > 0)) continue;
             for (const column of columns) {
                 for (const host of column) {
-                    size = Math.max(size, host.ast.size);
+                    size = Math.max(size, host.size);
                 }
             }
 
             ranges.push({
                 line,
-                startX: line === fromLine ? this.fromHost.box.x : lineEntryX(context, line, this.track),
+                startX: line === fromLine ? from.box.x : lineEntryX(context, line, this.track),
                 endX: line === toLine
-                    ? this.toHost.box.x + this.toHost.box.w
+                    ? to.box.x + to.box.w
                     : lineRightX(context, line),
             });
         }

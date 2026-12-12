@@ -1,7 +1,7 @@
 import type { Painter, TextMeasurer } from "../render/types.js";
 import type { Extent, Track } from "../lowering/track.js";
 import type { Fraction } from "../fraction.js";
-import type { TemporalNodeBase, VisualTemporalNode } from "../functions/temporal.js";
+import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
 import type { DocumentLayoutPage, PageConfig } from "./page.js";
 import type { LoweringAttachment, LoweringContent } from "../lowering/types.js";
@@ -50,7 +50,7 @@ export interface TimeLineEvent {
 }
 
 /** 本轮的行位置，折叠成员归入宿主。被省略的空尾行上的事件返回 lineCount；外部事件不可查询。 */
-export type LineOf = (event: TimeLineEvent) => number;
+export type LineOf = (node: TemporalNodeBase) => number;
 
 /** 横向求解的输入元素，由 layoutElement 构建 */
 export interface LayoutElement {
@@ -100,20 +100,27 @@ export interface LayoutResources {
     textMeasurer: TextMeasurer;
     decorationHandlers: ReadonlyMap<string, LayoutDecorationHandler>; // addon key 到装饰 handler 的注册表
 }
+/** 本轮私有的中间数据：同一 owner 只在首次访问时初始化，排版结束即丢弃 */
+export type Scratch = <T>(owner: object, init: () => T) => T;
+
 export interface LayoutPrepareContext extends LayoutResources {
     lineOf: LineOf;
+    /**
+     * 节点在本轮排版中的主体；折叠成员的主体由复合体按需取得并自行准备
+     * 主体只在准备阶段创建，此后查询未参与排版的节点会抛错
+     */
+    hostOf(node: TemporalNodeBase): LayoutHost;
+    scratch: Scratch;
     /**
      * 按正文规则排版复合体内部的子域，排完后它就是一个刚性块
      *
      * columns 非空，外层表示先后、内层是同列的不同声部，成员位于 root 的 Track 树上。
      * 子域附件包括 attachments 里没有端点的内容附件，以及端点全部落在成员上的关系附件，后者写在哪里都算。
      * 它们在块内测量并参与局部重排，最终几何随块平移；外层只看得到 owner，私有轨归入 owner 所在的轨。
-     *
-     * 由 layoutDocument 在主体准备阶段注入；调用方创建的上下文没有它。
      */
-    layoutSubdomain?(
+    layoutSubdomain(
         owner: TemporalNodeBase,
-        columns: readonly (readonly VisualTemporalNode[])[],
+        columns: readonly (readonly LayoutHost[])[],
         root: Track,
         attachments: readonly LoweringAttachment[],
     ): SubdomainLayout;
@@ -128,7 +135,7 @@ export interface SubdomainLayout {
     positions: readonly LayoutPoint[];
 }
 
-export type LayoutRange = readonly [from: LayoutHost, to: LayoutHost];
+export type LayoutRange = readonly [from: TemporalNodeBase, to: TemporalNodeBase];
 
 /** attachment 根据当前视觉轴生成几何时需要的完整页面信息 */
 export interface AttachmentLayoutContext extends LayoutPrepareContext {
@@ -171,24 +178,70 @@ export interface AttachmentLayoutContext extends LayoutPrepareContext {
 
 
 /**
- * 装饰所依附的主体
+ * 可见节点在一次排版中的主体：几何与画法私有状态都在这里，节点本身保持只读
  *
- * 属性含义参考 TemporalNodeBase
- * 其他属性刻意不开放：
- * - addon 的值会直接传递给 LayoutDecorationHandler
- * - decorations 正是 LayoutDecorationHandler 的返回值构成的，也就是此时 LayoutHost 的 decorations 正在建立
- * - prepareLayout/finalizeLayout/onPlaced/paint 是引擎调度的生命周期方法，不许私自调用
+ * 主体本身就是横向模型的时间事件，t/T/track 取自节点；其余语义读 node。
+ * 每次排版新建，同一份 lowering 结果因此可以并存多份排版。
  */
-export interface LayoutHost extends TimeLineEvent {
+export interface LayoutHost<D = any> extends TimeLineEvent {
+    readonly node: TemporalNodeBase;
+    /** 本轮负责准备与绘制主体的画法，缺省就是节点自身 */
+    readonly painter: HostPainter<D>;
+    readonly size: number; // 具体视觉函数在 parse 时冻结的 px 字号
+    /**
+     * 本轮在这个主体上生成装饰的函数修饰，缺省取自 node.addon
+     * 复合画法可在准备成员前把它转交给成员主体，例如 up 的减时线画在宿主数字下方
+     */
+    addon: TemporalNodeBase["addon"];
+    /** prepareLayout 填写 w/h/anchor/visualAxis，引擎原地写入 x/y */
     box: LayoutBox;
     springConfig: HorizontalSpringConfig;
     /**
-     * 内置端口：body.left / body.right、decoration.below、shoulder、tie.top、
-     * div.{level}.left / div.{level}.right、dot、lyric；用途与缺省值见 {@link TemporalNodeBase.ports}。
+     * 装饰与关系函数使用的命名局部坐标，相对 box 左上角。内置端口：
+     * - body.left / body.right：主体核心左右边界，供 div、tuplet、volta、ottava 使用；缺省为盒左右边界。
+     * - decoration.below：下方装饰排列起点（只读 y）；缺省为正文 box.h。
+     * - shoulder：倚音的纵向定位基准（只读 y）；音符提供数字顶边，缺省为盒顶。
+     * - tie.top：连音线端点；缺省为 anchor 与内容上沿，up 提供最上层成员的端点。
+     * - div.{level}.left / div.{level}.right：从 0 编号的减时线端点，由 div.place 发布，供 beam 接管。
+     * - dot：附点起点；缺省为盒右边界与 visualAxis，音符覆盖为字形附近的位置。
+     * - lyric：歌词对齐点（voice 只读 x）；未提供则不作为歌词目标，note 与 dash 在 finalizeLayout 发布。
+     * - bar.number：多声部连谱号顶部的行首小节号锚点。
+     *
+     * up、grace、arpeggio 转发宿主端口并换算局部坐标；端口不表达装饰是否存在。
      */
     ports: Record<string, LayoutPoint>;
-    readonly mergeKey: number;  // 为了识别 ANCHOR 而留的
-    readonly ast: { readonly size: number }; // 具体视觉函数在 parse 时冻结 px 字号
+    /**
+     * 本轮装饰：prepareLayout 可加入主体自带的装饰（如下八度点），
+     * 引擎再加入 host.addon 对应 handler 的结果，统一排列后在主体之后绘制
+     */
+    decorations: LayoutDecoration[];
+    /** 画法私有状态，由 painter 在 prepareLayout 中写入 */
+    data: D;
+}
+
+/**
+ * 主体画法，由引擎按 prepareLayout → 装饰排列 → finalizeLayout → prepareHorizontal → onPlaced → paint 的顺序调度
+ *
+ * 可见节点自身就是默认实现：节点提供语义，host 承载本轮几何。
+ * 函数可以在 lowering 时包装目标节点的这些方法来追加行为，例如 tie 在 prepareLayout 后加入留白装饰。
+ */
+export interface HostPainter<D = any> {
+    /**
+     * 根据已经固化的语义生成固有尺寸：测量自有图形或文本，填写 box.w/h/anchor/visualAxis 与端口
+     * 此时 x 和 y 仍然没有最终含义
+     */
+    prepareLayout(host: LayoutHost<D>, context: LayoutPrepareContext): void;
+    /** 装饰排列完成、盒尺寸确定后调用，可发布依赖最终 box.w/box.h 的端口 */
+    finalizeLayout?(host: LayoutHost<D>, context: LayoutPrepareContext): void;
+    /** 横向拓扑建立后调整弹簧参数或注册横向布局 hook；复合体转发给成员时 host 可能不在 line 的列中 */
+    prepareHorizontal?(host: LayoutHost<D>, line: HorizontalLineView, context: LayoutPrepareContext): void;
+    /**
+     * 引擎每次改变 x 或 y 后调用，包括施加后置平移之后
+     * 普通叶节点不需要处理，具有内部几何的复合节点用它同步成员坐标
+     */
+    onPlaced?(host: LayoutHost<D>): void;
+    /** 只执行绘制，不允许重新测量或改变 box */
+    paint?(host: LayoutHost<D>, painter: Painter): void;
 }
 
 /**
@@ -205,12 +258,12 @@ export interface HorizontalLineView {
     readonly columns: readonly (readonly LayoutHost[])[];
     /** 同一 Track 上按时间列顺序排好的主体，相邻两项即视觉上的前后邻居 */
     readonly trackRuns: ReadonlyMap<Track, readonly LayoutHost[]>;
-    /** 主体所在时间列下标；不在本行时返回 -1 */
-    columnOf(host: LayoutHost): number;
-    /** 主体在所属 Track 可见序列中的下标；不在本行时返回 -1 */
-    trackIndexOf(host: LayoutHost): number;
+    /** 节点所在时间列下标；不在本行时返回 -1 */
+    columnOf(node: TemporalNodeBase): number;
+    /** 节点在所属 Track 可见序列中的下标；不在本行时返回 -1 */
+    trackIndexOf(node: TemporalNodeBase): number;
     /** 注册横向布局 hook；同一行内按跨度从小到大执行 */
-    registerHorizontalLayoutHook(from: LayoutHost, to: LayoutHost, hook: HorizontalLayoutHook): void;
+    registerHorizontalLayoutHook(from: TemporalNodeBase, to: TemporalNodeBase, hook: HorizontalLayoutHook): void;
 }
 
 /**
@@ -232,7 +285,7 @@ export type LayoutDecorationHandler = (
 /**
  * 一次 layout 中生成并保留到 paint 阶段的装饰对象
  *
- * 实例有两种来源：Temporal.prepareLayout 可以直接加入；addon 对应的 LayoutDecorationHandler 也可以在主体 prepareLayout 后创建
+ * 实例有两种来源：prepareLayout 直接加入（含函数包装进来的，如 tie、box 的留白）；host.addon 对应的 LayoutDecorationHandler 在其后创建
  * 两者都在创建时就拿到了宿主，因此回调不再重复传入它；实例可以在返回前调整 host.box，例如 dot 先扩张主体宽度
  * 由引擎统一分配上下空间，place 的坐标相对主体定位矩形
  *
@@ -243,7 +296,7 @@ export type LayoutDecorationHandler = (
  * - div：handler 生成减时线装饰，使用 order=0，排在主体下方最内层；
  * - note 八度点：prepareLayout 直接加入装饰，使用 order=100
  *
- * LayoutDecoration 不是 addon 语义本身。实例可以用闭包保存本次测量参数和 place 结果，因此必须由 Temporal.decorations 持有到当前 paint 结束。
+ * LayoutDecoration 不是 addon 语义本身。实例可以用闭包保存本次测量参数和 place 结果，因此由本轮主体的 decorations 持有到 paint 结束。
  */
 export interface LayoutDecoration {
     paint?(painter: Painter): void; // 只读取冻结几何
@@ -280,7 +333,7 @@ export interface AttachmentGeometry {
 /**
  * lowering 产生的无时间关系定义
  *
- * 实例只保存语义输入和一次横向准备状态，不保存最终 box、regions 或绘制几何。
+ * 实例只保存 lowering 冻结的语义，排版期只读；本轮中间量放 context.scratch，几何每次由 createGeometry 新建。
  */
 export interface LayoutAttachment extends LoweringAttachment {
     /**
@@ -297,8 +350,8 @@ export interface LayoutAttachment extends LoweringAttachment {
     /** 对应的源码范围；自动生成图形可覆盖其首末宿主的源码 */
     readonly sourceSpan?: SourceSpan;
     /**
-     * 横向求解前：可测量资源、调整弹簧参数或注册横向布局 hook，不得改变对象/列顺序
-     * 此时 box 的固有尺寸 w/h/anchor/visualAxis 已是终值，只有 x/y 未定
+     * 全部正文行横向求解前调用一次：适合需要跨行视角的附件（如跨行连线）
+     * lines 按行号索引，子域里只有自己所在的一行；不得改变对象/列顺序
      */
     prepareHorizontal?(lines: HorizontalLineView[], context: LayoutPrepareContext): void;
     createGeometry(context: AttachmentLayoutContext): AttachmentGeometry;

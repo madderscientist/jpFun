@@ -77,7 +77,7 @@ test("desugaring preserves wrappers, typed defaults and tie endpoints", () => {
 test("compileScore 一次性返回可直接渲染的完整结果", () => {
     const source = "1 % comment\n2 | 3";
     const compiled = compileScore(source);
-    assert(compiled.layout.objects.length === 4, "compileScore must return a directly renderable layout");
+    assert(compiled.layout.hosts.length === 4, "compileScore must return a directly renderable layout");
     assert(compiled.lowering.columns.length === 4, "compileScore must preserve the complete lowering result");
     assert(compiled.diagnostics.length === 0, "valid default pipeline input must not create diagnostics");
     assert(compiled.maskedSource === preprocessSource(source).maskedSource,
@@ -99,11 +99,11 @@ test("多声部跨行乐谱的轨道、歌词与连音线", () => {
 @tie(a,b)`);
     assert(compiled.layout.lineCount === 2, "the integration score must contain two systems");
     assert(
-        new Set(compiled.layout.objects.map(object => object.track)).size === 4,
+        new Set(compiled.layout.hosts.map(host => host.track)).size === 4,
         "the integration score must contain three voice lanes plus one temporary stack lane",
     );
     assert(
-        !compiled.layout.objects.some(object => object.track === compiled.lowering.rootTrack),
+        !compiled.layout.hosts.some(host => host.track === compiled.lowering.rootTrack),
         "no voice may reuse the empty host track of a voices block",
     );
     const commands = recordCommands(compiled.layout);

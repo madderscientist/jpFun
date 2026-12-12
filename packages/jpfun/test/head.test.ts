@@ -1,7 +1,8 @@
 import { test } from "node:test";
 
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
-import type { VisualTemporalNode } from "../src/functions/temporal.js";
+import type { TemporalNodeBase } from "../src/functions/temporal.js";
+import type { LayoutHost } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import {
@@ -23,8 +24,8 @@ const textCommands = (source: string) => {
     return (text: string) => commands.find(command => command.text === text)!;
 };
 
-const callObject = (layout: Layout, name: string) => layout.objects.find(object =>
-    object.ast instanceof ASTFunctionNode && object.ast.callName === name)!;
+const callObject = (layout: Layout, name: string) => layout.hosts.find(({ node }) =>
+    node.ast instanceof ASTFunctionNode && node.ast.callName === name)!;
 
 const CONTENT_LEFT = 40;
 const CONTENT_RIGHT = 754;
@@ -33,9 +34,9 @@ const PAGE_CENTER = (CONTENT_LEFT + CONTENT_RIGHT) / 2;
 const SOLVER_TOLERANCE = 0.05;
 
 const textObjects = (source: string | Layout) => {
-    const found = new Map<string, Layout["objects"][number]>();
-    for (const object of (typeof source === "string" ? layoutOf(source) : source).objects) {
-        const ast = object.ast;
+    const found = new Map<string, LayoutHost>();
+    for (const object of (typeof source === "string" ? layoutOf(source) : source).hosts) {
+        const ast = object.node.ast;
         if (!(ast instanceof ASTFunctionNode) || ast.callName !== "text"
             || !("text" in ast) || typeof ast.text !== "string") continue;
         if (!found.has(ast.text)) found.set(ast.text, object);
@@ -137,7 +138,7 @@ H.right: {@text(A) @text(B)}`);
     const [key, meter, tempo] = ["key", "meter", "tempo"].map(name => callObject(layout, name));
     const texts = textObjects(layout);
     const [text, rightA, rightB] = ["96", "A", "B"].map(name => texts.get(name)!);
-    const gap = key.ast.size * 0.25;
+    const gap = key.size * 0.25;
     assert(nearly(meter.box.x - key.box.x - key.box.w, gap),
         "left key and meter must use the fixed item gap");
     assert(nearly(text.box.x - tempo.box.x - tempo.box.w, gap),
@@ -179,7 +180,7 @@ H.left: @text(A) @text(B)
     const text = textCommands(source);
     assert(text("标题").y < text("副标题").y, "title and subtitle must occupy consecutive center rows");
     assert(nearly(text("A").y, text("B").y), "one H declaration must remain one visual row");
-    assert(layoutOf(source).objects.filter(object => object.ast instanceof ASTFunctionNode && object.ast.callName === "note").length === 1,
+    assert(layoutOf(source).hosts.filter(({ node }) => node.ast instanceof ASTFunctionNode && node.ast.callName === "note").length === 1,
         "consecutive H declarations must compile as one head block");
 
     const boxes = textObjects(source);
@@ -243,11 +244,11 @@ test("H 调号速度作用于正文，保留源码范围并支持空行分段", 
     const source = `H.signature: 1 = D4  4 / 4\nH.tempo: 90\n@br()\n1 2 3 4 |`;
     const layout = layoutOf(source);
     const spanOf = (name: string) => {
-        const { start, end } = callObject(layout, name).ast.sourceSpan;
+        const { start, end } = callObject(layout, name).node.ast.sourceSpan;
         return source.slice(start, end);
     };
     assert(spanOf("key") === "1 = D4" && spanOf("meter") === "4 / 4", "key and meter must keep their source spans");
-    const note = callObject(layout, "note") as VisualTemporalNode & { resolvedMidi: number };
+    const note = callObject(layout, "note").node as TemporalNodeBase & { resolvedMidi: number };
     assert(note.resolvedMidi === 62 && playedNotes(compilePlayback(lower(source)))[0].bpm === 90, "head state applies to score");
 
     const twoHeads = compileScore(`H.title: A\n\nH.title: B`).ast.content

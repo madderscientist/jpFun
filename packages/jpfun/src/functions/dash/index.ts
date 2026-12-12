@@ -1,7 +1,7 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
-import type { LayoutBox, LayoutPrepareContext } from "../../layout/types.js";
+import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import type { PlaybackEmitter, PlaybackOrigin } from "../../playback/types.js";
@@ -58,28 +58,26 @@ DashNode satisfies ASTFunctionClass;
 
 class DashTemporalNode extends TemporalNodeBase {
     declare ast: DashNode;
-    declare box: LayoutBox;
 
     constructor(ast: DashNode) {
         super();
         this.ast = ast;
         this.T.set(1);
         this.mergeKey = MERGE_KEY_DEFAULT;
-        this.initLayoutBox();
     }
 
-    override prepareLayout(context: LayoutPrepareContext) {
+    override prepareLayout({ box }: LayoutHost, context: LayoutPrepareContext) {
         const size = this.ast.size;
         // dash 与数字音符共享盒宽、视觉中心和完整字号高度，线在盒内居中
         // 线本身位于数字视觉中心，不使用极小的 glyph 高度作为轨道高度
-        this.box.w = context.textMeasurer.measureText("0", this.ast.numberStyle).w;
-        this.box.h = size;
-        this.box.anchor = this.box.w / 2;
-        this.box.visualAxis = size * 0.5;
+        box.w = context.textMeasurer.measureText("0", this.ast.numberStyle).w;
+        box.h = size;
+        box.anchor = box.w / 2;
+        box.visualAxis = size * 0.5;
     }
 
-    override finalizeLayout() {
-        this.ports["lyric"] = { x: this.box.anchor, y: this.box.h };
+    override finalizeLayout({ box, ports }: LayoutHost) {
+        ports["lyric"] = { x: box.anchor, y: box.h };
     }
 
     /**
@@ -120,12 +118,12 @@ class DashTemporalNode extends TemporalNodeBase {
         });
     }
 
-    override paint(painter: Painter) {
+    override paint({ box }: LayoutHost, painter: Painter) {
         const w = this.ast.size * 0.42;
         const h = Math.max(1, this.ast.size * 0.1);
         painter.drawRect(
-            this.box.x + this.box.anchor - w / 2,
-            this.box.y + this.box.visualAxis - h / 2,
+            box.x + box.anchor - w / 2,
+            box.y + box.visualAxis - h / 2,
             w,
             h,
             { fill: "#000" },

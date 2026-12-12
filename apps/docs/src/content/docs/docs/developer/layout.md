@@ -13,7 +13,7 @@ sidebar: { order: 5 }
 | 步骤 | 引擎做什么 | 函数在哪一步参与 |
 | --- | --- | --- |
 | 1. 切行 | 读取 `@br`、`@page`，同列只切一次，把显式页首设置挂在新行上。自动连梁、页码和小节号已在 Lowering 收尾时登记为普通附件 | 时间流中的边界只读，不绘制、不删除 |
-| 2. 准备主体 | 测量固有尺寸、排列装饰，建立每行的列和轨道视图 | `prepareLayout` 准备盒子；`finalizeLayout` 发布依赖最终尺寸的端口；`prepareHorizontal` 注册横向约束 |
+| 2. 准备主体 | 为每个可见节点新建主体，测量固有尺寸、排列装饰，建立每行的列和轨道视图 | `prepareLayout` 准备盒子；`finalizeLayout` 发布依赖最终尺寸的端口；`prepareHorizontal` 注册横向约束 |
 | 3. 横排与分页 | 按显式页首的版心求 `box.x`；沿 Track 树求行高、按整行分页，再用轨道视觉轴求 `box.y` | `onPlaced` 根据当前宿主坐标同步成员 |
 | 4. 测量附件 | 按登记顺序调用 `createGeometry`。若附件超出主体与已预留的空间，把超出部分并入该行预留后重新放置，直到不再增长（正文有后置平移时，重排后分页不变就不再复测） | 每次都从当前坐标生成几何，不在上轮结果上累加 |
 | 5. 收尾 | 施加后置平移，保留最终附件和画布边界，交给[渲染后端](../render/) | `paint` 只画已经算好的几何，可重复调用 |
@@ -24,7 +24,11 @@ sidebar: { order: 5 }
 
 `LayoutResources`（字体测量器、装饰处理器）可复用；传给钩子的 `LayoutPrepareContext` 带有**本次**布局的 `lineOf`。
 
-`layoutDocument` 把几何原地写入 lowering 节点，返回结果的 `objects` 就是这些节点本身，不是快照。因此对同一份 lowering 再次排版会覆盖上一次的结果；需要并存两份不同排版时，各自重新 Lowering（`compileScore` 每次都会重新 Lowering）。
+**Lowering 结果在布局期只读，几何归本轮布局所有。** 每次 `layoutDocument` 为每个可见节点新建一个主体 `LayoutHost`：盒子、弹簧、端口、装饰和本轮私有数据 `data` 都在主体上。结果的 `hosts` 是正文顶层主体，`hostOf(node)` 查任意节点（含折叠成员）在本轮的主体。主体只在准备阶段创建，之后查询未参与排版的节点会抛错。因此同一份 lowering 可以反复排版，多份结果互不影响。
+
+实现了 `prepareLayout` 的节点才可见，并且是自己主体的缺省画法：引擎以 `host.painter` 调用 `prepareLayout(host, ctx)`、`finalizeLayout`、`prepareHorizontal(host, line, ctx)`、`onPlaced(host)` 与 `paint(host, painter)`。需要改变别的节点排版的函数（如 tie 留白、slide 让出横向空间、`@adjust` 增减尺寸）在 Lowering 时包装目标节点的这些方法，先调用原方法再追加自己的行为。本轮中间量写进 `host.data`；多个主体或附件共享的中间量用 `ctx.scratch(owner, init)`，排版结束即丢弃。节点和附件上只保存 Lowering 冻结的语义，不缓存任何布局结果。
+
+`@div`、`@dot` 等函数修饰的语义留在节点的 `addon` 上，复合体（`up`、`grace`、`arpeggio`）也不例外。本轮由主体的 `host.addon` 交给装饰处理器生成装饰；复合体画法在准备成员前把它转交给宿主成员，减时线因此画在宿主数字下方。
 
 ## 几何模型
 
@@ -51,7 +55,7 @@ sidebar: { order: 5 }
 
 ## 横向准备
 
-`HorizontalLineView` 描述一条行的列序：`index` 是当前行号；`trackRuns` 是每轨的主体序列；`columnOf(host)` 找不到主体时返回 `-1`。显式连梁在这里检查端点是否同轨、同行、相邻，而不在 Lowering 校验。
+`HorizontalLineView` 描述一条行的列序：`index` 是当前行号；`columns` 与 `trackRuns` 存放主体，`columnOf(node)` 与 `trackIndexOf(node)` 按节点查询，找不到时返回 `-1`。显式连梁在这里检查端点是否同轨、同行、相邻，而不在 Lowering 校验。
 
 要改变一段内容的间距，用 `registerHorizontalLayoutHook(from, to, hook)` 注册约束，不改列序。例如定宽 `@box` 锁定框内间距，再给首末列留出 `padding + stroke / 2`。同一行的约束先解短区间，再解长区间；固定区间可嵌套，不能交叉或声明冲突宽度。弹簧求解、`fillRatio` 和相邻行的小节线对齐见[横向排版算法](../layout-algorithm/)。
 
@@ -107,4 +111,4 @@ sidebar: { order: 5 }
 
 附件只在所属域的行视图上注册横向约束，因此倚音内的显式连梁也按本轨列序校验。正文查询折叠端点时沿 `foldedInto` 找本域的宿主，不会深入另一块倚音。
 
-源码入口：[布局调度](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/engine.ts)、[布局接口](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/types.ts)、[分页](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/page.ts)、[范围查询](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/range.ts)。绘制阶段见[渲染后端](../render/)。
+源码入口：[布局调度](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/engine.ts)、[布局接口](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/types.ts)；按阶段依次为[主体准备](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/host.ts)、[横向](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/horizontal.ts)、[纵向](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/vertical.ts)、[附件测量](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/measure.ts)、[子域](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/subdomain.ts)、[分行与分页](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/page.ts)，另有[范围查询](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/range.ts)。绘制阶段见[渲染后端](../render/)。

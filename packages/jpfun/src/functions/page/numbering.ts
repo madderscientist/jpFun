@@ -1,12 +1,7 @@
 import type { LoweringResult } from "../../lowering/types.js";
 import { columnBreak, isPageStart } from "../../layout/page.js";
-import { MERGE_KEY_ANCHOR, isVisualTemporalNode } from "../temporal.js";
-import type {
-    AttachmentGeometry,
-    AttachmentLayoutContext,
-    LayoutAttachment,
-    TimeLineEvent,
-} from "../../layout/types.js";
+import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../temporal.js";
+import type { AttachmentGeometry, AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import type { SourceSpan } from "../../parser/types.js";
 import { Fraction } from "../../fraction.js";
@@ -69,7 +64,7 @@ class BarNumberAttachment implements LayoutAttachment {
     readonly layer = "foreground" as const;
     readonly sourceSpan = undefined;
 
-    constructor(private readonly measureFirst: ReadonlyMap<TimeLineEvent, number>) {}
+    constructor(private readonly measureFirst: ReadonlyMap<TemporalNodeBase, number>) {}
 
     /** 首个有内容的行不标号，其后各行只在行首恰为小节首列时标号 */
     private collectItems({ lines, pageOfLine }: AttachmentLayoutContext) {
@@ -78,7 +73,7 @@ class BarNumberAttachment implements LayoutAttachment {
         for (const { index, columns } of lines) {
             const first = columns.find(column => column.some(host => !host.T.isZero()));
             if (!first) continue;
-            const number = this.measureFirst.get(first[0]);
+            const number = this.measureFirst.get(first[0].node);
             if (started && number !== undefined && pageOfLine(index).barNumbering) items.push({ line: index, number });
             started = true;
         }
@@ -94,7 +89,7 @@ class BarNumberAttachment implements LayoutAttachment {
                 context.getVisualAxis(line, host.track) < context.getVisualAxis(line, top.track) ? host : top);
             // 字号与高度参照该声部首个有时值的主体，避免行首零时值的文字、记号等使小节号变小或错位
             const ref = context.lines[line].trackRuns.get(topHost.track)?.find(host => !host.T.isZero()) ?? topHost;
-            const fontSize = ref.ast.size;
+            const fontSize = ref.size;
             const port = topHost.ports["bar.number"];
             const style: TextStyle = {
                 fontSize: fontSize * 0.5,
@@ -142,7 +137,7 @@ class BarNumberAttachment implements LayoutAttachment {
  * 若上一行末尾未写小节线，当前小节跨行延续，新行行首不是小节首列，不重复标号。
  */
 export function registerBarNumbers(result: LoweringResult) {
-    const measureFirst = new Map<TimeLineEvent, number>();
+    const measureFirst = new Map<TemporalNodeBase, number>();
     const measureStart = new Fraction();
     let measureNumber = 1;
     let measureRecorded = false;
@@ -154,7 +149,7 @@ export function registerBarNumbers(result: LoweringResult) {
                 measureStart.copyFrom(column.t);
                 measureRecorded = false;
             }
-        } else if (!measureRecorded && column.some(node => !node.T.isZero() && isVisualTemporalNode(node))) {
+        } else if (!measureRecorded && column.some(node => !node.T.isZero() && node.visual)) {
             for (const node of column) measureFirst.set(node, measureNumber);
             measureRecorded = true;
         }

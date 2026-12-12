@@ -57,7 +57,7 @@ test("simultaneous rests add their maximum duration once and emit boundaries onc
         assert(column.every(node => node.t.equals(0)), "members of one rest column must start together");
         deepStrictEqual(column.map(node => node.T.toString()), ["8", "12"]);
         assert(compiled.lowering.duration.equals(12), "durations must not be summed across voices");
-        deepStrictEqual(compiled.lowering.columns.flat().filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.box)
+        deepStrictEqual(compiled.lowering.columns.flat().filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.visual)
             .map(node => node.t.toString()), ["4", "8"]);
     }
 });
@@ -81,7 +81,7 @@ test("serial rests freeze onset meters and preserve exact fractional durations",
     assert(result.duration.equals(14), "serial offsets must accumulate");
     const fractional = compileValid("@meter(5,6) | @rest(3) |").lowering;
     assert(fractional.duration.equals(10), "fractional measures must remain exact");
-    deepStrictEqual(fractional.columns.flat().filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.box)
+    deepStrictEqual(fractional.columns.flat().filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.visual)
         .map(node => node.t.toString()), ["10/3", "20/3"]);
 });
 
@@ -111,7 +111,7 @@ for (const content of ["@rest(2)", "@up(@rest(2), @text(X))"]) {
 test("rest has fixed minimum graphical width, size-based anchor, thick bar and right clearance", () => {
     for (const size of [16, 32]) {
         const layout = layoutOf(`@meter(4,4) | @rest(3,width=80px,size=${size}px) |`);
-        const rest = layout.objects.find(node => named(node, "rest"))!;
+        const rest = layout.hosts.find(host => named(host.node, "rest"))!;
         strictEqual(rest.box.anchor, size * 0.4);
         const commands = recordCommands(layout);
         const rects = commands.filter(command => command.kind === "rect")
@@ -133,8 +133,8 @@ test("rest has fixed minimum graphical width, size-based anchor, thick bar and r
 test("rest keeps compact symmetric bar gaps and rejects invalid arguments or sustain", () => {
     for (const fillRatio of [0, 2]) {
         const layout = layoutOf(`@page(fillRatio=${fillRatio}) @meter(2,4) | @rest(20,width=80px,size=16px) |`);
-        const rest = layout.objects.find(node => named(node, "rest"))!;
-        const bars = layout.objects.filter(node => named(node, "bar"));
+        const rest = layout.hosts.find(host => named(host.node, "rest"))!;
+        const bars = layout.hosts.filter(host => named(host.node, "bar"));
         const leftGap = rest.box.x - (bars[0].box.x + bars[0].box.w);
         const rightGap = bars[1].box.x - (rest.box.x + rest.box.w - 16 * 0.25);
         assert(nearly(leftGap, 4) && nearly(rightGap, 4), `fillRatio=${fillRatio}`);

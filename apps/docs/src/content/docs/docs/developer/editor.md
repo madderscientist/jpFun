@@ -419,7 +419,7 @@ playground 将每个 `layout.pages[i].bounds` 展示为独立纸张，纵向排�
 
 源码与谱面共用一份不依赖渲染后端的映射：可见 Temporal 使用 `ast.sourceSpan + box`，最终 `PlacedAttachment` 使用 `sourceSpan + regions`。
 
-除顶层 `layout.objects` 外，前端还从 `lowering.astToTemporal` 收集已完成布局的折叠成员，因此 grace/up 内部音符与各层复合体均可分别命中。`regions` 来自最终 attachment geometry，不包含试测轮的几何结果。自动 beam 的 span 取首末端点及其生效 div 作用域的并集。
+除顶层 `layout.hosts` 外，前端还遍历 `lowering.astToTemporal`，经 `layout.hostOf` 取得折叠成员的本轮主体，因此 grace/up 内部音符与各层复合体均可分别命中。`regions` 来自最终 attachment geometry，不包含试测轮的几何结果。自动 beam 的 span 取首末端点及其生效 div 作用域的并集。
 
 函数包装只有在以下条件全部满足时，才会并入对象范围：仅有一个可见后代，且父 AST 本身既没有可见 Temporal，也没有独立 attachment。因此，`1/` 的音符和减时线都对应完整的 `1/`；grace 操作符不会覆盖内部音符各自的 span；`@box` 仍通过自身 attachment 定位。
 
