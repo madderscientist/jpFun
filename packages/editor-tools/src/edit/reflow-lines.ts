@@ -45,7 +45,7 @@ import {
     type SourceSpan,
     type TemporalNodeBase,
     type TextMeasurer,
-    type VisualTemporalNode,
+    type LayoutHost,
     type VoiceConnection,
 } from "jpfun";
 import { callNameOf, climbSingleWrappers } from "./index-targets.js";
@@ -401,9 +401,9 @@ function extractStream(
 
 function extractSystems(src: string, compiled: CompileScoreResult, comments: readonly SourceSpan[], temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[]) {
     const { maskedSource: masked } = compiled, top = compiled.ast.content;
-    const lyricObjs: VisualTemporalNode[] = compiled.layout.objects.filter(o => Boolean(o.ports?.["lyric"]));
+    const lyricObjs: LayoutHost[] = compiled.layout.hosts.filter(o => Boolean(o.ports["lyric"]));
     // 按源码起点排序后二分，取完全落在 [start, end] 内的歌词，结果仍按 lyricObjs 原顺序
-    const lyricOrder = lyricObjs.map((o, i) => ({ start: o.ast.sourceSpan.start, end: o.ast.sourceSpan.end, i })).sort((a, b) => a.start - b.start);
+    const lyricOrder = lyricObjs.map(({ node: { ast } }, i) => ({ start: ast.sourceSpan.start, end: ast.sourceSpan.end, i })).sort((a, b) => a.start - b.start);
     const lyricTimesIn = (start: number, end: number) => {
         let k = 0, hi = lyricOrder.length;
         while (k < hi) {
@@ -800,23 +800,23 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
 
         blocks.forEach((b, i) => {
             if (!b.cuts.length) return;
-            const first = compiled.layout.objects.find(n => n.ast.sourceSpan.start >= b.span.start && n.ast.sourceSpan.start < b.span.end);
-            const line = first && compiled.layout.lineOf(first);
+            const first = compiled.layout.hosts.find(({ node: n }) => n.ast.sourceSpan.start >= b.span.start && n.ast.sourceSpan.start < b.span.end);
+            const line = first && compiled.layout.lineOf(first.node);
             const page = compiled.layout.pages.find(p => line !== undefined && line >= p.lineStart && line < p.lineEnd)?.config ?? DEFAULT_PAGE_CONFIG;
             const contentW = page.width - page.marginLeft - page.marginRight;
             const dSpan = draftSpans[i], cutTimes = b.cuts.map(c => c.time);
             const segBounds = Array.from({ length: cutTimes.length + 1 }, () => ({ left: Infinity, right: -Infinity }));
             let originLeft = b.sugar ? 0 : Infinity;
 
-            for (const obj of layout.objects) {
-                const pos = obj.ast.sourceSpan.start;
+            for (const obj of layout.hosts) {
+                const pos = obj.node.ast.sourceSpan.start;
                 if (obj.box.w <= 0 || pos < dSpan.start || pos >= dSpan.end) continue;
                 originLeft = Math.min(originLeft, obj.box.x);
-                if (obj instanceof VoiceNameTemporal) continue;
+                if (obj.node instanceof VoiceNameTemporal) continue;
                 // 按对象谱面时间直接定位段号：同刻的普通小节线归左侧段，前反复线 |: 与起音事件归右侧段
                 let seg = lowerBoundTime(cutTimes, obj.t);
                 if (seg < cutTimes.length && obj.t.equals(cutTimes[seg])) {
-                    const isLeftBar = obj.mergeKey === MERGE_KEY_ANCHOR && (obj.ast as { type?: number }).type !== 3;
+                    const isLeftBar = obj.node.mergeKey === MERGE_KEY_ANCHOR && (obj.node.ast as { type?: number }).type !== 3;
                     if (!isLeftBar) seg++;
                 }
                 segBounds[seg].left = Math.min(segBounds[seg].left, obj.box.x);

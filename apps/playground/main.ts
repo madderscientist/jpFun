@@ -403,7 +403,7 @@ function compileAndRender(checked?: { source: string; compiled: CompileScoreResu
         preview.render(compiled);
         publishSemanticAst(editor, compiled.ast);
         visualEdit?.onCompiled(sourceText, compiled);
-        layoutStats.textContent = `布局 ${compiled.layout.objects.length} 个对象 · `
+        layoutStats.textContent = `布局 ${compiled.layout.hosts.length} 个对象 · `
             + `${compiled.layout.lineCount} 行 · ${compiled.layout.pages.length} 页 · `
             + `${compiled.layout.bounds.w.toFixed(0)} × ${compiled.layout.bounds.h.toFixed(0)}`;
         if (playback?.active && playbackSource !== sourceText) {

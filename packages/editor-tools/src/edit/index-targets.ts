@@ -29,7 +29,6 @@ import {
     type Rect,
     type SourceSpan,
     type TemporalNodeBase,
-    type VisualTemporalNode,
 } from "jpfun";
 import { collectVisibleTemporalNodes, previewHitAt, type PreviewNavigationMap } from "../navigation.js";
 import { unionRects } from "./spans.js";
@@ -149,7 +148,7 @@ function findLabelNodeFor(root: ASTNodeBase, targets: ReadonlySet<ASTNodeBase>):
  * 提取生效的时值（`div`/`dot`）、折叠装饰符号列表（`symbols`）与绑定的 `@label`。
  */
 function resolveNoteAst(
-    temporal: VisualTemporalNode,
+    temporal: TemporalNodeBase,
     isGrace: boolean,
 ) {
     const noteAst = temporal.ast as unknown as ASTFunctionNode;
@@ -383,7 +382,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             postGroupInsertEnd: anc.inHeader || anc.graceBranchParent
                 ? ast.sourceSpan.end
                 : resolvePostGroupInsertOffset(ast, ast.sourceSpan.end, rawNonHeaderSpans),
-            region: getLayoutBounds(temporal, true),
+            region: getLayoutBounds(compiled.layout.hostOf(temporal)!, true),
             compiledDuration: temporal.rootHost.T.clone(),
             enclosingTupletSpan: anc.enclosingTupletSpan,
             isChordMember: anc.isChordMember,
@@ -409,7 +408,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
                 sharedDiv: Boolean(anc.outerSharedDiv),
             };
             if (ast instanceof NoteNode) {
-                const nt = temporal as VisualTemporalNode & { name: string; acc: string; displayAcc?: string; octave: number };
+                const nt = temporal as TemporalNodeBase & { name: string; acc: string; displayAcc?: string; octave: number };
                 streamTargets.push({
                     ...common,
                     kind: "note",

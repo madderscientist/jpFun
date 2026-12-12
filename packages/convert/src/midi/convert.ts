@@ -26,10 +26,10 @@ export interface MidiToJpFunOptions {
 export interface MidiLayoutCapability {
     compileScore: (source: string, options?: { horizontalOnly?: boolean | "natural" }) => {
         layout: {
-            objects: {
+            hosts: {
                 T: { isZero(): boolean };
                 t: { toNumber(): number };
-                mergeKey: number;
+                node: { mergeKey: number };
                 box: { x: number; w: number };
             }[];
         };
@@ -341,22 +341,22 @@ function automaticLineBreaks(
     const layout = capability.compileScore(source, { horizontalOnly: "natural" }).layout;
     const measureBounds = bars.map(() => ({ left: Infinity, right: -Infinity }));
     // 测宽候选不含 head，所有正文可见对象均位于第 0 行；按起点归入小节，小节线归入左侧刚结束的小节
-    for (const node of layout.objects) {
-        if (node.box.w <= 0) continue;
-        const at = Math.round(node.t.toNumber() * scale);
+    for (const host of layout.hosts) {
+        if (host.box.w <= 0) continue;
+        const at = Math.round(host.t.toNumber() * scale);
         let low = 0;
         let high = bars.length;
         while (low < high) {
             const middle = (low + high) >>> 1;
             const end = bars[middle];
-            if (at < end || (at === end && node.mergeKey === capability.anchorKey)) high = middle;
+            if (at < end || (at === end && host.node.mergeKey === capability.anchorKey)) high = middle;
             else low = middle + 1;
         }
         let measure = low;
         if (measure >= bars.length) measure = bars.length - 1;
         const bounds = measureBounds[measure];
-        bounds.left = Math.min(bounds.left, node.box.x);
-        bounds.right = Math.max(bounds.right, node.box.x + node.box.w);
+        bounds.left = Math.min(bounds.left, host.box.x);
+        bounds.right = Math.max(bounds.right, host.box.x + host.box.w);
     }
     const contentWidth = capability.page.width
         - capability.page.marginLeft - capability.page.marginRight;

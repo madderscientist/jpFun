@@ -6,14 +6,12 @@
  */
 import {
     ASTFunctionNode,
-    isVisualTemporalNode,
     getLayoutBounds,
     type ASTNodeBase,
     type CompileScoreResult,
     type Rect,
     type SourceSpan,
     type TemporalNodeBase,
-    type VisualTemporalNode,
 } from "jpfun";
 
 /** attachment 是关系图形，object 是可见 Temporal，ancestor 是无独立图形的 AST 包装器 */
@@ -35,12 +33,6 @@ export interface PreviewNavigationMap {
     readonly playbackRegions: readonly { scoreTime: number; region: Rect }[];
 }
 
-function isPlaybackCursorNode(node: TemporalNodeBase): node is VisualTemporalNode {
-    return isVisualTemporalNode(node)
-        && !node.T.isZero()
-        && (node.box.w > 0 || node.box.h > 0);
-}
-
 /** 当前谱面时刻对应的可见时间列；没有主体的时刻沿用此前区域 */
 export function playbackRegionAt(navigation: PreviewNavigationMap, scoreTime: number): Rect | null {
     const regions = navigation.playbackRegions;
@@ -59,7 +51,7 @@ interface PreviewHit {
     readonly region: Rect;
 }
 
-function playbackScoreTime(node: VisualTemporalNode): number | undefined {
+function playbackScoreTime(node: TemporalNodeBase): number | undefined {
     const host = node.rootHost;
     return host.T.isZero() ? void 0 : host.t.toNumber();
 }
@@ -87,20 +79,16 @@ function compareSourceTargets(left: PreviewNavigationTarget, right: PreviewNavig
         || smallestRegionArea(left) - smallestRegionArea(right);
 }
 
-export function collectVisibleTemporalNodes(compiled: CompileScoreResult): Set<VisualTemporalNode> {
-    const objects = new Set<VisualTemporalNode>();
-    for (const object of compiled.layout.objects) {
-        if (object.box.w > 0 || object.box.h > 0) objects.add(object);
-    }
-    // grace/up 等折叠成员不在 layout.objects，但布局完成后仍保留最终 box
-    for (const temporals of compiled.lowering.astToTemporal.values()) {
-        for (const temporal of temporals) {
-            if (isVisualTemporalNode(temporal) && (temporal.box.w > 0 || temporal.box.h > 0)) {
-                objects.add(temporal);
-            }
-        }
-    }
-    return objects;
+/** 本轮布局中有可见占用的事件，几何经 layout.hostOf 取得；grace/up 等折叠成员排在顶层主体之后 */
+export function collectVisibleTemporalNodes({ layout, lowering }: CompileScoreResult): Set<TemporalNodeBase> {
+    const nodes = new Set<TemporalNodeBase>();
+    const add = (node: TemporalNodeBase) => {
+        const box = layout.hostOf(node)?.box;
+        if (box && (box.w > 0 || box.h > 0)) nodes.add(node);
+    };
+    for (const host of layout.hosts) add(host.node);
+    for (const temporals of lowering.astToTemporal.values()) temporals.forEach(add);
+    return nodes;
 }
 
 export function createPreviewNavigationMap(compiled: CompileScoreResult): PreviewNavigationMap {
@@ -110,10 +98,11 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
     const ancestorRegions = new Map<ASTFunctionNode, Rect[]>();
     const lineTops = new Array<number>(compiled.layout.lineCount).fill(Infinity);
     const lineBottoms = new Array<number>(compiled.layout.lineCount).fill(-Infinity);
-    for (const object of compiled.layout.objects) {
-        if (object.box.w <= 0 && object.box.h <= 0) continue;
-        const line = compiled.layout.lineOf(object);
-        const bounds = getLayoutBounds(object);
+    const { layout } = compiled;
+    for (const host of layout.hosts) {
+        if (host.box.w <= 0 && host.box.h <= 0) continue;
+        const line = layout.lineOf(host.node);
+        const bounds = getLayoutBounds(host);
         lineTops[line] = Math.min(lineTops[line], bounds.y);
         lineBottoms[line] = Math.max(lineBottoms[line], bounds.y + bounds.h);
     }
@@ -130,10 +119,11 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         let layoutLine = -1;
         for (let index = first; index < last; index++) {
             for (const node of columns[index]) {
-                if (!isPlaybackCursorNode(node)) continue;
-                left = Math.min(left, node.box.x);
-                right = Math.max(right, node.box.x + node.box.w);
-                layoutLine = compiled.layout.lineOf(node);
+                const host = layout.hostOf(node);
+                if (!host || host.T.isZero() || (host.box.w <= 0 && host.box.h <= 0)) continue;
+                left = Math.min(left, host.box.x);
+                right = Math.max(right, host.box.x + host.box.w);
+                layoutLine = layout.lineOf(node);
             }
         }
         if (left < Infinity) {
@@ -161,6 +151,7 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         }
     }
 
+    const boundsOf = (node: TemporalNodeBase) => getLayoutBounds(layout.hostOf(node)!, true);
     for (const object of objects) {
         let bounds: Rect | undefined;
         // 无可见 Temporal 的包装器（如 div/dot）仍可把自己的源码范围映射到唯一后代
@@ -168,7 +159,7 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
             if (!(node instanceof ASTFunctionNode)) continue;
             if (visualAsts.has(node)) continue;
             const regions = ancestorRegions.get(node);
-            bounds ??= getLayoutBounds(object, true);
+            bounds ??= boundsOf(object);
             if (regions) regions.push(bounds);
             else ancestorRegions.set(node, [bounds]);
         }
@@ -186,7 +177,7 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         }
         hitTargets.push({
             span,
-            regions: [getLayoutBounds(object, true)],
+            regions: [boundsOf(object)],
             kind: "object",
             scoreTime: playbackScoreTime(object),
         });

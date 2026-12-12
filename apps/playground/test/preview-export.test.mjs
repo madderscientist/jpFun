@@ -40,14 +40,14 @@ test("bitmap export downloads each completed page before encoding the next", asy
     const layout = compileScore(source).layout;
     assert.ok(layout.pages.length > 1);
     let paints = 0;
-    for (const node of layout.objects) {
+    for (const { node } of layout.hosts) {
         const paint = node.paint.bind(node);
-        node.paint = painter => { paints++; paint(painter); };
+        node.paint = (host, painter) => { paints++; paint(host, painter); };
     }
     const pages = recordLayoutPages(layout);
     const commands = pages.map(page => structuredClone(page.recording.commands));
     const operation = downloadBitmapPages(pages, "png", 192, "my.score");
-    assert.equal(paints, layout.objects.length);
+    assert.equal(paints, layout.hosts.length);
     assert.equal(canvases.length, 1);
     assert.equal(events.filter(event => event[0] === "download").length, 0);
     for (let index = 0; index < layout.pages.length; index++) {
@@ -60,7 +60,7 @@ test("bitmap export downloads each completed page before encoding the next", asy
     }
     await operation;
     assert.deepEqual(canvases.map(canvas => [canvas.width, canvas.height]), [[1, 1]]);
-    assert.equal(paints, layout.objects.length);
+    assert.equal(paints, layout.hosts.length);
     assert.deepEqual(pages.map(page => page.recording.commands), commands);
     assert.ok(!events.some(event => event[0] === "fillRect"));
     assert.deepEqual(events.filter(event => event[0] === "translate"), layout.pages.map(page => ["translate", -page.bounds.x, -page.bounds.y]));
@@ -87,7 +87,7 @@ test("SVG export and print reuse the preview instructions without repainting the
     const transparent = renderLayoutPagesToSvg(layout);
     const white = renderLayoutPagesToSvg(layout, { background: "#ffffff" });
     const pages = recordLayoutPages(layout);
-    for (const node of layout.objects) {
+    for (const { node } of layout.hosts) {
         node.paint = () => { throw new Error("Layout must not be painted again"); };
     }
     for (const attachment of layout.attachments) {

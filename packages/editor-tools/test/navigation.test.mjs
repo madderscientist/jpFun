@@ -26,12 +26,12 @@ test("休止普通主体覆盖整条图形的命中和起播，隐藏边界不�
     const source = "@meter(4,4) | @rest(3) |";
     const compiled = compileScore(source);
     assert.deepEqual(compiled.diagnostics, []);
-    const rest = compiled.layout.objects.find(node => node.ast.callName === "rest");
+    const rest = compiled.layout.hosts.find(host => host.node.ast.callName === "rest");
     const navigation = createPreviewNavigationMap(compiled);
     for (const ratio of [0.1, 0.5, 0.9]) {
         const hit = previewHitAt(navigation, rest.box.x + rest.box.w * ratio, rest.box.y + rest.box.visualAxis, 0);
         assert.equal(hit.target.kind, "object");
-        assert.deepEqual(hit.target.span, rest.ast.sourceSpan);
+        assert.deepEqual(hit.target.span, rest.node.ast.sourceSpan);
         assert.equal(hit.target.scoreTime, 0);
     }
     const region = playbackRegionAt(navigation, 1);
