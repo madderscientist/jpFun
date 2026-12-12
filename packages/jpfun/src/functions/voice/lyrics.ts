@@ -318,10 +318,11 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
             let bottom = bounds.y + bounds.h;
             let owner = target.track;
             for (const frame of this.frames) {
+                // 背景框先于歌词测量，查不到说明被记谱法丢弃
+                const regions = context.getAttachmentOccupancy(frame);
+                if (!regions) continue;
                 const box = context.getAttachmentBox(frame);
                 if (box.x + box.w < bounds.x || box.x > bounds.x + bounds.w || box.y + box.h <= bottom) continue;
-                const regions = context.getAttachmentOccupancy(frame);
-                if (!regions) throw new Error("Layout attachment dependency has not been measured");
                 const tracks = regions.filter(region => region.line === line);
                 if (regions.some(region => region.line !== undefined) && tracks.length === 0) continue;
                 bottom = box.y + box.h;

@@ -89,6 +89,7 @@ export {
 export * from "./layout/engine.js";
 export { getLayoutBounds, prepareLayoutHost, unionLayoutBoxes } from "./layout/host.js";
 export { layoutLocalSequence } from "./layout/horizontal.js";
+export { hookHost, type AttachmentPainter, type Notation, type NotationFactory } from "./layout/notation.js";
 export * from "./layout/lineBreak.js";
 export * from "./layout/path.js";
 export * from "./layout/range.js";

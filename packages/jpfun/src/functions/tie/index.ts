@@ -4,13 +4,15 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import { pathBounds } from "../../layout/path.js";
 import { getLayoutBounds } from "../../layout/host.js";
+import { hookHost } from "../../layout/notation.js";
 import { lineEntryX, lineRightX } from "../../layout/range.js";
 import type {
     AttachmentLayoutContext,
     LayoutAttachment,
-    LayoutDecoration,
+    LayoutDecorationSpace,
     LayoutHost,
     LayoutPoint,
+    LayoutPrepareContext,
     Rect,
 } from "../../layout/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -21,9 +23,9 @@ import type {
 } from "../../playback/types.js";
 import type { Track } from "../../lowering/track.js";
 
-/** lowering 时挂在连音线端点上：各连音线的最大弧高，播放也借此只索引端点 */
-const TIE_PEAK = Symbol("tie.peak");
-type TieEndpoint = TemporalNodeBase & { [TIE_PEAK]?: number };
+/** lowering 时标记连音线端点，播放只索引它们 */
+const TIE_ENDPOINT = Symbol("tie.endpoint");
+type TieEndpoint = TemporalNodeBase & { [TIE_ENDPOINT]?: true };
 const TIE_NOTES = Symbol("tie.notes");
 
 function endpointNotes(
@@ -35,7 +37,7 @@ function endpointNotes(
         index = context[TIE_NOTES] = new Map();
         for (const note of context.notes) {
             for (const { node } of note.origins) {
-                if (!(TIE_PEAK in node)) continue;
+                if (!(TIE_ENDPOINT in node)) continue;
                 const group = index.get(node);
                 if (group) group.push(note);
                 else index.set(node, [note]);
@@ -134,16 +136,25 @@ interface TieSegment extends Rect {
 
 /**
  * 端点上方的纯留白：没有 paint，以实现 tie 的避让效果，且 box 会忽略纯留白
- * 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度
+ * 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度；同一端点上的各条连音线共用一份，取最高
  */
-function tieClearance({ box, ports, size }: LayoutHost, peak: number): LayoutDecoration {
+function reserveTieClearance(host: LayoutHost, peak: number, context: LayoutPrepareContext) {
+    const { box, ports, size } = host;
     const left = ports["body.left"]?.x ?? 0;
     const right = ports["body.right"]?.x ?? box.w;
     const halfWidth = Math.max(0, box.anchor - left, right - box.anchor);
     const u = Math.min(0.5, halfWidth / (size * AUTO_SPAN_RATIO));
     let t = Math.min(0.5, u / 0.75);
     for (let i = 0; i < 2; i++) t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
-    return { above: { order: 200, height: size * 0.1 + 4 * t * (1 - t) * peak } };
+    const height = size * 0.1 + 4 * t * (1 - t) * peak;
+    const spaces = context.scratch(TieLayoutAttachment, () => new Map<LayoutHost, LayoutDecorationSpace>());
+    const shared = spaces.get(host);
+    if (shared) shared.height = Math.max(shared.height!, height);
+    else {
+        const above = { order: 200, height };
+        spaces.set(host, above);
+        host.decorations.push({ above });
+    }
 }
 
 class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
@@ -162,15 +173,9 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         // 跨轨弧线必然穿过两轨之间，加高端点留空只会撑开轨距，因此只有同轨连音线按显式弧高留空
         const fixed = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
         for (const endpoint of endPoints as TieEndpoint[]) {
-            const peak = endpoint[TIE_PEAK];
-            endpoint[TIE_PEAK] = Math.max(peak ?? 0, fixed || sizeOf(endpoint) * AUTO_HEIGHT_RATIO);
-            // 端点上的各连音线只由第一条包装留白，弧高在排版时读取最终的最大值
-            if (peak !== undefined) continue;
-            const prepare = endpoint.prepareLayout!;
-            endpoint.prepareLayout = (host, context) => {
-                prepare.call(endpoint, host, context);
-                host.decorations.push(tieClearance(host, endpoint[TIE_PEAK]!));
-            };
+            endpoint[TIE_ENDPOINT] = true;
+            const peak = fixed || sizeOf(endpoint) * AUTO_HEIGHT_RATIO;
+            hookHost(endpoint, "prepareLayout", (host, context) => reserveTieClearance(host, peak, context), this);
         }
         this.size = Math.max(...endPoints.map(sizeOf));
         this.thickness = Math.max(1.2, this.size * THICKNESS_RATIO);

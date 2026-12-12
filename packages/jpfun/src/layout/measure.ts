@@ -3,6 +3,7 @@ import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { LoweringResult } from "../lowering/types.js";
 import { TranslatingPainter } from "../render/translate.js";
 import { getLayoutBounds, hostSpan, unionLayoutBoxes } from "./host.js";
+import type { AttachmentPainter } from "./notation.js";
 import { rangeColumns, resolveRange, type QueryLine } from "./range.js";
 import { isLayoutAttachment } from "./types.js";
 import type {
@@ -26,6 +27,8 @@ export interface AttachmentDomain {
     views: readonly QueryLine[];
     /** 子域的私有轨归入外层可见的轨 */
     lift: (track: Track) => Track;
+    /** 本轮记谱法下附件的画法 */
+    painterOf: (attachment: LayoutAttachment) => AttachmentPainter;
 }
 
 export type BaseAttachmentContext = Omit<AttachmentLayoutContext, "getAttachmentBox" | "getAttachmentOccupancy" | "getRangeExtents" | "getHorizontalExtents" | "getContentBounds">;
@@ -86,7 +89,7 @@ export function placeAndMeasure(
     const reserved: Overhangs = [];
     let context = place(reserved);
     const measure = (layoutOnly: boolean, reserve?: Overhangs) =>
-        measureAttachmentPass(attachments, context, domain.lift, lookup, layoutOnly, reserve);
+        measureAttachmentPass(attachments, context, domain, lookup, layoutOnly, reserve);
     let measured = measure(layoutOnly, reserved);
     while (measured.grew) {
         const before = context.pages;
@@ -147,7 +150,7 @@ function displace(hosts: readonly LayoutHost[]) {
 function measureAttachmentPass(
     attachments: readonly LayoutAttachment[],
     baseContext: BaseAttachmentContext,
-    lift: (track: Track) => Track,
+    { lift, painterOf }: AttachmentDomain,
     lookup: AttachmentLookup,
     layoutOnly: boolean,
     reserved?: Overhangs,
@@ -232,7 +235,7 @@ function measureAttachmentPass(
             }
             for (const attachment of content.attachments) {
                 if (!isLayoutAttachment(attachment)) continue;
-                // 端点越出本域的关系交给外层测量，此时还没有几何
+                // 端点越出本域的关系交给外层测量，此时还没有几何；被记谱法丢弃的不在本域
                 const resolved = resolveAttachment(attachment);
                 if (!resolved && !attachments.includes(attachment)) continue;
                 if (!resolved) throw new Error("Layout attachment dependency has not been measured");
@@ -247,7 +250,7 @@ function measureAttachmentPass(
 
     let grew = false;
     const items = attachments.map(attachment => {
-        let geometry = attachment.createGeometry(context);
+        let geometry = painterOf(attachment).createGeometry(context);
         if (!layoutOnly && isDisplaced(attachment)) {
             geometry = translateGeometry(geometry, attachment.placementOffset!.x, attachment.placementOffset!.y);
         }

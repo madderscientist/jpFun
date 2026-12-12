@@ -1,5 +1,6 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
+import { hookHost } from "../../layout/notation.js";
 import type { AttachmentLayoutContext, Extent, HorizontalLineView, LayoutAttachment, LayoutPrepareContext, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { MeasureFn, Track } from "../../lowering/track.js";
@@ -340,13 +341,11 @@ class VoicesBraceAttachment implements LayoutAttachment {
         private readonly ast: VoicesNode,
         private readonly connections: readonly VoiceConnection[],
     ) {
-        // 包装首个声部名的横向准备，在它占列的行里为组名留出左侧空间
+        // 在首个声部名占列的行里为组名留出左侧空间
         const [first] = endPoints;
-        const prepare = first.prepareHorizontal;
-        first.prepareHorizontal = (host, line, context) => {
-            prepare?.call(first, host, line, context);
+        hookHost(first, "prepareHorizontal", (_, line, context) => {
             if (line.columnOf(first) >= 0) this.prepareLine(line, context);
-        };
+        }, this);
     }
 
     /** 声部名都已定宽：测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位 */

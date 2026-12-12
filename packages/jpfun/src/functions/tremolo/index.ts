@@ -1,5 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
+import { hookHost } from "../../layout/notation.js";
 import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -199,13 +200,11 @@ class TremoloAttachment implements LayoutAttachment {
     ) {
         const isSingle = nodes.length === 1 || isDash(nodes[1]);
         this.endPoints = isSingle ? [nodes.at(-1)!] : [nodes[0], nodes[1]];
-        // 包装首端点的横向准备，在它占列的行里注册震音所需的间距
+        // 在首端点占列的行里注册震音所需的间距
         const [first] = this.endPoints;
-        const prepare = first.prepareHorizontal;
-        first.prepareHorizontal = (host, line, context) => {
-            prepare?.call(first, host, line, context);
+        hookHost(first, "prepareHorizontal", (_, line, context) => {
             if (line.columnOf(first) >= 0) this.prepareLine(line, context);
-        };
+        }, this);
     }
 
     finalize() {

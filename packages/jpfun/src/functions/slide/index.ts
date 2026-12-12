@@ -1,4 +1,5 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
+import { hookHost } from "../../layout/notation.js";
 import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutHost } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -98,10 +99,8 @@ class SlideAttachment implements LayoutAttachment {
 
     constructor(node: TemporalNodeBase, private readonly owner: SlideNode) {
         this.endPoints = [node];
-        // 包装宿主的横向准备，在宿主占列的行里为滑音线留出横向空间
-        const prepare = node.prepareHorizontal;
-        node.prepareHorizontal = (host, line, context) => {
-            prepare?.call(node, host, line, context);
+        // 在宿主占列的行里为滑音线留出横向空间
+        hookHost(node, "prepareHorizontal", (host, line) => {
             const pre = owner.side === "pre";
             const edge = pre ? "WL" : "WR";
             const inset = pre ? host.box.anchor : host.box.w - host.box.anchor;
@@ -112,7 +111,7 @@ class SlideAttachment implements LayoutAttachment {
                     if (element.box === host.box) element[edge] = Math.max(element[edge], space);
                 }
             });
-        };
+        }, this);
     }
 
     createGeometry({ lineOf, hostOf }: AttachmentLayoutContext) {

@@ -46,7 +46,11 @@ interface SubdomainItem {
  * 内容附件跟随声明位置，关系附件跟随端点；内层子域先准备，因此先认领。
  * 认领的附件保留块内几何，外层经 lookup 取得随块平移后的结果。
  */
-export function createSubdomains(attachments: readonly LayoutAttachment[], displaced: readonly TemporalNodeBase[]) {
+export function createSubdomains(
+    attachments: readonly LayoutAttachment[],
+    displaced: readonly TemporalNodeBase[],
+    painterOf: AttachmentDomain["painterOf"],
+) {
     const order = new Map(attachments.map((attachment, index) => [attachment, index]));
     const relations = groupRelations(attachments);
     const items = new Map<LayoutAttachment, SubdomainItem>();
@@ -73,7 +77,8 @@ export function createSubdomains(attachments: readonly LayoutAttachment[], displ
             }
             return false;
         };
-        const own = declared.filter(isLayoutAttachment).filter(attachment => !attachment.endPoints?.length);
+        // 被记谱法丢弃的附件不在 order 中
+        const own = declared.filter(isLayoutAttachment).filter(attachment => !attachment.endPoints?.length && order.has(attachment));
         for (const relation of relations.get(owner) ?? []) {
             if (!items.has(relation) && relation.endPoints!.every(within)) own.push(relation);
         }
@@ -81,7 +86,7 @@ export function createSubdomains(attachments: readonly LayoutAttachment[], displ
         const nodes = displaced.filter(within);
         const layoutOnly = nodes.length > 0 || own.some(isDisplaced) || displacedBlocks.some(within);
         if (layoutOnly) displacedBlocks.push(owner);
-        const block = layoutSubdomainBlock(members, line, root, own, context, lookup,
+        const block = layoutSubdomainBlock(members, line, root, own, context, lookup, painterOf,
             { hosts: nodes.map(context.hostOf), layoutOnly });
         own.forEach((attachment, index) => items.set(attachment, block.items[index]));
         return { width: block.width, height: block.height, positions: block.positions };
@@ -103,12 +108,13 @@ function layoutSubdomainBlock(
     attachments: readonly LayoutAttachment[],
     context: LayoutPrepareContext,
     lookup: AttachmentLookup,
+    painterOf: AttachmentDomain["painterOf"],
     displacement: Displacement,
 ): { width: number; height: number; positions: LayoutPoint[]; items: SubdomainItem[] } {
     const { view } = line;
     const views: HorizontalLineView[] = [];
     views[view.index] = view;
-    for (const attachment of attachments) attachment.prepareHorizontal?.(views, context);
+    for (const attachment of attachments) painterOf(attachment).prepareHorizontal?.(views, context);
     const width = placeLocalLine(line);
 
     const hostExtents = new Map<Track, Extent>();
@@ -117,7 +123,7 @@ function layoutSubdomainBlock(
         includeHostExtent(hostExtents, member);
         gap = Math.max(gap, member.size * ROW_GAP_RATIO);
     }
-    const domain: AttachmentDomain = { hostExtents: i => i === view.index ? hostExtents : undefined, views, lift: liftInto(root) };
+    const domain: AttachmentDomain = { hostExtents: i => i === view.index ? hostExtents : undefined, views, lift: liftInto(root), painterOf };
 
     const positions = members.map(member => ({ x: member.box.x, y: 0 }));
     let solved!: VerticalSolution;

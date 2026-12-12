@@ -13,10 +13,10 @@ import {
     type BaseAttachmentContext,
     type Overhangs,
 } from "./measure.js";
+import { bindNotation, type NotationFactory } from "./notation.js";
 import { paginateLayoutLines, PageLayoutError, splitLayoutLines, type DocumentLayoutPage } from "./page.js";
 import { liftInto } from "./range.js";
 import { createSubdomains } from "./subdomain.js";
-import { isLayoutAttachment } from "./types.js";
 import type { HorizontalSolver, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
 import { includeHostExtent, ROW_GAP_RATIO, solveVerticalAxes } from "./vertical.js";
 
@@ -24,6 +24,7 @@ export interface DocumentLayoutOptions {
     rowGap?: number;            // 强制覆盖每行的轨道间距；缺省按该行最大字号推导
     horizontalOnly?: boolean | "natural"; // 只做横排，natural 不施加页宽约束
     solver?: HorizontalSolver;  // 横向求解算法，默认 solveSpring
+    notation?: NotationFactory; // 记谱法；缺省为节点与附件自带的简谱画法
 }
 
 export interface DocumentLayoutResult {
@@ -48,6 +49,8 @@ export function layoutDocument(
     resources: LayoutResources,
     options: DocumentLayoutOptions = {},
 ): DocumentLayoutResult {
+    const { hostPainter, attachmentPainter, decorationHandlers, attachments: layoutAttachments }
+        = bindNotation(result, resources.decorationHandlers, options.notation);
     const hosts = new Map<TemporalNodeBase, LayoutHost>();
     let prepared = false;
     const hostOf = (node: TemporalNodeBase) => {
@@ -55,7 +58,7 @@ export function layoutDocument(
         if (!host) {
             // 准备阶段之后的新主体没有尺寸，几何会静默落在原点
             if (prepared) throw new Error(`Layout host requested for unprepared node "${node.kind}"`);
-            hosts.set(node, host = createHost(node));
+            hosts.set(node, host = createHost(node, hostPainter(node)));
         }
         return host;
     };
@@ -66,13 +69,13 @@ export function layoutDocument(
         return scratches.get(owner) as T;
     };
     const { lines, lineOf } = splitLayoutLines(result, hostOf);
-    const layoutAttachments = result.attachments.filter(isLayoutAttachment);
     const lift = liftInto(result.rootTrack);
     const displaced = collectDisplaced(result);
     // 子域在主体准备时就排版完毕；它认领的附件保留块内几何，随块平移
-    const subdomains = createSubdomains(layoutAttachments, displaced);
+    const subdomains = createSubdomains(layoutAttachments, displaced, attachmentPainter);
     const context: LayoutPrepareContext = {
         ...resources,
+        decorationHandlers,
         lineOf,
         hostOf,
         scratch,
@@ -96,7 +99,7 @@ export function layoutDocument(
     // 2. 横向弹簧布局，得到 box.x；两个显式页首之间的行共用版心宽度并对齐小节线
     const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, context));
     const views = horizontal.map(line => line.view);
-    for (const attachment of documentAttachments) attachment.prepareHorizontal?.(views, context);
+    for (const attachment of documentAttachments) attachmentPainter(attachment).prepareHorizontal?.(views, context);
     if (options.horizontalOnly === "natural") {
         for (const line of horizontal) line.layout(Infinity);
     } else {
@@ -138,7 +141,7 @@ export function layoutDocument(
         documentGap = Math.max(documentGap, gap);
         return gap;
     });
-    const domain: AttachmentDomain = { hostExtents: i => hostExtents[i], views, lift };
+    const domain: AttachmentDomain = { hostExtents: i => hostExtents[i], views, lift, painterOf: attachmentPainter };
     let pages: DocumentLayoutPage[] = [];
     const measureLine = (i: number, extra?: Map<Track, Extent>) => {
         const line = lines[i];

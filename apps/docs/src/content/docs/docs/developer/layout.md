@@ -26,9 +26,20 @@ sidebar: { order: 5 }
 
 **Lowering 结果在布局期只读，几何归本轮布局所有。** 每次 `layoutDocument` 为每个可见节点新建一个主体 `LayoutHost`：盒子、弹簧、端口、装饰和本轮私有数据 `data` 都在主体上。结果的 `hosts` 是正文顶层主体，`hostOf(node)` 查任意节点（含折叠成员）在本轮的主体。主体只在准备阶段创建，之后查询未参与排版的节点会抛错。因此同一份 lowering 可以反复排版，多份结果互不影响。
 
-实现了 `prepareLayout` 的节点才可见，并且是自己主体的缺省画法：引擎以 `host.painter` 调用 `prepareLayout(host, ctx)`、`finalizeLayout`、`prepareHorizontal(host, line, ctx)`、`onPlaced(host)` 与 `paint(host, painter)`。需要改变别的节点排版的函数（如 tie 留白、slide 让出横向空间、`@adjust` 增减尺寸）在 Lowering 时包装目标节点的这些方法，先调用原方法再追加自己的行为。本轮中间量写进 `host.data`；多个主体或附件共享的中间量用 `ctx.scratch(owner, init)`，排版结束即丢弃。节点和附件上只保存 Lowering 冻结的语义，不缓存任何布局结果。
+实现了 `prepareLayout` 的节点才可见，并且是自己主体的缺省画法：引擎以 `host.painter` 调用 `prepareLayout(host, ctx)`、`finalizeLayout`、`prepareHorizontal(host, line, ctx)`、`onPlaced(host)` 与 `paint(host, painter)`。需要改变别的节点排版的函数（如 tie 留白、slide 让出横向空间、`@adjust` 增减尺寸）在 Lowering 时用 `hookHost(node, key, run, owner?)` 给目标节点的主体追加行为：钩子在画法的同名方法之后执行，不论本轮由哪种记谱法负责这个节点；登记它的附件 `owner` 被记谱法替换或丢弃时，钩子随之失效。本轮中间量写进 `host.data`；多个主体或附件共享的中间量用 `ctx.scratch(owner, init)`，排版结束即丢弃。节点和附件上只保存 Lowering 冻结的语义，不缓存任何布局结果。
 
 `@div`、`@dot` 等函数修饰的语义留在节点的 `addon` 上，复合体（`up`、`grace`、`arpeggio`）也不例外。本轮由主体的 `host.addon` 交给装饰处理器生成装饰；复合体画法在准备成员前把它转交给宿主成员，减时线因此画在宿主数字下方。
+
+## 记谱法
+
+节点、附件与装饰处理器自带的画法就是简谱。选项 `notation` 传入工厂 `(lowering) => Notation`，每次排版调用一次，返回的对象覆盖默认画法，闭包就是本轮状态。未覆盖的部分沿用默认，同一份 lowering 因此可以按不同记谱法各排一次：
+
+| 成员 | 作用 |
+| --- | --- |
+| `host(node)` | 主体画法，返回 `undefined` 沿用节点。接管复合体时仍用 `ctx.hostOf` 为成员建主体，成员的画法同样经过这里，成员上的关系与钩子照常工作 |
+| `relation(attachment)` | 附件画法 `{ createGeometry, prepareHorizontal? }`，返回 `undefined` 沿用附件，`null` 表示不画。端点、平移、测量顺序都留在附件上，`getAttachmentBox`、`getContentBounds` 等依赖它的查询读到新几何 |
+| `decorations` | 按 addon 键覆盖装饰处理器，`null` 表示不画，如 `{ "@div": null }` |
+| `attachments` | 记谱法自己的附件（如谱线），先于文档附件测量，后者因此能避让它们 |
 
 ## 几何模型
 
@@ -111,4 +122,4 @@ sidebar: { order: 5 }
 
 附件只在所属域的行视图上注册横向约束，因此倚音内的显式连梁也按本轨列序校验。正文查询折叠端点时沿 `foldedInto` 找本域的宿主，不会深入另一块倚音。
 
-源码入口：[布局调度](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/engine.ts)、[布局接口](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/types.ts)；按阶段依次为[主体准备](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/host.ts)、[横向](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/horizontal.ts)、[纵向](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/vertical.ts)、[附件测量](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/measure.ts)、[子域](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/subdomain.ts)、[分行与分页](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/page.ts)，另有[范围查询](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/range.ts)。绘制阶段见[渲染后端](../render/)。
+源码入口：[布局调度](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/engine.ts)、[布局接口](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/types.ts)、[记谱法与主体钩子](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/notation.ts)；按阶段依次为[主体准备](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/host.ts)、[横向](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/horizontal.ts)、[纵向](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/vertical.ts)、[附件测量](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/measure.ts)、[子域](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/subdomain.ts)、[分行与分页](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/page.ts)，另有[范围查询](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/layout/range.ts)。绘制阶段见[渲染后端](../render/)。

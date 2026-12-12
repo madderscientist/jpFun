@@ -4,6 +4,7 @@ import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
 import type { TemporalNodeBase } from "../temporal.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { layoutHorizontalRegion } from "../../layout/model.js";
+import { hookHost } from "../../layout/notation.js";
 import {
     isLayoutAttachment,
     type AttachmentLayoutContext,
@@ -118,23 +119,19 @@ class BoxLayoutAttachment implements LayoutAttachment {
     ) {
         const [first] = content.nodes;
         if (!first) return;
-        // 后测关系可能超出主体，只有已内含的嵌套框能提前预留完整空间：包装单主体的准备，在它上下留白
+        // 后测关系可能超出主体，只有已内含的嵌套框能提前预留完整空间：在单主体上下留白
         if (content.nodes.length === 1 && content.attachments.every(attachment =>
             attachment instanceof BoxLayoutAttachment && attachment.reservedHost === first)) {
             this.reservedHost = first;
-            const prepare = first.prepareLayout!;
-            first.prepareLayout = (host, context) => {
-                prepare.call(first, host, context);
+            hookHost(first, "prepareLayout", host => {
                 const space = { order: Infinity, height: Math.max(0, owner.padding + owner.stroke / 2) };
                 host.decorations.push({ above: space, below: space });
-            };
+            }, this);
         }
-        // 包装首成员的横向准备，在它占列的行里注册留白与定宽约束
-        const prepareHorizontal = first.prepareHorizontal;
-        first.prepareHorizontal = (host, line, context) => {
-            prepareHorizontal?.call(first, host, line, context);
+        // 在首成员占列的行里注册留白与定宽约束
+        hookHost(first, "prepareHorizontal", (_, line, context) => {
             if (line.columnOf(first) >= 0) this.prepareLine(line, context);
-        };
+        }, this);
     }
 
     /** 只在完整包含成员的视图注册；留白和定宽共用同一个由内向外执行的 hook */

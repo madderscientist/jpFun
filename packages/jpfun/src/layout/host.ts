@@ -45,10 +45,10 @@ export function unionLayoutBoxes(target: Rect, boxes: Iterable<Rect>): boolean {
 }
 
 /** 本轮主体的初值：几何全部归零，引用字段取自节点 */
-export function createHost(node: TemporalNodeBase): DecoratedHost {
+export function createHost(node: TemporalNodeBase, painter: HostPainter): DecoratedHost {
     return {
         node,
-        painter: node as HostPainter, // 只为可见节点建主体，它们都实现了 prepareLayout
+        painter,
         t: node.t,
         T: node.T,
         track: node.track,

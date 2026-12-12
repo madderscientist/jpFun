@@ -3,6 +3,7 @@ import { WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TemporalNodeBase } from "../temporal.js";
 import type { LoweringGroup } from "../../lowering/types.js";
+import { hookHost } from "../../layout/notation.js";
 import { isLayoutAttachment, type LayoutAttachment, type LayoutPoint } from "../../layout/types.js";
 
 export class AdjustNode extends ASTFunctionNode {
@@ -120,16 +121,13 @@ function addOffset(target: { placementOffset?: LayoutPoint }, dx: number, dy: nu
     target.placementOffset = { x: (offset?.x ?? 0) + dx, y: (offset?.y ?? 0) + dy };
 }
 
-/** 尺寸增量包装节点的 finalizeLayout：内层先包装，因此由内向外逐层施加，每层都先截断到不小于 0 */
+/** 尺寸增量在 finalizeLayout 之后施加：内层先登记，因此由内向外逐层施加，每层都先截断到不小于 0 */
 function resizeTemporal(node: TemporalNodeBase, dw: number, dh: number) {
     if (dw === 0 && dh === 0) return;
-    const finalize = node.finalizeLayout;
-    node.finalizeLayout = (host, context) => {
-        finalize?.call(node, host, context);
-        const { box } = host;
+    hookHost(node, "finalizeLayout", ({ box }) => {
         const width = Math.max(0, box.w + dw);
         box.anchor = box.w > 0 ? box.anchor * width / box.w : 0;
         box.w = width;
         box.h = Math.max(0, box.h + dh);
-    };
+    });
 }

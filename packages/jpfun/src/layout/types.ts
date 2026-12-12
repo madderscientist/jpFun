@@ -185,7 +185,7 @@ export interface AttachmentLayoutContext extends LayoutPrepareContext {
  */
 export interface LayoutHost<D = any> extends TimeLineEvent {
     readonly node: TemporalNodeBase;
-    /** 本轮负责准备与绘制主体的画法，缺省就是节点自身 */
+    /** 本轮负责准备与绘制主体的画法：记谱法的覆盖或节点自身，外加节点上登记的钩子 */
     readonly painter: HostPainter<D>;
     readonly size: number; // 具体视觉函数在 parse 时冻结的 px 字号
     /**
@@ -222,8 +222,8 @@ export interface LayoutHost<D = any> extends TimeLineEvent {
 /**
  * 主体画法，由引擎按 prepareLayout → 装饰排列 → finalizeLayout → prepareHorizontal → onPlaced → paint 的顺序调度
  *
- * 可见节点自身就是默认实现：节点提供语义，host 承载本轮几何。
- * 函数可以在 lowering 时包装目标节点的这些方法来追加行为，例如 tie 在 prepareLayout 后加入留白装饰。
+ * 可见节点自身就是默认实现，记谱法可以替换它：节点提供语义，host 承载本轮几何。
+ * 函数在 lowering 时用 hookHost 追加行为，例如 tie 在 prepareLayout 后加入留白装饰。
  */
 export interface HostPainter<D = any> {
     /**
@@ -285,7 +285,7 @@ export type LayoutDecorationHandler = (
 /**
  * 一次 layout 中生成并保留到 paint 阶段的装饰对象
  *
- * 实例有两种来源：prepareLayout 直接加入（含函数包装进来的，如 tie、box 的留白）；host.addon 对应的 LayoutDecorationHandler 在其后创建
+ * 实例有两种来源：prepareLayout 直接加入（含 hookHost 追加的，如 tie、box 的留白）；host.addon 对应的 LayoutDecorationHandler 在其后创建
  * 两者都在创建时就拿到了宿主，因此回调不再重复传入它；实例可以在返回前调整 host.box，例如 dot 先扩张主体宽度
  * 由引擎统一分配上下空间，place 的坐标相对主体定位矩形
  *
