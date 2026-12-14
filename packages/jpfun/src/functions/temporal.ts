@@ -61,7 +61,7 @@ export const MERGE_KEY_DEFAULT = Infinity;
  * 由 AST 节点在 lowering 阶段产生，负责得到时间、设置布局参数
  */
 export class TemporalNodeBase implements TimeLineEvent {
-    // 下面这批字段统一由 LoweringContext.initEvent 原地补全
+    // 下面这批字段统一由 LoweringContext.appendEvents 原地补全
 
     // 横向 layout 要用的三个属性
     /** 起始时间：从乐谱开头算起的记谱时间（不展开反复），单位 QN（四分音符为 1） */

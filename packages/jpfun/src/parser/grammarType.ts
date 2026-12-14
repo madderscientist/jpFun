@@ -29,16 +29,14 @@ export interface GrammarLabelNode extends GrammarNodeBase {
     label: string;
 }
 
-interface GrammarCallNodeBase extends GrammarNodeBase {
+export interface GrammarCallNodeRaw extends GrammarNodeBase, CallInfo {
     kind: "call";
-    name: string;
-}
-
-export interface GrammarCallNodeRaw extends GrammarCallNodeBase, CallInfo {
     typed: false;
 }   // 只有正规函数调用写法才会生成 GrammarCallNodeRaw
 
-export interface GrammarCallNodeTyped extends GrammarCallNodeBase {
+export interface GrammarCallNodeTyped extends GrammarNodeBase {
+    kind: "call";
+    name: string;
     typed: true;
     args: FunctionArgs;
 }

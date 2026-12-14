@@ -18,15 +18,6 @@ import {
     divLineWidth,
 } from "../div/index.js";
 
-/** 显式和自动分组共享同一个几何对象 */
-export function createBeamLayoutAttachment(
-    endPoints: TemporalNodeBase[],
-    explicit: boolean,
-    sourceSpan: SourceSpan,
-): LayoutAttachment {
-    return new BeamLayoutAttachment(endPoints, explicit, sourceSpan);
-}
-
 /** 自动连梁避开已被显式连梁占用的端点 */
 export function collectExplicitBeamEndpoints(
     attachments: readonly LoweringAttachment[],
@@ -38,7 +29,8 @@ export function collectExplicitBeamEndpoints(
     } return result;
 }
 
-class BeamLayoutAttachment implements LayoutAttachment {
+/** 显式和自动分组共享同一个几何对象 */
+export class BeamLayoutAttachment implements LayoutAttachment {
     readonly kind = "beam";
     layer = "foreground" as const;
 

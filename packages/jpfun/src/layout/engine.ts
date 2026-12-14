@@ -18,7 +18,7 @@ import { paginateLayoutLines, PageLayoutError, splitLayoutLines, type DocumentLa
 import { liftInto } from "./range.js";
 import { createSubdomains } from "./subdomain.js";
 import type { HorizontalSolver, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
-import { includeHostExtent, ROW_GAP_RATIO, solveVerticalAxes } from "./vertical.js";
+import { measureHosts, solveVerticalAxes } from "./vertical.js";
 
 export interface DocumentLayoutOptions {
     rowGap?: number;            // 强制覆盖每行的轨道间距；缺省按该行最大字号推导
@@ -83,14 +83,18 @@ export function layoutDocument(
     };
 
     // 1. 准备可见主体的固有尺寸与装饰尺寸
+    const lineHosts: LayoutHost[][] = [];
     const visible: LayoutHost[] = [];
     for (const line of lines) {
+        const hosts: LayoutHost[] = [];
         for (const column of line.columns) {
             for (const host of column) {
                 prepareLayoutHost(host, context);
+                hosts.push(host);
                 visible.push(host);
             }
         }
+        lineHosts.push(hosts);
     }
     prepared = true;
     const documentAttachments = layoutAttachments.filter(attachment => !subdomains.claimed(attachment));
@@ -109,7 +113,7 @@ export function layoutDocument(
             const regions = horizontal.slice(start, end).map(line => line.layout(width, page.fillRatio));
             alignHorizontalBars(views.slice(start, end), regions, width);
             for (let i = start; i < end; i++) {
-                for (const column of views[i].columns) for (const host of column) host.box.x += page.marginLeft;
+                for (const host of lineHosts[i]) host.box.x += page.marginLeft;
             }
         }
     }
@@ -127,30 +131,18 @@ export function layoutDocument(
     }
 
     // 3. 纵向：主体占用与轨道间距在重排间不变，附件越出的部分由 reserved 逐行追加
-    const hostExtents = lines.map(() => new Map<Track, Extent>());
+    const measured = lineHosts.map(hosts => measureHosts(hosts));
     let documentGap = 0;
-    const rowGaps = lines.map((line, i) => {
-        let gap = 0;
-        for (const column of line.columns) {
-            for (const host of column) {
-                includeHostExtent(hostExtents[i], host);
-                gap = Math.max(gap, host.size * ROW_GAP_RATIO);
-            }
-        }
-        documentGap = Math.max(documentGap, gap);
-        return gap;
-    });
-    const domain: AttachmentDomain = { hostExtents: i => hostExtents[i], views, lift, painterOf: attachmentPainter };
+    for (const line of measured) documentGap = Math.max(documentGap, line.gap);
+    const domain: AttachmentDomain = { hostExtents: i => measured[i].extents, views, lift, painterOf: attachmentPainter };
     let pages: DocumentLayoutPage[] = [];
     const measureLine = (i: number, extra?: Map<Track, Extent>) => {
         const line = lines[i];
-        const solved = solveVerticalAxes(hostExtents[i], result.rootTrack, options.rowGap ?? (rowGaps[i] || documentGap), scratch, extra);
+        const solved = solveVerticalAxes(measured[i].extents, result.rootTrack, options.rowGap ?? (measured[i].gap || documentGap), scratch, extra);
         // 行顶高出主旋律上沿（基线 - 半字高）的外扩先借用行距，再保留 minGap
         let top = Infinity;
-        for (const column of line.columns) {
-            for (const host of column) {
-                top = Math.min(top, (solved.axes.get(host.track) ?? 0) - host.size / 2);
-            }
+        for (const host of lineHosts[i]) {
+            top = Math.min(top, (solved.axes.get(host.track) ?? 0) - host.size / 2);
         }
         const { gap = 0, minGap = 0 } = line.breakBefore ?? {};
         return { ...solved, gap: Math.max(gap - (top < Infinity ? Math.max(0, top) : 0), Math.min(gap, minGap)) };
@@ -165,14 +157,11 @@ export function layoutDocument(
         } catch (error) {
             if (!(error instanceof PageLayoutError)) throw error;
             // 用溢出的元素的 span 构成 Error
-            const line = lines[error.line];
             let start = Infinity;
             let end = -Infinity;
-            for (const column of line?.columns ?? []) {
-                for (const { node } of column) {
-                    start = Math.min(start, node.ast.sourceSpan.start);
-                    end = Math.max(end, node.ast.sourceSpan.end);
-                }
+            for (const { node } of lineHosts[error.line] ?? []) {
+                start = Math.min(start, node.ast.sourceSpan.start);
+                end = Math.max(end, node.ast.sourceSpan.end);
             }
             if (Number.isFinite(start)) {
                 throw Diagnostic.error.PageOverflow(
@@ -184,8 +173,8 @@ export function layoutDocument(
             throw error;
         }
         const visualAxisOf = (line: number, track: Track) => lineTops[line] + (rows[line].axes.get(track) ?? 0);
-        lines.forEach(({ columns }, i) => {
-            for (const column of columns) for (const host of column) {
+        lineHosts.forEach((hosts, i) => {
+            for (const host of hosts) {
                 host.box.y = visualAxisOf(i, host.track) - host.box.visualAxis;
                 host.painter.onPlaced?.(host);
             }

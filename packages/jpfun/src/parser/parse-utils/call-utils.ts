@@ -43,18 +43,17 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
 
     /**
      * 按照 `key = value` 或者 `value` 的模式匹配各个token的span
-     * keepEmpty=true 用于保留 @func(,key=val) 这种情况的空参数；false 用于忽略 @func(value,) 末尾的空参数，或者无参调用
+     * 逗号前的空参数也保留（@func(,key=val)）；收尾处的空参数忽略（@func(value,) 末尾，或无参调用）
      */
-    const pushArg = (end: number, commaPos?: number, keepEmpty: boolean = false) => {
+    const pushArg = (end: number, commaPos?: number) => {
         const span = trimRange(source, lastCommaPos, end);
-        if (!keepEmpty && span.start >= span.end) return;
-        const nameSpan = equals > span.start ? trimRange(source, span.start, equals) : undefined;
-        const valueSpan = equals > span.start ? trimRange(source, equals + 1, span.end) : span;
+        if (commaPos === undefined && span.start >= span.end) return;
+        const named = equals > span.start;
         argInfo.push({
             span,
-            valueSpan,
-            nameSpan,
-            equalsSpan: equals > span.start ? { start: equals, end: equals + 1 } : undefined,
+            valueSpan: named ? trimRange(source, equals + 1, span.end) : span,
+            nameSpan: named ? trimRange(source, span.start, equals) : undefined,
+            equalsSpan: named ? { start: equals, end: equals + 1 } : undefined,
             commaSpan: commaPos === undefined ? undefined : { start: commaPos, end: commaPos + 1 },
         });
     };
@@ -84,7 +83,7 @@ export function readCall(source: string, atPos: number, end: number): CallInfo |
             return callInfo(i + 1, { start: i, end: i + 1 });
         } else if (ch === "," && parenDepth === 1 && braceDepth === 0) {
             // 在顶层小括号内遇到逗号，切分参数
-            pushArg(i, i, true);    // 即使为空也有位置信息
+            pushArg(i, i);    // 即使为空也有位置信息
             // 跳过逗号
             lastCommaPos = i + 1;
             equals = -1;

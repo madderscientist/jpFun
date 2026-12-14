@@ -20,7 +20,7 @@ import {
     type FunctionDef,
     type SourceSpan,
 } from "../ASTtypes.js";
-import { createBeamLayoutAttachment } from "../beam/layout.js";
+import { BeamLayoutAttachment } from "../beam/layout.js";
 import { DIV_ADDON_KEY } from "../div/index.js";
 
 /** 倚音相对宿主的字号比例 */
@@ -303,7 +303,7 @@ export class GraceTemporal extends TemporalNodeBase {
             grace.T.divPow2();
         }
         for (const run of graceRuns) {
-            if (run.length >= 2) ctx.addAttachment(createBeamLayoutAttachment(run, false, ast.grace.sourceSpan));
+            if (run.length >= 2) ctx.addAttachment(new BeamLayoutAttachment(run, false, ast.grace.sourceSpan));
         }
     }
 
@@ -362,8 +362,10 @@ export class GraceTemporal extends TemporalNodeBase {
      * 各记谱法的倚音画法共用它，只决定块与宿主的相对位置
      */
     layoutGraces(context: LayoutPrepareContext) {
-        if ([...this.starts.keys()].some(event => event.addon?.breakBefore))
-            throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", this.ast.grace.sourceSpan);
+        for (const event of this.starts.keys()) {
+            if (event.addon?.breakBefore)
+                throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", this.ast.grace.sourceSpan);
+        }
         const graceColumns = this.graceColumns.map(column => column.map(context.hostOf));
         const block = context.layoutSubdomain(this, graceColumns, this.root, this.attachments);
         return { graces: graceColumns.flat(), block };

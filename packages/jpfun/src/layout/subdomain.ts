@@ -1,7 +1,7 @@
-import type { Extent, Track } from "../lowering/track.js";
+import type { Track } from "../lowering/track.js";
 import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { LoweringAttachment } from "../lowering/types.js";
-import { placeLocalLine, prepareLocalLine, type LocalLine } from "./horizontal.js";
+import { placeLocalLine, prepareLocalLine } from "./horizontal.js";
 import {
     attachmentContext,
     isDisplaced,
@@ -10,7 +10,6 @@ import {
     type AttachmentDomain,
     type AttachmentItem,
     type AttachmentLookup,
-    type Displacement,
 } from "./measure.js";
 import { DEFAULT_PAGE_CONFIG } from "./page.js";
 import { liftInto } from "./range.js";
@@ -24,7 +23,7 @@ import type {
     LayoutPrepareContext,
     SubdomainLayout,
 } from "./types.js";
-import { includeHostExtent, ROW_GAP_RATIO, solveVerticalAxes, type VerticalSolution } from "./vertical.js";
+import { measureHosts, solveVerticalAxes, type VerticalSolution } from "./vertical.js";
 
 /** 块内测得的几何及当时参照成员的位置 */
 interface BlockSnapshot {
@@ -86,72 +85,42 @@ export function createSubdomains(
         const nodes = displaced.filter(within);
         const layoutOnly = nodes.length > 0 || own.some(isDisplaced) || displacedBlocks.some(within);
         if (layoutOnly) displacedBlocks.push(owner);
-        const block = layoutSubdomainBlock(members, line, root, own, context, lookup, painterOf,
-            { hosts: nodes.map(context.hostOf), layoutOnly });
-        own.forEach((attachment, index) => items.set(attachment, block.items[index]));
-        return { width: block.width, height: block.height, positions: block.positions };
+
+        // 按正文规则排版：沿 root 的 Track 树求轴放置，按登记顺序测量附件，按需重排，最后施加块内的后置平移
+        const { view } = line;
+        const views: HorizontalLineView[] = [];
+        views[view.index] = view;
+        for (const attachment of own) painterOf(attachment).prepareHorizontal?.(views, context);
+        const width = placeLocalLine(line);
+        const { extents, gap } = measureHosts(members);
+        const domain: AttachmentDomain = { hostExtents: i => i === view.index ? extents : undefined, views, lift: liftInto(root), painterOf };
+        // 放置时写入的块内布局位置，不含后置平移
+        const positions = members.map(member => ({ x: member.box.x, y: 0 }));
+        let solved!: VerticalSolution;
+        const localPage = { ...DEFAULT_PAGE_CONFIG, width, marginLeft: 0, marginRight: 0 };
+        const blockContext = attachmentContext(context, domain, { pageOfLine: () => localPage, pages: [] },
+            (_line, track) => solved.axes.get(track) ?? 0);
+        const measured = placeAndMeasure(domain, reserved => {
+            solved = solveVerticalAxes(extents, root, gap, context.scratch, reserved[view.index]);
+            members.forEach((member, index) => {
+                member.box.y = positions[index].y = solved.axes.get(member.track)! - member.box.visualAxis;
+                member.painter.onPlaced?.(member);
+            });
+            return blockContext;
+        }, own, lookup, { hosts: nodes.map(context.hostOf), layoutOnly }, true);
+
+        // 以首个成员为参照：布局快照就是它的块内位置，绘制快照取平移后的位置
+        const reference = members[0];
+        const painted = { x: reference.box.x, y: reference.box.y };
+        own.forEach((attachment, index) => {
+            const paint = { geometry: measured.items[index].geometry, position: painted };
+            const layout = measured.layoutItems ? { geometry: measured.layoutItems[index].geometry, position: positions[0] } : paint;
+            items.set(attachment, { reference, paint, layout });
+        });
+        return { width, height: solved.height, positions };
     }
 
     return { layout, lookup, claimed: (attachment: LayoutAttachment) => items.has(attachment) };
-}
-
-/**
- * 按正文规则排版子域，坐标以块的左上角为原点
- *
- * 与正文行共用 placeAndMeasure：沿 root 的 Track 树求轴放置，按登记顺序测量附件，
- * 附件扩张占用时按需重排，最后施加块内的后置平移。positions 是放置时写入的块内布局位置，不含后置平移
- */
-function layoutSubdomainBlock(
-    members: readonly LayoutHost[],
-    line: LocalLine,
-    root: Track,
-    attachments: readonly LayoutAttachment[],
-    context: LayoutPrepareContext,
-    lookup: AttachmentLookup,
-    painterOf: AttachmentDomain["painterOf"],
-    displacement: Displacement,
-): { width: number; height: number; positions: LayoutPoint[]; items: SubdomainItem[] } {
-    const { view } = line;
-    const views: HorizontalLineView[] = [];
-    views[view.index] = view;
-    for (const attachment of attachments) painterOf(attachment).prepareHorizontal?.(views, context);
-    const width = placeLocalLine(line);
-
-    const hostExtents = new Map<Track, Extent>();
-    let gap = 0;
-    for (const member of members) {
-        includeHostExtent(hostExtents, member);
-        gap = Math.max(gap, member.size * ROW_GAP_RATIO);
-    }
-    const domain: AttachmentDomain = { hostExtents: i => i === view.index ? hostExtents : undefined, views, lift: liftInto(root), painterOf };
-
-    const positions = members.map(member => ({ x: member.box.x, y: 0 }));
-    let solved!: VerticalSolution;
-    const localPage = { ...DEFAULT_PAGE_CONFIG, width, marginLeft: 0, marginRight: 0 };
-    const blockContext = attachmentContext(context, domain, { pageOfLine: () => localPage, pages: [] },
-        (_line, track) => solved.axes.get(track) ?? 0);
-    const { items, layoutItems } = placeAndMeasure(domain, reserved => {
-        solved = solveVerticalAxes(hostExtents, root, gap, context.scratch, reserved[view.index]);
-        members.forEach((member, index) => {
-            member.box.y = positions[index].y = solved.axes.get(member.track)! - member.box.visualAxis;
-            member.painter.onPlaced?.(member);
-        });
-        return blockContext;
-    }, attachments, lookup, displacement, true);
-
-    // 以首个成员为参照：布局快照就是它的块内位置，绘制快照取平移后的位置
-    const reference = members[0];
-    const painted = { x: reference.box.x, y: reference.box.y };
-    return {
-        width,
-        height: solved.height,
-        positions,
-        items: items.map(({ geometry }, index) => {
-            const paint = { geometry, position: painted };
-            const layout = layoutItems ? { geometry: layoutItems[index].geometry, position: positions[0] } : paint;
-            return { reference, paint, layout };
-        }),
-    };
 }
 
 /**

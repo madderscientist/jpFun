@@ -109,23 +109,11 @@ function stretch({ springConfig }: LayoutHost, side: "L" | "R") {
 class HeadBoundaryTemporal extends TemporalNodeBase {
     declare ast: HeadSlotNode;
     members: TemporalNodeBase[] = [];
-    slots: { ast: HeadSlotNode; start: HeadBoundaryTemporal; end: HeadBoundaryTemporal }[] = [];
+    slots: { start: HeadBoundaryTemporal; end: HeadBoundaryTemporal }[] = [];
 
     constructor(ast: HeadSlotNode) {
         super();
         this.ast = ast;
-    }
-
-    validateDuration() {
-        for (const node of this.members) {
-            if (!node.T.isZero()) {
-                throw new ErrorDiagnostic(
-                    "E_HEAD_NONZERO_DURATION",
-                    "@head 的内容必须全部为零时长",
-                    node.ast.sourceSpan,
-                );
-            }
-        }
     }
 
     /** 边界零尺寸；首边界顺带取得整块 Head 的本轮主体 */
@@ -136,17 +124,6 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
             slots: this.slots.map(slot => ({ start: hostOf(slot.start), end: hostOf(slot.end) })),
             aligned: false,
         };
-    }
-
-    override prepareHorizontal({ data }: LayoutHost<HeadLayout>, line: HorizontalLineView) {
-        // 只由第一个边界协调一次整块 Head，避免六个边界重复改弹簧
-        if (this.slots.length > 0) this.prepareHead(data, line);
-    }
-
-    override onPlaced({ data }: LayoutHost<HeadLayout>) {
-        if (this.slots.length === 0 || data.aligned) return;
-        data.aligned = true;
-        this.alignHead(data);
     }
 
     onTemporal(node: TemporalNodeBase) { this.members.push(node); }
@@ -193,13 +170,15 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         };
     }
 
-    private prepareHead({ slots }: HeadLayout, line: HorizontalLineView) {
+    override prepareHorizontal({ data }: LayoutHost<HeadLayout>, line: HorizontalLineView) {
+        // 只由第一个边界协调一次整块 Head，避免六个边界重复改弹簧
+        if (this.slots.length === 0) return;
         const boundary = this.members.find(node => node.addon?.breakBefore);
         if (boundary) throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内部不能换行或换页；第一层内容已经表示视觉行", boundary.ast.sourceSpan);
         if (this.members.some(node => node.visual && line.lineOf(node) !== line.index)) {
             throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内容不能跨谱面行", this.ast.owner.sourceSpan);
         }
-        const [left, center, right] = slots;
+        const [left, center, right] = data.slots;
         // 最外侧不受墙的推力，两个点才能落在纸面边缘
         left.start.springConfig.alpha_L = 0;
         right.end.springConfig.alpha_R = 0;
@@ -211,7 +190,10 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         });
     }
 
-    private alignHead({ members, slots }: HeadLayout) {
+    override onPlaced({ data }: LayoutHost<HeadLayout>) {
+        if (this.slots.length === 0 || data.aligned) return;
+        data.aligned = true;
+        const { members, slots } = data;
         // 全局列已经完成求解；这里不改 TimeColumn，只覆盖 left/right 主体的最终 box.x
         // center 不参与后置重排，继续使用全局列坐标
         const cells = new Map<ASTNodeBase, LayoutHost[]>();
@@ -222,9 +204,9 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
             if (hosts) hosts.push(member);
             else cells.set(cell, [member]);
         }
-        const [left, , right] = this.slots;
-        this.packRows(left.ast, slots[0].start.box.x, cells);
-        this.packRows(right.ast, slots[2].end.box.x, cells);
+        const [left, , right] = this.ast.owner.slots;
+        this.packRows(left, slots[0].start.box.x, cells);
+        this.packRows(right, slots[2].end.box.x, cells);
     }
 
     private packRows(
@@ -533,11 +515,21 @@ H.tempo: 94
         const head = ctx.endLoweringGroup<HeadBoundaryTemporal>(this);
         head.slots = this.slots.map(ast => {
             const [start, end] = ctx.getTemporalNodes(ast) as readonly HeadBoundaryTemporal[];
-            return { ast, start, end };
+            return { start, end };
         });
         // right.end 是整个 Head 的末边界，按三槽的 sequence 排在所有内容之后
         // 此时 rest 等延迟时值已固化，只检查当前 Head 的成员，无须再扫描全谱索引
-        head.slots[2].end.onTimeState = () => head.validateDuration();
+        head.slots[2].end.onTimeState = () => {
+            for (const node of head.members) {
+                if (!node.T.isZero()) {
+                    throw new ErrorDiagnostic(
+                        "E_HEAD_NONZERO_DURATION",
+                        "@head 的内容必须全部为零时长",
+                        node.ast.sourceSpan,
+                    );
+                }
+            }
+        };
         return [];
     }
 

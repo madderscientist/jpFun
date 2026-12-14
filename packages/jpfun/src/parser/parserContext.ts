@@ -11,8 +11,6 @@ import { parseLength } from "./parse-utils/length-utils.js";
 import { invoke, evalArg, getVariable } from "./evalExpr.js";
 import { type ArgsDef, ASTBraceNode, type ASTFunctionNode, type ASTNodeBase, type BuiltinFunction, type ContentValue, type FunctionArgs, ASTLabelNode, type ParamValueMap, type paramType, type paramValue, ASTTextNode, resolveArgDef, resolveArgType, type Value } from "../functions/ASTtypes.js";
 
-// bool 字面量 严格要求小写
-export const BOOL_RE = /^(true|false)$/;
 /** string、content 参数中触发求值的 `@标识符` 前缀（可带 `.段`） */
 export const VAR_REF_PREFIX_RE = /^@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/;
 
@@ -378,12 +376,10 @@ export class ParserContext {
     enter(span: SourceSpan, params?: Record<string, Value>): ParserContext {
         if (++this.budget.steps > MAX_STEPS) throw Diagnostic.error.BudgetExceeded(MAX_STEPS, span);
         const sub = new ParserContext(this);
-        if (params) {
-            const names = Object.keys(params);
-            if (names.length) {
-                Object.assign(sub.variables, params);
-                sub.params = (sub.params ?? []).concat(names);
-            }
+        const names = params ? Object.keys(params) : [];
+        if (names.length) {
+            Object.assign(sub.variables, params);
+            sub.params = (sub.params ?? []).concat(names);
         }
         return sub;
     }
@@ -476,7 +472,7 @@ export class ParserContext {
                 break;
             }
             case "boolean":
-                if (BOOL_RE.test(text)) return text === "true";
+                if (text === "true" || text === "false") return text === "true";   // 严格小写
                 break;
             case "length": {
                 const length = parseLength(text);

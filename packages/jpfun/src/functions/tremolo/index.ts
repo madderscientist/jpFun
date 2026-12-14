@@ -66,7 +66,6 @@ function collectVisitSpans(
         const origin = item.origins.find(entry => entry.node === target);
         if (!targetOrigin) {
             if (!origin) continue;
-            if (endAt && !item.end.equals(endAt)) return [];
             targetOrigin = origin;
         } else if (origin !== targetOrigin) {
             break;
@@ -359,7 +358,14 @@ class TremoloAttachment implements LayoutAttachment {
         }
 
         const strokeWidth = Math.max(1, size * 0.06);
-        const commands = buildSlashCommands(n, left, right, centerY, rise, stepY);
+        const commands: PathCommand[] = [];
+        for (let i = 0; i < n; i++) {
+            const midY = centerY + (i - (n - 1) / 2) * stepY;
+            commands.push(
+                { op: "M", x: left, y: midY + rise / 2 },
+                { op: "L", x: right, y: midY - rise / 2 },
+            );
+        }
         const bounds = pathBounds(commands);
         const region = {
             x: bounds.x - strokeWidth / 2,
@@ -376,23 +382,4 @@ class TremoloAttachment implements LayoutAttachment {
             },
         };
     }
-}
-
-function buildSlashCommands(
-    n: number,
-    left: number,
-    right: number,
-    centerY: number,
-    rise: number,
-    stepY: number,
-): PathCommand[] {
-    const commands: PathCommand[] = [];
-    for (let i = 0; i < n; i++) {
-        const midY = centerY + (i - (n - 1) / 2) * stepY;
-        commands.push(
-            { op: "M", x: left, y: midY + rise / 2 },
-            { op: "L", x: right, y: midY - rise / 2 },
-        );
-    }
-    return commands;
 }

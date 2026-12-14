@@ -81,7 +81,7 @@ static override def: FunctionDef = {
 | `paramType` | 策略 | 不进表达式（直接返回） | 进入 `evalArg → evalExpr` 的条件 |
 | --- | --- | --- | --- |
 | `number` | 试错回落 | `Number.isFinite(Number(text))`（如 `2`、`-0.5`） | 不是合法有限数字字面量（如 `@n`、`1 + 2`、`@fact(5)`、错写 `abc`） |
-| `boolean` | 试错回落 | 严格小写 `true` / `false`（`BOOL_RE`） | 除此之外一切（如 `!@c`、`@k < 2`、错写 `1`） |
+| `boolean` | 试错回落 | 严格小写 `true` / `false` | 除此之外一切（如 `!@c`、`@k < 2`、错写 `1`） |
 | `length` | 试错回落 | `parseLength(text)` 成功（有限数字 + 可选 `px` / `em`，如 `80`、`2em`） | 不是长度字面量（如 `@fontsize * 2`、`@gap + 4px`、错写 `10pt`） |
 | `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @n`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
 | `any` / `function` | 总是求值 | 无字面量快路径 | 一律进入；`any` 不查出口类型 |

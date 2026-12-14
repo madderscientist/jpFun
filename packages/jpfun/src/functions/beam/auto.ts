@@ -12,7 +12,7 @@ import {
 import { meterChangeAt } from "../meter/index.js";
 import {
     collectExplicitBeamEndpoints,
-    createBeamLayoutAttachment,
+    BeamLayoutAttachment,
 } from "./layout.js";
 
 interface AutoBeamGroup {
@@ -46,7 +46,7 @@ function createAutoBeam(nodes: TemporalNodeBase[]): LayoutAttachment {
         start = Math.min(start, node.ast.sourceSpan.start, owner.sourceSpan.start);
         end = Math.max(end, node.ast.sourceSpan.end, owner.sourceSpan.end);
     }
-    return createBeamLayoutAttachment(nodes, false, { start, end });
+    return new BeamLayoutAttachment(nodes, false, { start, end });
 }
 
 /** 同一个 div 内部始终按轨道连接，手工 beam 端点会截断自动片段；跨行由布局报错 */

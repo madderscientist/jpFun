@@ -55,7 +55,7 @@ export class BarNode extends ASTFunctionNode {
             syntaxKind: "atom",
         };
         return { next: pos, node };
-    };
+    }
 
     type: number;
     size: number;

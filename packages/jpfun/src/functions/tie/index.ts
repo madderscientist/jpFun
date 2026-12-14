@@ -429,8 +429,6 @@ function cubicLift(height: number, drop: number) {
     return drop * (0.25 - v * v) / v;
 }
 
-/** 可见节点都在 parse 时冻结了字号 */
-
 function makeSegment(
     commands: PathCommand[],
     line: number,

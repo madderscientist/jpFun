@@ -256,12 +256,6 @@ export class DynNode extends ASTFunctionNode {
 
 DynNode satisfies ASTFunctionClass;
 
-interface HairpinRange {
-    line: number;
-    startX: number;
-    endX: number;
-}
-
 class DynAttachment implements LayoutAttachment {
     readonly kind = "dyn";
     readonly layer = "foreground" as const;
@@ -295,9 +289,9 @@ class DynAttachment implements LayoutAttachment {
     createGeometry(context: AttachmentLayoutContext) {
         const fromLine = context.lineOf(this.fromHost);
         const toLine = context.lineOf(this.toHost);
-        const endpoints = [this.fromHost, this.toHost] as const;
+        const endpoints = this.endPoints;
         const [from, to] = endpoints.map(context.hostOf);
-        const ranges: HairpinRange[] = [];
+        const ranges: { line: number; startX: number; endX: number }[] = [];
         let size = this.ast.size;
 
         for (let line = fromLine; line <= toLine; line++) {
@@ -340,9 +334,7 @@ class DynAttachment implements LayoutAttachment {
             const axis = context.getVisualAxis(range.line, this.track);
             const hostTop = extent ? axis + extent.top : axis;
             return {
-                line: range.line,
-                startX: range.startX,
-                endX: range.endX,
+                ...range,
                 lineY: hostTop - size * 0.62,
                 startOpen: aperture * (this.dv > 0 ? start : 1 - start),
                 endOpen: aperture * (this.dv > 0 ? end : 1 - end),

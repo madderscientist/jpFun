@@ -279,17 +279,13 @@ DownNode satisfies ASTFunctionClass;
 class FoldTemporal extends TemporalNodeBase {
     declare ast: FoldNode;
 
+    /** 按 ast.children 构建：members[0] 是宿主，`[1, ast.contents.length)` 向上叠，其余向下叠 */
     readonly members: readonly TemporalNodeBase[];
-
-    /** members[0] 是宿主，`[1, aboveCount)` 向上叠，`[aboveCount, end)` 向下叠 */
-    private readonly aboveCount: number;
 
     constructor(ast: FoldNode, members: readonly TemporalNodeBase[]) {
         super();
         this.ast = ast;
         this.members = members;
-        // members 按 ast.children 构建，而 children 是 [...contents, ...belows]
-        this.aboveCount = ast.contents.length;
 
         const host = members[0];
         this.mergeKey = host && host.mergeKey !== host.order ? host.mergeKey : MERGE_KEY_DEFAULT;
@@ -381,6 +377,7 @@ class FoldTemporal extends TemporalNodeBase {
         const { box, ports } = host;
         const [first] = members;
         if (!first) return;
+        const aboveCount = this.ast.contents.length;
         // 整体的修饰交给宿主绘制：减时线落在它的数字与下八度点之间，而不是压在整个盒子下面
         first.addon = host.addon;
         host.addon = undefined;
@@ -397,15 +394,15 @@ class FoldTemporal extends TemporalNodeBase {
         // 以宿主盒顶为 0，向上得到负坐标、向下得到正坐标，最后整体下移
         const firstBounds = getLayoutBounds(first);
         let top = firstBounds.y;
-        for (let i = 1; i < this.aboveCount; i++) {
+        for (let i = 1; i < aboveCount; i++) {
             const gap = this.ast.aboveGaps[i - 1];
             const bounds = getLayoutBounds(members[i]);
             offsets[i] = top - gap - bounds.y - bounds.h;
             top -= gap + bounds.h;
         }
         let bottom = firstBounds.y + firstBounds.h;
-        for (let i = this.aboveCount; i < members.length; i++) {
-            const gap = this.ast.belowGaps[i - this.aboveCount];
+        for (let i = aboveCount; i < members.length; i++) {
+            const gap = this.ast.belowGaps[i - aboveCount];
             const bounds = getLayoutBounds(members[i]);
             offsets[i] = bottom + gap - bounds.y;
             bottom += gap + bounds.h;
@@ -429,7 +426,7 @@ class FoldTemporal extends TemporalNodeBase {
         ports["body.right"] ??= { x: first.box.x + first.box.w, y: box.visualAxis };
 
         // 唯一的例外：连音线要接到最上面那个成员的顶部
-        const topIndex = this.aboveCount - 1;
+        const topIndex = aboveCount - 1;
         const topMember = members[topIndex];
         ports["tie.top"] = {
             x: anchor,

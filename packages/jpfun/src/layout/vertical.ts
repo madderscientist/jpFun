@@ -2,8 +2,8 @@ import type { Extent, Track, TrackGroup, TrackPlacement } from "../lowering/trac
 import { hostSpan } from "./host.js";
 import type { LayoutHost, Scratch } from "./types.js";
 
-/** 轨道间距相对行内最大字号的比例；正文行与子域共用 */
-export const ROW_GAP_RATIO = 0.75;
+/** 轨道间距相对行内最大字号的比例 */
+const ROW_GAP_RATIO = 0.75;
 
 /** 把新的上下界原地并入已有纵向占用范围；尚无占用时新建 */
 export function includeExtent(extent: Extent | null | undefined, top: number, bottom: number): Extent {
@@ -24,10 +24,17 @@ export function includeTrackExtent(
     else extents.set(track, { top, bottom });
 }
 
-export function includeHostExtent(extents: Map<Track, Extent>, host: LayoutHost) {
-    const { top, height } = hostSpan(host);
-    const axisTop = top - host.box.visualAxis;
-    includeTrackExtent(extents, host.track, axisTop, axisTop + height);
+/** 主体的轴局部占用与按最大字号推导的轨道间距；正文行与子域共用 */
+export function measureHosts(hosts: readonly LayoutHost[]) {
+    const extents = new Map<Track, Extent>();
+    let gap = 0;
+    for (const host of hosts) {
+        const { top, height } = hostSpan(host);
+        const axisTop = top - host.box.visualAxis;
+        includeTrackExtent(extents, host.track, axisTop, axisTop + height);
+        gap = Math.max(gap, host.size * ROW_GAP_RATIO);
+    }
+    return { extents, gap };
 }
 
 /** 一条谱面行的纵向解 */

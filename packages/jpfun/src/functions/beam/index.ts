@@ -3,7 +3,7 @@ import type { ParserContext } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TemporalNodeBase } from "../temporal.js";
-import { createBeamLayoutAttachment } from "./layout.js";
+import { BeamLayoutAttachment } from "./layout.js";
 
 export class BeamNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -54,7 +54,7 @@ export class BeamNode extends ASTFunctionNode {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("beam", this.sourceSpan));
             return [];
         }
-        ctx.addAttachment(createBeamLayoutAttachment(endPoints, true, this.sourceSpan));
+        ctx.addAttachment(new BeamLayoutAttachment(endPoints, true, this.sourceSpan));
         return [];
     }
 }

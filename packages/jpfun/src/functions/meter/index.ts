@@ -26,14 +26,6 @@ export function meterChangeAt(node: TemporalNodeBase): MeterNode | undefined {
     return (node as MeterPosition)[METER_CHANGE]?.meter;
 }
 
-function recordMeasureChange(node: TemporalNodeBase, meter: MeterNode) {
-    const position = node.rootHost as MeterPosition;
-    const span = node.ast.sourceSpan;
-    const change = position[METER_CHANGE] ??= { start: span.start, end: span.end, meter };
-    change.end = span.end;
-    change.meter = meter;
-}
-
 export class MeterNode extends ASTFunctionNode {
     static override def: FunctionDef = {
         name: ["meter"],
@@ -189,7 +181,10 @@ class MeterTemporal extends TemporalNodeBase {
         state.meter = this.ast.measureDuration;
         const { measureDuration, numerator, denominator } = this.ast;
         state.timeSignature = measureDuration && { numerator, denominator };
-        recordMeasureChange(this, this.ast);
+        const { start, end } = this.ast.sourceSpan;
+        const change = (this.rootHost as MeterPosition)[METER_CHANGE] ??= { start, end, meter: this.ast };
+        change.end = end;
+        change.meter = this.ast;
     }
 
     override emitPlayback(emitter: PlaybackEmitter) {

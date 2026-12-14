@@ -79,7 +79,9 @@ export class LoweringContext {
         const duration = new Fraction();
         const columns = this.trackedEvents(node, duration, rootTrack);
         this.solidifyColumns(columns, duration);
-        return this.postprocessResult({
+        if (this.activeLoweringGroups.length > 0)
+            throw new Error("Lowering groups must be closed before post-processing");
+        const result: LoweringResult = {
             diagnostics: this.diagnostics,
             columns,
             attachments: this.attachments,
@@ -87,7 +89,11 @@ export class LoweringContext {
             duration,
             rootTrack,
             tracks: [...this.usedTracks],
-        });
+        };
+        // 按显式 order 升序执行本轮登记的收尾回调
+        const scheduled = [...this.activeFinalizers].sort((left, right) => left[1] - right[1]);
+        for (const [finalize] of scheduled) finalize(result);
+        return result;
     }
 
     /**
@@ -172,16 +178,6 @@ export class LoweringContext {
         return active.group as T;
     }
 
-    /** 按显式 order 升序执行本轮登记的收尾回调 */
-    private postprocessResult(result: LoweringResult): LoweringResult {
-        if (this.activeLoweringGroups.length > 0)
-            throw new Error("Lowering groups must be closed before post-processing");
-
-        const scheduled = [...this.activeFinalizers].sort((left, right) => left[1] - right[1]);
-        for (const [finalize] of scheduled) finalize(result);
-        return result;
-    }
-
     /** 登记本轮需要执行的收尾回调；order 越小越先执行，默认 0 */
     deferFinalize(finalize: LoweringFinalizer, order = 0) {
         const current = this.activeFinalizers.get(finalize);
@@ -222,23 +218,6 @@ export class LoweringContext {
         } finally {
             this.activeLoweringGroups = outer;
         }
-    }
-
-    /**
-     * 原地补全 hook: loweringEnter / loweringExit 返回的事件
-     */
-    private initEvent(
-        event: TemporalNodeBase,
-        owner: ASTNodeBase,
-        timeOffset: Fraction,
-        track: Track,
-    ) {
-        event.t.add(timeOffset);
-        this.usedTracks.add(track);
-        event.track = track;
-        event.ast ??= owner;
-        event.order = this.cnt++;
-        event.mergeKey ??= event.order; // 默认为独立成列，用 order 保证唯一性
     }
 
     /**
@@ -324,8 +303,16 @@ export class LoweringContext {
         // 由于大部分时候不会有事件，所以延迟创建
         let eventEnd: Fraction | undefined;
         for (const event of events) {
-            this.initEvent(event, owner, timeOffset, track);
-            this.indexTemporal(event);
+            event.t.add(timeOffset);
+            this.usedTracks.add(track);
+            event.track = track;
+            event.ast ??= owner;
+            event.order = this.cnt++;
+            event.mergeKey ??= event.order; // 默认为独立成列，用 order 保证唯一性
+            // 记录 AST->TemporalNode 的映射
+            const indexed = this.astToTemporal.get(event.ast);
+            if (indexed) indexed.push(event);
+            else this.astToTemporal.set(event.ast, [event]);
             for (let i = this.activeLoweringGroups.length - 1; i >= 0; i--) {
                 this.activeLoweringGroups[i].group.onTemporal?.(event);
             }
@@ -333,13 +320,6 @@ export class LoweringContext {
             if (end.compare(timeOffset) > 0) timeOffset.copyFrom(end);
             columns.push(new TimeColumn(event));
         }
-    }
-
-    /** 记录 AST->TemporalNode 的映射 */
-    private indexTemporal(node: TemporalNodeBase) {
-        const existing = this.astToTemporal.get(node.ast);
-        if (existing) existing.push(node);
-        else this.astToTemporal.set(node.ast, [node]);
     }
 
     /**
