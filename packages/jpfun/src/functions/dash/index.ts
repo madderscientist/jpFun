@@ -2,7 +2,7 @@ import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContex
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
-import type { Painter, TextStyle } from "../../render/types.js";
+import type { Painter } from "../../render/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import type { PlaybackEmitter, PlaybackOrigin } from "../../playback/types.js";
 
@@ -31,18 +31,22 @@ export class DashNode extends ASTFunctionNode {
         return { next: start + 1, node };
     };
 
+    /** 字号；位于倚音中时，倚音会在解析后经 scaleFontSize 回头缩小它 */
     size: number;
-    /** 与数字音符相同的测量样式，盒宽由此决定 */
-    numberStyle: TextStyle;
+    /**
+     * 与数字音符相同的测量字体，盒宽由此决定
+     *
+     * 只冻结字体与字重，不在构造时拼好 TextStyle：那样会连同缩小前的字号一起冻结，
+     * 倚音中的增时线就会比旁边缩小后的倚音数字更宽。NoteNode 同样在布局时才组装样式
+     */
+    readonly font: string;
+    readonly weight: number;
 
     constructor(span: SourceSpan, _args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
-        this.numberStyle = {
-            fontSize: this.size,
-            fontFamily: ctx.variables.numberfont,
-            fontWeight: ctx.variables.numberweight,
-        };
+        this.font = ctx.variables.numberfont;
+        this.weight = ctx.variables.numberweight;
     }
 
     override loweringEnter() {
@@ -67,10 +71,15 @@ class DashTemporalNode extends TemporalNodeBase {
     }
 
     override prepareLayout({ box }: LayoutHost, context: LayoutPrepareContext) {
-        const size = this.ast.size;
+        const { size, font, weight } = this.ast;
         // dash 与数字音符共享盒宽、视觉中心和完整字号高度，线在盒内居中
         // 线本身位于数字视觉中心，不使用极小的 glyph 高度作为轨道高度
-        box.w = context.textMeasurer.measureText("0", this.ast.numberStyle).w;
+        // 测量样式在此现场组装，字号取当前 size，见 DashNode.font
+        box.w = context.textMeasurer.measureText("0", {
+            fontSize: size,
+            fontFamily: font,
+            fontWeight: weight,
+        }).w;
         box.h = size;
         box.anchor = box.w / 2;
         box.visualAxis = size * 0.5;

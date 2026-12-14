@@ -59,6 +59,15 @@ test("倚音比宿主小一级字号，坐在宿主基线之上的左侧", () =>
     assert(graceText.x < hostText.x, "a pre-grace must sit left of the host");
 });
 
+test("倚音中的增时线按缩小后的字号测宽，与倚音数字同宽", () => {
+    // 增时线的盒宽取数字 "0" 的宽度；若沿用缩小前的字号，它会比同一倚音里的数字更宽
+    for (const source of ["{1 -}>2", "2<{1 -}"]) {
+        const { layout } = compileValid(source);
+        const [note, dash] = (layout.hosts[0].node as GraceTemporal).graces.map(member => layout.hostOf(member)!.box.w);
+        assert(nearly(dash, note), `${source}: dash ${dash} must match the grace numeral ${note}`);
+    }
+});
+
 test("倚音中的上下堆叠间距随字号逐层缩放，重复布局不累积", () => {
     for (const [settings, content, gaps] of [
         ["", "1_2^3_4^5", [18 * 0.12, 18 * 0.12, 18 * 0.12, 18 * 0.12]],
