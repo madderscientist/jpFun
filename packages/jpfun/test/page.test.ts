@@ -448,6 +448,12 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
         "multi-voice bar numbers must only claim the topmost track");
     assert(mvTexts[0].x < topNote.box.x && mvTexts[0].x > topName.box.x + topName.box.anchor,
         "multi-voice bar numbers must sit directly above the system connector (连谱号)");
+
+    // 后面声部的方括号可能高过首声部的字身，锚点仍取整个括线的顶端
+    const tight = layoutOf('@page(barNumbering="1") @set(fontsize=2px) 1 | @br() @voices(@voice(1), @voice(2), connect="[2]", gap=0px)');
+    const name = tight.hosts.find(host => host.ports["bar.number"])!;
+    const connector = Math.min(...tight.attachments.find(attachment => attachment.kind === "voices")!.regions.map(region => region.y));
+    assert(name.box.y + name.ports["bar.number"].y <= connector + 1e-9, "bar numbers must clear every bracket of the system");
 });
 
 test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {

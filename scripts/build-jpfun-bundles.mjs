@@ -8,7 +8,7 @@ const require = createRequire(path.join(root, "package.json"));
 const { build } = require("esbuild");
 const banner = "/*! jpfun | Apache-2.0 | github.com/madderscientist/jpFun */";
 
-await copyFile(path.join(root, "Bravura-LICENSE.txt"), path.join(root, "dist", "Bravura-LICENSE.txt"));
+await copyFile(path.join(root, "../../Bravura-LICENSE.txt"), path.join(root, "dist", "Bravura-LICENSE.txt"));
 
 const result = await build({
   absWorkingDir: root,

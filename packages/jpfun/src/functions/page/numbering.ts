@@ -101,9 +101,11 @@ class BarNumberAttachment implements LayoutAttachment {
             const text = page.barNumbering.replace("1", String(number));
             const metrics = context.textMeasurer.measureText(text, style);
             const x = port ? topHost.box.x + port.x : page.marginLeft - fontSize * 0.15;
+            // 没有声明谱表时按单行字身估计上沿
+            const staffTop = context.staffExtent(ref.track)?.top ?? -fontSize * 0.5;
             const topY = port
                 ? topHost.box.y + port.y
-                : Math.min(ref.box.y, context.getVisualAxis(line, ref.track) - fontSize * 0.5);
+                : Math.min(ref.box.y, context.getVisualAxis(line, ref.track) + staffTop);
             const baselineY = topY - fontSize * 0.04;
             return {
                 text,

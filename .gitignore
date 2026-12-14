@@ -4,3 +4,6 @@ dist/
 *.tsbuildinfo
 docs-build.log
 __pycache__/
+# 许可证只在根目录保存，打包时复制进各包
+packages/*/LICENSE
+packages/*/Bravura-LICENSE.txt

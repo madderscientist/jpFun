@@ -235,11 +235,11 @@ export class GraceTemporal extends TemporalNodeBase {
     private readonly root: Track;
     /** 倚音内容里声明的附件，随子域排版 */
     private readonly attachments: readonly LoweringAttachment[];
-    /** 倚音内容的全部事件，含不可见的状态事件，按局部时间列展开 */
-    private readonly events: readonly TemporalNodeBase[];
-    /** 与 events 一一对应的局部起点，已随时值减半 */
-    private readonly starts: readonly Fraction[];
-
+    /**
+     * 倚音内容的全部事件（含不可见的状态事件）按局部时间列展开，映射到已随时值减半的局部起点
+     * 成员的 t 与宿主同步，倚音之间的先后与相接看这里
+     */
+    readonly starts: ReadonlyMap<TemporalNodeBase, Fraction>;
 
     constructor(
         ast: GraceNode,
@@ -265,23 +265,20 @@ export class GraceTemporal extends TemporalNodeBase {
         host.foldedInto = this;
 
         const graceColumns: TemporalNodeBase[][] = [];
-        const events: TemporalNodeBase[] = [];
-        const starts: Fraction[] = [];
+        const starts = new Map<TemporalNodeBase, Fraction>();
         for (const column of columns) {
             // 倚音默认就是八分音符，局部时间整体减半；成员的 t 随后与宿主同步，所以局部起点另存
             const start = column[0].t.clone().divPow2();
             const visible: TemporalNodeBase[] = [];
             for (const event of column) {
                 event.foldedInto = this;
-                events.push(event);
-                starts.push(start);
+                starts.set(event, start);
                 if (event.visual) visible.push(event);
             }
             if (visible.length > 0) graceColumns.push(visible);
         }
         this.graceColumns = graceColumns;
         this.graces = graceColumns.flat();
-        this.events = events;
         this.starts = starts;
 
         // 承担节奏的倚音成员按声部与零时长标记切段；同段视觉上首尾相接，无条件连成一束减时线
@@ -315,7 +312,7 @@ export class GraceTemporal extends TemporalNodeBase {
         // 同步时间的修改。比如tuplet修改的是GraceTemporal.T，这里要把它传给成员
         this.host.T.copyFrom(this.T);
         let offset: Fraction | void = undefined;
-        const members = this.ast.side === "pre" ? [...this.events, this.host] : [this.host, ...this.events];
+        const members = this.ast.side === "pre" ? [...this.starts.keys(), this.host] : [this.host, ...this.starts.keys()];
         const hostAt = members.indexOf(this.host);
         for (const [index, member] of members.entries()) {
             member.t.copyFrom(this.t);
@@ -337,10 +334,10 @@ export class GraceTemporal extends TemporalNodeBase {
     override emitPlayback(emitter: PlaybackEmitter) {
         const written = new Fraction();
         const end = new Fraction();
-        this.events.forEach((event, index) => {
-            end.copyFrom(this.starts[index]).add(event.T);
+        for (const [event, start] of this.starts) {
+            end.copyFrom(start).add(event.T);
             if (end.compare(written) > 0) written.copyFrom(end);
-        });
+        }
         const total = emitter.end.clone().sub(emitter.start);
         const scale = new Fraction(1, 4);
         const steal = written.clone().mul(scale);
@@ -354,24 +351,32 @@ export class GraceTemporal extends TemporalNodeBase {
         const base = pre ? emitter.start.clone() : emitter.start.clone().add(hostDuration);
 
         if (!pre) emitter.play(this.host, emitter.start.clone(), hostDuration);
-        this.events.forEach((event, index) => {
-            emitter.play(event, this.starts[index].clone().mul(scale).add(base), event.T.clone().mul(scale));
-        });
+        for (const [event, start] of this.starts) {
+            emitter.play(event, start.clone().mul(scale).add(base), event.T.clone().mul(scale));
+        }
         if (pre) emitter.play(this.host, base.add(steal), hostDuration);
+    }
+
+    /**
+     * 倚音内容作为子域排成一个刚性块，块内的附件同时就位；graces 与 block.positions 一一对应
+     * 各记谱法的倚音画法共用它，只决定块与宿主的相对位置
+     */
+    layoutGraces(context: LayoutPrepareContext) {
+        if ([...this.starts.keys()].some(event => event.addon?.breakBefore))
+            throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", this.ast.grace.sourceSpan);
+        const graceColumns = this.graceColumns.map(column => column.map(context.hostOf));
+        const block = context.layoutSubdomain(this, graceColumns, this.root, this.attachments);
+        return { graces: graceColumns.flat(), block };
     }
 
     /**
      * 宿主留在轨道基线上，倚音整体抬到它的左上或右上角
      *
-     * 倚音内容作为子域先排成一个刚性块，块内的附件同时就位；含约束留白的宽度计入复合盒，
-     * 因此左右邻居会被固有宽度推开，不会在空间紧张时被压穿。
+     * 倚音块含约束留白的宽度计入复合盒，因此左右邻居会被固有宽度推开，不会在空间紧张时被压穿。
      */
     override prepareLayout(self: LayoutHost<GraceLayout>, context: LayoutPrepareContext) {
-        if (this.events.some(event => event.addon?.breakBefore))
-            throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", this.ast.grace.sourceSpan);
+        const { graces, block } = this.layoutGraces(context);
         const host = context.hostOf(this.host);
-        const graceColumns = this.graceColumns.map(column => column.map(context.hostOf));
-        const block = context.layoutSubdomain(this, graceColumns, this.root, this.attachments);
         // 整体的修饰交还宿主绘制
         host.addon = self.addon;
         self.addon = undefined;
@@ -414,7 +419,6 @@ export class GraceTemporal extends TemporalNodeBase {
         ports[SHOULDER_PORT] ??= { x: box.anchor, y: hostOffset.y };
 
         // 钩形曲线挂在靠近宿主的那个倚音成员下方，零时长标记不承接它；高度取成员的最低下沿，不含块内附件
-        const graces = graceColumns.flat();
         const rhythmic = graces.filter(grace => !grace.T.isZero());
         const near = pre ? rhythmic.at(-1) : rhythmic[0];
         const hookOrigin = near ? {

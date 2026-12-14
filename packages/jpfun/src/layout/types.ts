@@ -111,6 +111,8 @@ export interface LayoutPrepareContext extends LayoutResources {
      */
     hostOf(node: TemporalNodeBase): LayoutHost;
     scratch: Scratch;
+    /** 记谱法声明的轨道谱表上下沿（相对视觉轴），见 Notation.staffExtent */
+    staffExtent(track: Track): Readonly<Extent> | undefined;
     /**
      * 按正文规则排版复合体内部的子域，排完后它就是一个刚性块
      *
@@ -190,7 +192,8 @@ export interface LayoutHost<D = any> extends TimeLineEvent {
     readonly size: number; // 具体视觉函数在 parse 时冻结的 px 字号
     /**
      * 本轮在这个主体上生成装饰的函数修饰，缺省取自 node.addon
-     * 复合画法可在准备成员前把它转交给成员主体，例如 up 的减时线画在宿主数字下方
+     * 复合画法可在准备成员前把它转交给成员主体，例如 up 的减时线画在宿主数字下方；
+     * 画法也可在 prepareLayout 中换成去掉若干键的副本，不画它表达过的装饰（不要原地修改，它与节点共享）
      */
     addon: TemporalNodeBase["addon"];
     /** prepareLayout 填写 w/h/anchor/visualAxis，引擎原地写入 x/y */

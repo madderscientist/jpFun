@@ -309,6 +309,9 @@ interface NoteLayout {
     accidentals: PlacedAccidental[];
 }
 
+/** 只导出类型：其他记谱法用 `node.ast instanceof NoteNode` 判别后读取固化的音高 */
+export type { NoteTemporalNode };
+
 class NoteTemporalNode extends TemporalNodeBase {
     declare ast: NoteNode;
 

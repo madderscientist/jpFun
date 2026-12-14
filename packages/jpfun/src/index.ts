@@ -14,7 +14,7 @@ export { DivNode } from "./functions/div/index.js";
 export * from "./functions/dot/index.js";
 export * from "./functions/dyn/index.js";
 export * from "./functions/gliss/index.js";
-export { GraceNode } from "./functions/grace/index.js";
+export { GraceNode, type GraceTemporal } from "./functions/grace/index.js";
 export * from "./functions/head/index.js";
 export * from "./functions/key/index.js";
 export { MeterNode } from "./functions/meter/index.js";

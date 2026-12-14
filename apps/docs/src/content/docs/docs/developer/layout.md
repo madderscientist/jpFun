@@ -28,18 +28,18 @@ sidebar: { order: 5 }
 
 实现了 `prepareLayout` 的节点才可见，并且是自己主体的缺省画法：引擎以 `host.painter` 调用 `prepareLayout(host, ctx)`、`finalizeLayout`、`prepareHorizontal(host, line, ctx)`、`onPlaced(host)` 与 `paint(host, painter)`。需要改变别的节点排版的函数（如 tie 留白、slide 让出横向空间、`@adjust` 增减尺寸）在 Lowering 时用 `hookHost(node, key, run, owner?)` 给目标节点的主体追加行为：钩子在画法的同名方法之后执行，不论本轮由哪种记谱法负责这个节点；登记它的附件 `owner` 被记谱法替换或丢弃时，钩子随之失效。本轮中间量写进 `host.data`；多个主体或附件共享的中间量用 `ctx.scratch(owner, init)`，排版结束即丢弃。节点和附件上只保存 Lowering 冻结的语义，不缓存任何布局结果。
 
-`@div`、`@dot` 等函数修饰的语义留在节点的 `addon` 上，复合体（`up`、`grace`、`arpeggio`）也不例外。本轮由主体的 `host.addon` 交给装饰处理器生成装饰；复合体画法在准备成员前把它转交给宿主成员，减时线因此画在宿主数字下方。
+`@div`、`@dot` 等函数修饰的语义留在节点的 `addon` 上，复合体（`up`、`grace`、`arpeggio`）也不例外。本轮由主体的 `host.addon` 交给装饰处理器生成装饰；复合体画法在准备成员前把它转交给宿主成员，减时线因此画在宿主数字下方；画法也可以把 `host.addon` 换成去掉若干键的副本，不画它已用别的方式表达的装饰（如五线谱用符尾表达减时线）。
 
 ## 记谱法
 
-节点、附件与装饰处理器自带的画法就是简谱。选项 `notation` 传入工厂 `(lowering) => Notation`，每次排版调用一次，返回的对象覆盖默认画法，闭包就是本轮状态。未覆盖的部分沿用默认，同一份 lowering 因此可以按不同记谱法各排一次：
+节点与附件自带的画法就是简谱。选项 `notation` 传入工厂 `(lowering) => Notation`，每次排版调用一次，返回的对象覆盖默认画法，闭包就是本轮状态。未覆盖的部分沿用默认，同一份 lowering 因此可以按不同记谱法各排一次：
 
 | 成员 | 作用 |
 | --- | --- |
 | `host(node)` | 主体画法，返回 `undefined` 沿用节点。接管复合体时仍用 `ctx.hostOf` 为成员建主体，成员的画法同样经过这里，成员上的关系与钩子照常工作 |
 | `relation(attachment)` | 附件画法 `{ createGeometry, prepareHorizontal? }`，返回 `undefined` 沿用附件，`null` 表示不画。端点、平移、测量顺序都留在附件上，`getAttachmentBox`、`getContentBounds` 等依赖它的查询读到新几何 |
-| `decorations` | 按 addon 键覆盖装饰处理器，`null` 表示不画，如 `{ "@div": null }` |
 | `attachments` | 记谱法自己的附件（如谱线），先于文档附件测量，后者因此能避让它们 |
+| `staffExtent(track)` | 轨道谱表相对视觉轴的上下沿，经 `ctx.staffExtent` 交给连谱号、行首小节号等跨谱表对齐的附件：细线贯通谱表，方括号端钩的内角与谱表左上角成 45°，大括号与谱表同高；返回 `undefined` 时它们按简谱的单行估计 |
 
 ## 几何模型
 
@@ -113,7 +113,7 @@ sidebar: { order: 5 }
 
 ## 子域
 
-倚音在正文中只占一个主体，但内部可以有多声部、歌词和括线。`grace` 在 `prepareLayout` 调用 `context.layoutSubdomain(...)`，用私有的时间列和轨道树先排好内部内容，得到块宽、块高和成员的局部坐标。正文只负责放置整个块；`up/down` 只是叠放成员，不另建子域。
+倚音在正文中只占一个主体，但内部可以有多声部、歌词和括线。`GraceTemporal.layoutGraces(context)` 调用 `context.layoutSubdomain(...)`，用私有的时间列和轨道树先排好内部内容，得到块宽、块高和成员的局部坐标；简谱与五线谱的倚音画法都经它排块，只负责放置整个块；`up/down` 只是叠放成员，不另建子域。
 
 子域按两条规则认领附件：
 

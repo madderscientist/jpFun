@@ -49,8 +49,7 @@ export function layoutDocument(
     resources: LayoutResources,
     options: DocumentLayoutOptions = {},
 ): DocumentLayoutResult {
-    const { hostPainter, attachmentPainter, decorationHandlers, attachments: layoutAttachments }
-        = bindNotation(result, resources.decorationHandlers, options.notation);
+    const { hostPainter, attachmentPainter, staffExtent, attachments: layoutAttachments } = bindNotation(result, options.notation);
     const hosts = new Map<TemporalNodeBase, LayoutHost>();
     let prepared = false;
     const hostOf = (node: TemporalNodeBase) => {
@@ -75,10 +74,10 @@ export function layoutDocument(
     const subdomains = createSubdomains(layoutAttachments, displaced, attachmentPainter);
     const context: LayoutPrepareContext = {
         ...resources,
-        decorationHandlers,
         lineOf,
         hostOf,
         scratch,
+        staffExtent,
         solver: options.solver,
         layoutSubdomain: (owner, columns, root, attachments) => subdomains.layout(context, owner, columns, root, attachments),
     };

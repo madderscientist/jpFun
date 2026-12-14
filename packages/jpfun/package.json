@@ -41,7 +41,7 @@
     "clean": "node -e \"for (const path of ['dist', 'tsconfig.tsbuildinfo']) require('node:fs').rmSync(path, { recursive: true, force: true })\"",
     "build": "pnpm run clean && tsc -p tsconfig.json && pnpm run build:bundle",
     "build:bundle": "node ../../scripts/build-jpfun-bundles.mjs && node --test ../../scripts/test-jpfun-bundles.mjs",
-    "prepack": "pnpm run build",
+    "prepack": "node ../../scripts/copy-licenses.mjs && pnpm run build",
     "typecheck": "tsc -p test/tsconfig.json",
     "test": "node --import tsx --test \"test/*.test.ts\"",
     "bench": "node --import tsx test/bench.ts"

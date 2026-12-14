@@ -13,7 +13,7 @@ function context() {
 }
 
 test("browser bundle references the separately distributed Bravura glyph license", async () => {
-  const license = await readFile(new URL("../packages/jpfun/Bravura-LICENSE.txt", import.meta.url), "utf8");
+  const license = await readFile(new URL("../Bravura-LICENSE.txt", import.meta.url), "utf8");
   assert.match(license, /Copyright \(c\) 2026, Steinberg Media Technologies GmbH/);
   assert.match(license, /SIL OPEN FONT LICENSE Version 1\.1/);
   assert.match(license, /OTHER DEALINGS IN THE FONT SOFTWARE\./);

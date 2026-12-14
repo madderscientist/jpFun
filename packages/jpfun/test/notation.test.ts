@@ -1,7 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
-import { DIV_ADDON_KEY } from "../src/functions/div/index.js";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { getLayoutBounds } from "../src/layout/host.js";
 import type { NotationFactory } from "../src/layout/notation.js";
@@ -71,7 +70,7 @@ test("丢弃只影响被丢弃的附件：共享端点的连音线保留留白�
     deepStrictEqual(framed.attachments.map(attachment => attachment.kind), ["lyrics"]);
 });
 
-test("记谱法附件先于文档附件测量；装饰可按 addon 键屏蔽", () => {
+test("记谱法附件先于文档附件测量；画法可去掉它不画的装饰", () => {
     const { lowering } = lowerScore("1/@a 1@b @tie(a,b)");
     const staff: LayoutAttachment = {
         kind: "staff",
@@ -82,7 +81,12 @@ test("记谱法附件先于文档附件测量；装饰可按 addon 键屏蔽", (
     const layout = layoutDocument(lowering, layoutContext, {
         notation: () => ({
             attachments: [staff],
-            decorations: { [DIV_ADDON_KEY]: null },
+            host: node => node.kind === "note" ? {
+                prepareLayout(host, context) {
+                    square.prepareLayout(host, context);
+                    host.addon = undefined;
+                },
+            } : undefined,
             relation: attachment => attachment.kind === "tie" ? {
                 createGeometry(context) {
                     seen = context.getAttachmentBox(staff);

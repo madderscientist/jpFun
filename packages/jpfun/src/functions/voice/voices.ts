@@ -10,7 +10,7 @@ import { ParserContext } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, PathCommand, PathTransform } from "../../render/types.js";
 import {
-    BRACKET_HOOK_COMMANDS, BRACKET_HOOK_DROP, BRACKET_HOOK_REACH,
+    BRACKET_HOOK_COMMANDS, BRACKET_HOOK_CORNER, BRACKET_HOOK_DROP, BRACKET_HOOK_REACH,
     CURVED_BRACE_BOUNDS, CURVED_BRACE_COMMANDS,
     parseConnections, resolveConnections, serializeConnections,
     type ConnectionSpec, type VoiceConnection,
@@ -19,6 +19,36 @@ import { VoiceNode, type VoiceNameTemporal, voiceNameStyle } from "./voice.js";
 
 const MIN_CONNECTOR_STEM = 2.5;
 const CONNECTOR_LABEL_GAP_RATIO = 0.3;
+/** 括线各部分尺寸都以粗竖线宽度为单位，比例取自常见简谱软件的括线 */
+const connectorStem = (em: number) => Math.max(MIN_CONNECTOR_STEM, em * 0.19);
+/** 细竖线中心到粗竖线中心的距离与细竖线宽度，以粗竖线宽度为单位 */
+const LINE_OFFSET = 1.33;
+const LINE_WIDTH = 0.33;
+
+/**
+ * 声部相对视觉轴的方括号端点，以及细竖线与大括号从端点缩进的距离；细竖线贯通首末声部
+ * 简谱按单行字身估计：括线都伸到字身上下沿，细竖线缩进；
+ * 记谱法声明了谱表时，细竖线与大括号贴齐谱表，方括号端钩的内角与谱表左上角成 45°
+ */
+function frameOf(track: Track, em: number, context: LayoutPrepareContext): Extent & { line: number; brace: number } {
+    const stem = connectorStem(em);
+    const staff = context.staffExtent(track);
+    if (!staff) {
+        return {
+            top: -em * 0.5,
+            bottom: em * 0.5,
+            line: Math.min(stem * 0.67, em * 0.25),
+            brace: 0,
+        };
+    }
+    const over = stem * (LINE_OFFSET - LINE_WIDTH / 2 - 0.5 + BRACKET_HOOK_CORNER);
+    return {
+        top: staff.top - over,
+        bottom: staff.bottom + over,
+        line: over,
+        brace: over,
+    };
+}
 
 /** 分组总名称与组内声部名之间的横向空隙，相对声部块字号 */
 const GROUP_NAME_GAP_RATIO = 0.5;
@@ -324,9 +354,8 @@ N(女低): 1 2 3
 /**
  * 画在声部名与音符之间的多声部括线
  *
- * 共享一条细竖线，按连接范围添加粗括线或弯曲大括号
- * 纵向跨度直接取首末声部名事件的视觉轴（无名声部的占位盒高度为 0，其 y 就是轨道视觉轴），
- * 因此不需要反查任何轨道信息
+ * 共享一条贯通首末声部谱身的细竖线，按连接范围添加伸出谱身的粗括线或弯曲大括号
+ * 视觉轴直接取各声部名事件（无名声部的占位盒高度为 0，其 y 就是轨道视觉轴），因此不需要反查任何轨道信息
  */
 type BraceLabel = { richLine: PreparedRichLine; leftWidth: number } | undefined;
 
@@ -348,8 +377,19 @@ class VoicesBraceAttachment implements LayoutAttachment {
         }, this);
     }
 
-    /** 声部名都已定宽：测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位 */
+    /**
+     * 声部名都已定宽：测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位
+     * 同时在首声部名上预先发布连谱号细竖线的位置，五线谱测量附件前就要以它为起点；纵坐标在几何确定后改为括线顶端
+     */
     private prepareLine(line: HorizontalLineView, context: LayoutPrepareContext) {
+        const { box, ports, track } = context.hostOf(this.endPoints[0]);
+        const em = this.ast.size;
+        const frame = frameOf(track, em, context);
+        ports["bar.number"] = {
+            x: box.anchor + this.ast.braceSpace * CONNECTOR_LABEL_GAP_RATIO + connectorStem(em) * (0.5 + LINE_OFFSET),
+            y: box.visualAxis + frame.top + frame.brace,
+        };
+
         const style = voiceNameStyle(this.ast.size, this.ast.font);
         const gap = this.ast.size * GROUP_NAME_GAP_RATIO;
         let maxLeftWidth = 0;
@@ -377,27 +417,30 @@ class VoicesBraceAttachment implements LayoutAttachment {
         const labelsOf = context.scratch<BraceLabel[]>(this, () => []);
         const first = names[0].box;
         const em = this.ast.size;
-        const axisY = (index: number) => {
-            const { y, visualAxis } = names[index].box;
-            return y + visualAxis;
-        };
-        const top = axisY(0) - em * 0.5;
-        const bottom = axisY(names.length - 1) + em * 0.5;
+        const frames = names.map(({ box, track }) => {
+            const frame = frameOf(track, em, context);
+            const axis = box.y + box.visualAxis;
+            return {
+                ...frame,
+                top: axis + frame.top,
+                bottom: axis + frame.bottom,
+            };
+        });
+        const { top, line: insetTop } = frames[0];
+        const { bottom, line: insetBottom } = frames[frames.length - 1];
         if (bottom - top < 1e-6) return { regions: [], paint() {} };
 
-        // 各部分尺寸都以粗竖线宽度为单位，比例取自常见简谱软件的括线
-        const stem = Math.max(MIN_CONNECTOR_STEM, em * 0.19);
+        const stem = connectorStem(em);
         const reach = stem * BRACKET_HOOK_REACH;
         const drop = stem * BRACKET_HOOK_DROP;
         const anchorX = first.x + first.anchor;
         const x = anchorX + this.ast.braceSpace * CONNECTOR_LABEL_GAP_RATIO + stem / 2;
 
-        const inset = Math.min(stem * 0.67, em * 0.25);
         const line = {
-            x: x + stem * 1.33 - stem * 0.165,
-            y: top + inset,
-            w: stem * 0.33,
-            h: bottom - top - inset * 2,
+            x: x + stem * LINE_OFFSET - stem * LINE_WIDTH / 2,
+            y: top + insetTop,
+            w: stem * LINE_WIDTH,
+            h: bottom - top - (insetTop + insetBottom),
         };
         const bars: LayoutRegion[] = [];
         const paths: { commands: readonly PathCommand[]; transform: PathTransform }[] = [];
@@ -405,8 +448,11 @@ class VoicesBraceAttachment implements LayoutAttachment {
         const regions: LayoutRegion[] = [line];
         for (let i = 0; i < this.connections.length; i++) {
             const connection = this.connections[i];
-            const groupTop = axisY(connection.from - 1) - em * 0.5;
-            const groupBottom = axisY(connection.to - 1) + em * 0.5;
+            const from = frames[connection.from - 1];
+            const to = frames[connection.to - 1];
+            const brace = connection.kind === "brace";
+            const groupTop = brace ? from.top + from.brace : from.top;
+            const groupBottom = brace ? to.bottom - to.brace : to.bottom;
             if (connection.kind === "bracket") {
                 bars.push({ x: x - stem / 2, y: groupTop, w: stem, h: groupBottom - groupTop });
                 paths.push(
@@ -442,10 +488,10 @@ class VoicesBraceAttachment implements LayoutAttachment {
             }
         }
         bars.push(line);
-        // 在首声部名称宿主上发布连谱号细竖线顶端坐标，供行首小节号直接居中对齐
+        // 行首小节号居中对齐细竖线，落在括线顶端之上
         names[0].ports["bar.number"] = {
-            x: x + stem * 1.33 - first.x,
-            y: Math.min(top, ...regions.map(region => region.y)) - first.y,
+            x: x + stem * LINE_OFFSET - first.x,
+            y: Math.min(top + frames[0].brace, ...regions.map(region => region.y)) - first.y,
         };
         regions.push(...labels);
         return {

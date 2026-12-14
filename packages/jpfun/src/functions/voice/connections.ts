@@ -34,6 +34,8 @@ export const CURVED_BRACE_BOUNDS = pathBounds(CURVED_BRACE_COMMANDS);
 /** 方括线端钩，以粗竖线宽度为单位，绘制时上下镜像 */
 export const BRACKET_HOOK_REACH = 2.33;
 export const BRACKET_HOOK_DROP = 1.17;
+/** 端钩下沿与粗竖线内侧的交点（内角）在竖线端点之内的深度 */
+export const BRACKET_HOOK_CORNER = 0.27;
 const BRACKET_HOOK_BASE = 0.34;
 export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = [
     { op: "M", x: 0, y: 0 },

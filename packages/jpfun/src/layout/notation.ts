@@ -1,7 +1,8 @@
 import type { TemporalNodeBase } from "../functions/temporal.js";
+import type { Extent, Track } from "../lowering/track.js";
 import type { LoweringResult } from "../lowering/types.js";
 import { isLayoutAttachment } from "./types.js";
-import type { HostPainter, LayoutAttachment, LayoutDecorationHandler, LayoutResources } from "./types.js";
+import type { HostPainter, LayoutAttachment } from "./types.js";
 
 /** 附件的画法；附件自身就是默认实现 */
 export type AttachmentPainter = Pick<LayoutAttachment, "prepareHorizontal" | "createGeometry">;
@@ -9,7 +10,7 @@ export type AttachmentPainter = Pick<LayoutAttachment, "prepareHorizontal" | "cr
 /**
  * 记谱法：一次排版对默认画法的覆盖
  *
- * 节点、附件与装饰处理器自身就是默认画法（简谱），未覆盖的部分沿用默认。
+ * 节点与附件自身就是默认画法（简谱），未覆盖的部分沿用默认；主体不画的装饰由它的画法从 host.addon 中去掉。
  * 语义（端点、平移、测量顺序、身份）始终留在 lowering 结果上，记谱法只决定怎么画。
  * 工厂每次排版调用一次，闭包就是本轮状态；同一份 lowering 结果可以按不同记谱法各排一次。
  */
@@ -18,10 +19,10 @@ export interface Notation {
     host?(node: TemporalNodeBase): HostPainter | undefined;
     /** 附件画法，undefined 沿用附件，null 表示不画；依赖这个附件的查询读到新几何 */
     relation?(attachment: LayoutAttachment): AttachmentPainter | null | undefined;
-    /** 按 addon 键覆盖装饰处理器，null 表示不画 */
-    readonly decorations?: Readonly<Record<string, LayoutDecorationHandler | null>>;
     /** 记谱法自有的附件（谱线、连梁等），先于文档附件测量，后者因此能避让它们 */
     readonly attachments?: readonly LayoutAttachment[];
+    /** 轨道谱表相对视觉轴的上下沿，供连谱号等跨谱表的附件对齐；undefined 时附件按简谱的单行估计 */
+    staffExtent?(track: Track): Readonly<Extent> | undefined;
 }
 
 export type NotationFactory = (lowering: LoweringResult) => Notation;
@@ -46,11 +47,7 @@ export function hookHost<K extends HookKey>(node: TemporalNodeBase, key: K, run:
 }
 
 /** 解析本轮记谱法；不传工厂时各项都是默认画法 */
-export function bindNotation(
-    lowering: LoweringResult,
-    handlers: LayoutResources["decorationHandlers"],
-    factory?: NotationFactory,
-) {
+export function bindNotation(lowering: LoweringResult, factory?: NotationFactory) {
     const notation = factory?.(lowering) ?? {};
     const declared = lowering.attachments.filter(isLayoutAttachment);
     const painters = new Map<LayoutAttachment, AttachmentPainter | null>();
@@ -62,18 +59,8 @@ export function bindNotation(
     }
     const drawn = painters.size ? declared.filter(attachment => painters.get(attachment) !== null) : declared;
 
-    let decorationHandlers = handlers;
-    if (notation.decorations) {
-        const merged = new Map(handlers);
-        for (const [key, handler] of Object.entries(notation.decorations)) {
-            if (handler === null) merged.delete(key);
-            else if (handler) merged.set(key, handler);
-        }
-        decorationHandlers = merged;
-    }
-
     return {
-        decorationHandlers,
+        staffExtent: (track: Track) => notation.staffExtent?.(track),
         /** 本轮要测量的附件：记谱法自有的在前，丢弃的不在其中 */
         attachments: notation.attachments ? [...notation.attachments, ...drawn] : drawn,
         attachmentPainter: (attachment: LayoutAttachment): AttachmentPainter => painters.get(attachment) ?? attachment,

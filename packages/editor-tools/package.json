@@ -24,7 +24,7 @@
   "scripts": {
     "clean": "node -e \"for (const path of ['dist', 'tsconfig.tsbuildinfo']) require('node:fs').rmSync(path, { recursive: true, force: true })\"",
     "build": "tsc -b",
-    "prepack": "pnpm run clean && pnpm run build",
+    "prepack": "node ../../scripts/copy-licenses.mjs && pnpm run clean && pnpm run build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test \"test/*.test.mjs\""
   },
