@@ -14,15 +14,6 @@ const cases = [
     { name: "tuplet", call: "@tuplet({1 2 4},2", text: "3" },
 ] as const;
 
-function findFunction(node: ASTNodeBase, name: string): ASTFunctionNode | undefined {
-    if (node instanceof ASTFunctionNode && node.callName === name) return node;
-    for (const child of node.children ?? []) {
-        const found = findFunction(child, name);
-        if (found) return found;
-    }
-    return undefined;
-}
-
 /** 用默认测量器编译，同时记录每次测量请求的文本与样式 */
 function compileMeasured(source: string) {
     const measured: { text: string; style: TextStyle }[] = [];
@@ -44,7 +35,6 @@ for (const entry of cases) {
         ] as const) {
             const source = `${settings} ${entry.call}${argument}) @set(numberfont="Later")`;
             const { compiled, measured } = compileMeasured(source);
-            equal(compiled.diagnostics.filter(item => item.code === "W_SET_UNKNOWN_TARGET").length, settings.includes(`${entry.name}.font=`) ? 1 : 0);
             const drawn = recordCommands(compiled.layout).find(command => command.kind === "text" && command.text === entry.text);
             ok(drawn?.kind === "text");
             equal(drawn.style.fontFamily, expected, source);
@@ -52,7 +42,7 @@ for (const entry of cases) {
                 && item.style.fontFamily === expected);
             ok(measurement, source);
             deepEqual(drawn.style, measurement.style);
-            const ast = findFunction(compiled.ast, entry.name);
+            const ast = compiled.ast.content.find(node => node instanceof ASTFunctionNode && node.callName === entry.name);
             ok(ast);
             const serialized = ast.toString(source);
             const replay = compileScore(`${settings} ${serialized}`);

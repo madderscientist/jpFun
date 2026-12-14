@@ -20,12 +20,24 @@ function findFunction(source: string, match: (node: ASTFunctionNode) => boolean)
     return visit(parse(source));
 }
 
-const loweredUp = lower(`@up(1, #3', @text("上层")) 4`);
-const upTemporal = loweredUp.columns[0][0] as TemporalNodeBase & {
-    members: readonly TemporalNodeBase[];
-};
+/** 谱面上从高到低的数字顺序；y 越小越靠上 */
+const stackOrder = (source: string) => recordCommands(layoutOf(source))
+    .filter(command => command.kind === "text")
+    .sort((a, b) => a.y - b.y)
+    .map(command => command.text)
+    .join("");
+
+/** 逐位比较两份源码画出的文字位置 */
+const glyphPositions = (source: string) => recordCommands(layoutOf(source))
+    .filter(command => command.kind === "text")
+    .map(command => `${command.text}@${command.y.toFixed(4)}`)
+    .join(" ");
 
 test("up 成员不占全局列，共享和弦的时间位置与轨道", () => {
+    const loweredUp = lower(`@up(1, #3', @text("上层")) 4`);
+    const upTemporal = loweredUp.columns[0][0] as TemporalNodeBase & {
+        members: readonly TemporalNodeBase[];
+    };
     assert(loweredUp.columns.length === 2, "up members must not create independent global columns");
     assert(upTemporal.members.length === 3, "up must retain exactly one visible temporal per argument");
     assert(upTemporal.T.equals(1), "up duration must come from its first member");
@@ -191,19 +203,6 @@ test("叠在音符上方的状态标记传出和弦，但不撑宽横向占位",
     assert(notesOf(`@tempo(60) @tempo(150) > 1 1`).every(note => note.bpm === 150),
         "a tempo written inside a grace must escape the composite too");
 });
-
-/** 谱面上从高到低的数字顺序；y 越小越靠上 */
-const stackOrder = (source: string) => recordCommands(layoutOf(source))
-    .filter(command => command.kind === "text")
-    .sort((a, b) => a.y - b.y)
-    .map(command => command.text)
-    .join("");
-
-/** 逐位比较两份源码画出的文字位置 */
-const glyphPositions = (source: string) => recordCommands(layoutOf(source))
-    .filter(command => command.kind === "text")
-    .map(command => `${command.text}@${command.y.toFixed(4)}`)
-    .join(" ");
 
 test("_ 把成员叠到宿主下方，^ 叠到上方", () => {
     assert(stackOrder(`1 ^ 3`) === "31", "^ 必须把后写的成员放在宿主上方");

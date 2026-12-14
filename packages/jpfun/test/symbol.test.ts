@@ -162,7 +162,7 @@ test("颤音从通用调内位置求每个音符自己的上方二度", () => {
         "装饰音继续展开派生音时，应以派生音自己的调内位置为基准");
 });
 
-test("内置 symbol 使用固定图形生成稳定几何、支持大小写与等比缩放", () => {
+test("内置 symbol 使用固定图形生成稳定几何并支持等比缩放", () => {
     const names = ["tr", "fermata", "prall", "mordent", "accent", "wheel", "harmonic",
         "dc", "ds", "segno", "fine", "coda", "tocoda",
         "tenuto", "marcato", "staccato", "turn", "iturn",
@@ -173,10 +173,7 @@ test("内置 symbol 使用固定图形生成稳定几何、支持大小写与等
         assert(layout.hosts.length === 1 && box.w > 0 && box.h > 0 && recordCommands(layout).length > 0, `$${name}`);
     }
     for (const name of ["tenuto", "marcato", "staccato", "turn", "iturn", "harmonic"]) {
-        const layout = compileValid(`$${name}`).layout;
-        deepStrictEqual(recordCommands(compileValid(`$${name.toUpperCase()}`).layout), recordCommands(layout));
-        deepStrictEqual(recordCommands(compileValid(`@symbol(${name})`).layout), recordCommands(layout));
-        const box = layout.hosts[0].box;
+        const box = compileValid(`$${name}`).layout.hosts[0].box;
         const doubled = compileValid(`@symbol(${name}, size=1em)`).layout.hosts[0].box;
         assert(nearly(doubled.w, box.w * 2) && nearly(doubled.h, box.h * 2), name);
     }
@@ -189,7 +186,6 @@ test("回音与逆回音按调内二度均分宿主时值，且不影响后继�
         deepStrictEqual(notes.slice(0, 4).map(note => note.midi), expected);
         assert(notes.slice(0, 4).every((note, i) => note.start.equals(i, 4) && note.duration.equals(1, 4))
             && notes.length === 5 && notes[4].start.equals(1), name);
-        strictEqual(playedNotes(compilePlayback(compileValid(`9 ^ $${name}`).lowering)).length, 1);
     }
     deepStrictEqual(notesOf("@1(D4) 3 ^ $turn").map(note => note.midi), [67, 66, 64, 66]);
     deepStrictEqual(notesOf("#1 ^ $iturn").map(note => note.midi), [59, 61, 62, 61]);

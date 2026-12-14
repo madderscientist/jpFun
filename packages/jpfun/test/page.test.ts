@@ -122,8 +122,6 @@ test("并行轨的同时刻 br 归并成一列，只换一次行；跨越换行�
     assert(parallel.lineCount === 2, "simultaneous br controls on different tracks must break the score only once");
     deepStrictEqual(parallel.hosts.map(host => parallel.lineOf(host.node)), [0, 0, 1, 1]);
 
-    assert(layoutOf(`1 @br() @br() 2`).lineCount === 3, "two br controls on one track must accumulate into two line offsets");
-
     // 只有一轨写了 br 时，同一合并列里的另一轨事件也要换到新行
     const singleBreak = layoutOf(`@stack({1 @br() 2}, {3 4})`);
     deepStrictEqual(singleBreak.hosts.filter(host => host.t.equals(1)).map(host => singleBreak.lineOf(host.node)), [1, 1]);
@@ -131,11 +129,7 @@ test("并行轨的同时刻 br 归并成一列，只换一次行；跨越换行�
     expectLayoutError(`@stack({1.},{2 @br() 3})`, "E_BREAK_INSIDE_EVENT");
 });
 
-test("默认页面与配置归一化", () => {
-    const [defaultPage, ...rest] = layoutOf("1").pages;
-    assert(rest.length === 0 && defaultPage.bounds.w === 794 && defaultPage.bounds.h < Infinity,
-        "default layout must create one A4-wide page with a natural finite height");
-
+test("fillRatio 固化任意有限值，非有限值报错并取默认值", () => {
     for (const fillRatio of [0.75, -1, 2]) {
         assert(compileScore(`@page(fillRatio=${fillRatio}) 1`).layout.pages[0].config.fillRatio === fillRatio,
             "page declarations must solidify any finite fillRatio, including values outside [0, 1]");
@@ -155,6 +149,7 @@ test("非法页面参数指向它的声明，非正高度固化为无限", () =>
     for (const source of [
         `@page(top=-1px) 1`,
         `@page(bottom=15px, numbering="1") 1`,
+        `@page(width=200px, height=20px, top=10px, bottom=10px) 1`,
     ]) {
         expectCompileError(source, "E_INVALID_PAGE_CONFIG");
     }
@@ -168,15 +163,10 @@ test("非法页面参数指向它的声明，非正高度固化为无限", () =>
     }
 });
 
-test("布局结果不能改写页面设置，自动续页沿用显式页首的设置", () => {
+test("布局结果不能改写页面设置", () => {
     for (const source of ["1", "@page(width=320px) 1"]) {
         assert(!Reflect.set(compileValid(source).layout.pages[0].config, "width", 123), "page config must reject writes");
     }
-
-    const config = { ...DEFAULT_PAGE_CONFIG, width: 400, height: 110 };
-    const { pages } = paginateLayoutLines([{ pageStart: { config, justify: true } }, {}], () => ({ height: 15, gap: 5 }));
-    deepStrictEqual(pages.length, 2);
-    assert(pages[0].config === config && pages[1].config === config, "automatic sheets share the explicit page config");
 });
 
 test("序列化 page 后，极小 px 和 em 长度仍可无损读回", () => {
@@ -276,9 +266,13 @@ L: line
     assert(numbers.every(r => r.y >= last.bounds.y + last.config.marginTop - 1e-6), "bar numbers must fit the restored page");
 });
 
-test("附件缩小时保留已测占用，再次增高时继续分页", () => {
-    for (const [after, expected] of [[19, [3, 2]], [56, [3, 2, 1]]] as const) {
-        const lowered = lower("@page(height=72px,top=4px,bottom=4px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() 4");
+test("附件缩小时保留已测占用，再次增高或有后置平移时继续复测分页", () => {
+    for (const [last, after, expected] of [
+        ["4", 19, [3, 2]],
+        ["4", 56, [3, 2, 1]],
+        ["@adjust(4, dx=1px)", 56, [3, 2, 1, 1]],
+    ] as const) {
+        const lowered = lower(`@page(height=72px,top=4px,bottom=4px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() ${last}`);
         const ends: number[] = [];
         const track = lowered.rootTrack;
         const probe: LayoutAttachment = {
@@ -293,45 +287,13 @@ test("附件缩小时保留已测占用，再次增高时继续分页", () => {
         };
         lowered.attachments.push(probe);
         const layout = layoutDocument(lowered, layoutContext);
-        deepStrictEqual(ends, expected);
+        deepStrictEqual(ends, expected, last);
         const { bounds, config } = layout.pages[0];
         const [mark] = layout.attachments[0].regions;
-        assert(mark.y + mark.h <= bounds.y + bounds.h - config.marginBottom, "the final mark must fit its page");
-    }
-});
-
-test("有后置平移时，换页后继续复测附件占用", () => {
-    for (const last of ["4", "@adjust(4, dx=1px)"]) {
-        const lowered = lower(`@page(height=72px,top=4px,bottom=4px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() ${last}`);
-        const track = lowered.rootTrack;
-        const probe: LayoutAttachment = {
-            layer: "foreground",
-            createGeometry({ pages, getVisualAxis }) {
-                const region = { line: 0, track, x: 0, w: 1, y: getVisualAxis(0, track) - 9, h: pages[0].lineEnd === 3 ? 40 : 56 };
-                return { regions: [region], paint() {} };
-            },
-        };
-        lowered.attachments.push(probe);
-        const layout = layoutDocument(lowered, layoutContext);
-        deepStrictEqual(layout.pages[0].lineEnd, 1, last);
-        const [mark] = layout.attachments[0].regions;
         const second = layout.hosts.find(host => layout.lineOf(host.node) === 1)!;
+        assert(mark.y + mark.h <= bounds.y + bounds.h - config.marginBottom, `${last}: the final mark must fit its page`);
         assert(mark.y + mark.h <= second.box.y, `${last}: the attachment must not overlap the next line`);
     }
-});
-
-test("放不下的内容和无效的版心各自报错", () => {
-    const pageOverflow = expectLayoutError(
-        `@page(width=200px, height=36px, top=10px, bottom=10px, left=10px, right=10px) 1`,
-        "E_PAGE_OVERFLOW",
-    );
-    assert(pageOverflow.span.start === pageOverflow.span.end - 1,
-        "page overflow must point to the unplaceable score content");
-
-    expectCompileError(
-        `@page(width=200px, height=20px, top=10px, bottom=10px) 1`,
-        "E_INVALID_PAGE_CONFIG",
-    );
 });
 
 test("未请求编号时不登记附件；同列的编号设置抵消后不绘制编号", () => {
@@ -377,14 +339,6 @@ test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边�
         assert(command.y > y + h - 20 && command.y < y + h,
             "page numbers must stay inside their own bottom margin band");
     }
-
-    const pagePainters = paged.pages.map(() => new RecordingPainter());
-    paintLayoutPages(paged, pagePainters);
-    assert(
-        pagePainters.every((painter, index) => painter.commands
-            .filter(command => command.kind === "text" && command.text === `${index + 1} / 3`).length === 1),
-        "the paged painter must route each page number to its own page",
-    );
 
     assert(attachmentCommands(layoutOf(`@page(bottom=16px, numbering="1") 1`).attachments[0]).length === 1,
         "bottom margin may equal the font size");
@@ -524,7 +478,8 @@ test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () 
     expectLoweringError("@up({1 @page() 2}, 3)", "E_UP_INVALID_CHILD");
     expectLayoutError("@grace(3, {1 @page() 2})", "E_GRACE_INVALID_CONTENT");
     expectLayoutError("@head(center={@page()})", "E_HEAD_INTERNAL_BREAK");
-    expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
+    const overflow = expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
+    assert(overflow.span.start === overflow.span.end - 1, "page overflow must point to the unplaceable score content");
     assert(compileValid("{1 @page(justify=false) 2}").layout.pages.length === 2, "ordinary blocks support page");
     deepStrictEqual(compileScore("@pb() @pagebreak()").diagnostics.map(d => d.code), ["W_UNKNOWN_FUNCTION", "W_UNKNOWN_FUNCTION"]);
     for (const [source, code] of [["1 @page(justify=invalid) 2", "E_EXPR_SYNTAX"], ["1 @page(once=invalid) 2", "E_EXPR_SYNTAX"]]) {

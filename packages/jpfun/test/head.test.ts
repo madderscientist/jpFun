@@ -170,7 +170,7 @@ test("head 的末边界校验支持多个、嵌套和并行谱头", () => {
     }
 });
 
-test("H 声明合并并保持一次声明一行", () => {
+test("连续 H 声明合并为一个谱头且一次声明一行，空行分段", () => {
     const source = `H.title: 标题
 H.subtitle: 副标题
 H.author: 作者
@@ -180,8 +180,10 @@ H.left: @text(A) @text(B)
     const text = textCommands(source);
     assert(text("标题").y < text("副标题").y, "title and subtitle must occupy consecutive center rows");
     assert(nearly(text("A").y, text("B").y), "one H declaration must remain one visual row");
-    assert(layoutOf(source).hosts.filter(({ node }) => node.ast instanceof ASTFunctionNode && node.ast.callName === "note").length === 1,
-        "consecutive H declarations must compile as one head block");
+    const headCount = (score: string) => compileScore(score).ast.content
+        .filter(node => node instanceof ASTFunctionNode && node.callName === "head").length;
+    assert(headCount(source) === 1, "consecutive H declarations must compile as one head block");
+    assert(headCount(`H.title: A\n\nH.title: B`) === 2, "a blank line must start a new head block");
 
     const boxes = textObjects(source);
     for (const name of ["标题", "副标题"]) {
@@ -240,7 +242,7 @@ H.title: 标题
         "a fixed-width box inside a side slot must not shift the center slot");
 });
 
-test("H 调号速度作用于正文，保留源码范围并支持空行分段", () => {
+test("H 调号速度作用于正文并保留源码范围", () => {
     const source = `H.signature: 1 = D4  4 / 4\nH.tempo: 90\n@br()\n1 2 3 4 |`;
     const layout = layoutOf(source);
     const spanOf = (name: string) => {
@@ -250,8 +252,4 @@ test("H 调号速度作用于正文，保留源码范围并支持空行分段", 
     assert(spanOf("key") === "1 = D4" && spanOf("meter") === "4 / 4", "key and meter must keep their source spans");
     const note = callObject(layout, "note").node as TemporalNodeBase & { resolvedMidi: number };
     assert(note.resolvedMidi === 62 && playedNotes(compilePlayback(lower(source)))[0].bpm === 90, "head state applies to score");
-
-    const twoHeads = compileScore(`H.title: A\n\nH.title: B`).ast.content
-        .filter(node => node instanceof ASTFunctionNode && node.callName === "head");
-    assert(twoHeads.length === 2, "a blank line must start a new head block");
 });

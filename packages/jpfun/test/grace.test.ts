@@ -31,11 +31,6 @@ function layoutGrace(source: string) {
 const rectsOf = (grace: ReturnType<typeof layoutGrace>) => grace.commands.filter(command => command.kind === "rect");
 const textsOf = (grace: ReturnType<typeof layoutGrace>) => grace.commands.filter(command => command.kind === "text");
 
-/** 倚音向宿主借走的演奏时值：前倚音先发声，所以就是首个 gesture 的时长 */
-function stealOf(source: string) {
-    return playedNotes(compilePlayback(lower(source)))[0].duration.toNumber();
-}
-
 const plainNote = layoutGrace(`1`).result.hosts[0];
 const preGrace = layoutGrace(`2>1`);
 const preGraceNode = preGrace.result.hosts[0];
@@ -97,7 +92,9 @@ test("倚音按书写时值的四分之一播放，增加减时线也缩短播�
     for (const [source, duration] of [
         ["1>2", 1 / 8], ["1/>2", 1 / 16], ["2.>1", 3 / 16], ["2>1////", 1 / 32],
     ] as const) {
-        assert(nearly(stealOf(source), duration), `${source}: unexpected quarter-duration steal or host-half cap`);
+        // 前倚音先发声，所以它向宿主借走的演奏时值就是首个 gesture 的时长
+        const steal = playedNotes(compilePlayback(lower(source)))[0].duration.toNumber();
+        assert(nearly(steal, duration), `${source}: unexpected quarter-duration steal or host-half cap`);
     }
 });
 
@@ -327,7 +324,7 @@ function bracketOf(layout: ReturnType<typeof layoutOf>) {
     return bracket.regions[0];
 }
 
-test("倚音子域连同附件先排版：括线在声部之间撑出空间，并计入复合盒", () => {
+test("倚音子域连同附件先排版：括线在声部之间撑出空间，并计入前后倚音的复合盒", () => {
     const lowerVoice = layoutOf(`{@tuplet({1 2 3},2) & 1}>1`);
     const { node } = lowerVoice.hosts[0];
     assert(node instanceof GraceTemporal, "expected a grace composite");
@@ -336,7 +333,11 @@ test("倚音子域连同附件先排版：括线在声部之间撑出空间，�
     assert(branch.y + branch.h <= bracket.y + 1e-6 && bracket.y + bracket.h <= main.y + 1e-6,
         "a bracket on the lower voice must push the upper voice above it, as in the document");
 
-    for (const source of [`{1 & @tuplet({3 4 5},2)}>2`, `@grace(1,@tuplet({2 3 4},2))`]) {
+    for (const source of [
+        `{1 & @tuplet({3 4 5},2)}>2`,
+        `@grace(1,@tuplet({2 3 4},2))`,
+        `@grace(1,@tuplet({2 3 4},2), side=post)`,
+    ]) {
         const layout = layoutOf(source);
         const { node: composite, box: compositeBox } = layout.hosts[0];
         const box = bracketOf(layout);

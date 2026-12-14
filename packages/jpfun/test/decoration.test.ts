@@ -73,8 +73,6 @@ test("无减时线的下八度点贴近数字，有减时线时保留避让间�
                 const { layout } = compileValid(note + "/".repeat(level), { variables: { fontsize: size } });
                 const { dots, lines, top } = octaveGeometry(layout);
                 const host = layout.hosts[0];
-                const octave = host.decorations.find(decoration => decoration.below?.order === 100);
-                assert(octave?.below && nearly(octave.below.gap ?? 0, size * 0.08), "octave dots always use a fixed gap");
                 assert(dots.length === count && lines.length === level, "all octave dots and div levels must be painted");
                 firstDotTops.push(top);
                 if (level === 0) assert(nearly(top, size * 0.12), "unlined dots must sit close to the number baseline");

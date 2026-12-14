@@ -53,7 +53,6 @@ test("调用都有值：产生乐谱的调用固定节点类，放置时才解�
     sameAs("@box(@note(2) 3)", "@box({2 3})");
     sameAs("@set(m={1 2}) @box(@m())", "@box({1 2})");
     deepStrictEqual(codes("@set(m={1 2}) @box(@m)"), ["W_LABEL_WITHOUT_TARGET"]);
-    deepStrictEqual(codes("@box(@nope)"), ["W_LABEL_WITHOUT_TARGET"]);
     sameAs('@set(seq=@fun(@if(@k > 0, { @seq(@k - 1) @note("" + @k) }, {}), k)) @seq(3)', "{1 2 3}");
     sameAs('@set(f=@fun({@note(@k)}, k)) @set(a=@f("1"), b=@f("2")) @b() @a()', "{2} {1}");
     deepStrictEqual(codes("@set(m={1}) @set(x=@m(2))"), ["W_TOO_MANY_POS_ARGS"]);

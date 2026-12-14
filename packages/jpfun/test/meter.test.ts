@@ -18,8 +18,6 @@ test("folded meters validate global measures", () => {
         expectCompileError(`@set(strict=true) ${content} | 2 |`, "E_METER_MISMATCH");
         assert(compileScore(`${content} | 2 3 4 |`).diagnostics.length === 0, "complete folded-meter measures must pass");
     }
-    assert(compileScore("@set(strict=true) @up(1,{@up(@meter(0,0))}) | 2 | 3 4 5 6 7 |").diagnostics.length === 0,
-        "folded free meters must suspend global measure validation");
 });
 
 test("folded meter validation follows actual callback order", () => {

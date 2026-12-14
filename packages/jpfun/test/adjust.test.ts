@@ -42,9 +42,6 @@ test("嵌套 adjust 的位置与尺寸增量逐层叠加", () => {
     assert(nearly(to.x - from.x, 9) && nearly(to.y - from.y, -14) && nearly(to.w - from.w, 10) && nearly(to.h - from.h, 13),
         "嵌套 dx/dy/dw/dh 必须叠加");
     assert(nearly(nested.hosts[1].box.x, base.hosts[1].box.x + 10), "右邻只受累计 dw 影响");
-
-    const clamped = layoutOf(`@adjust(@adjust(1, dw=-100px, dh=-100px), dw=100px, dh=100px)`).hosts[0].box;
-    assert(nearly(clamped.w, 100) && nearly(clamped.h, 100), "嵌套尺寸增量必须先执行内层截断，再执行外层增量");
 });
 
 test("折叠成员也能微调：@up 的上方标记与倚音", () => {
@@ -180,15 +177,13 @@ test("外包复合函数时保留对象身份与既有布局机制", () => {
     assert(contains(frameOf(tied), tieOf(tied).regions[0]), "box 必须仍能读取内部关系对象的边界");
 });
 
-test("负 dw/dh 缩小占位但最终尺寸保持非负", () => {
-    const base = layoutOf(`1`).hosts[0].box;
-    const shrunk = layoutOf(`@adjust(1, dw=-5px, dh=-5px)`).hosts[0].box;
-    assert(nearly(shrunk.w, Math.max(0, base.w - 5)) && nearly(shrunk.h, Math.max(0, base.h - 5)), "负 dw/dh 必须缩小尺寸");
-    assert(nearly(shrunk.anchor / shrunk.w, base.anchor / base.w), "缩小时也必须保持左右占位比例");
-
+test("负 dw/dh 缩小占位但最终尺寸保持非负，嵌套时逐层截断", () => {
     const collapsed = layoutOf(`@adjust(1, dw=-100px, dh=-100px)`).hosts[0].box;
     // 尺寸增量不能产生负宽高，宽度归零时左右占位也归零
     deepStrictEqual([collapsed.w, collapsed.h, collapsed.anchor], [0, 0, 0]);
+
+    const clamped = layoutOf(`@adjust(@adjust(1, dw=-100px, dh=-100px), dw=100px, dh=100px)`).hosts[0].box;
+    assert(nearly(clamped.w, 100) && nearly(clamped.h, 100), "嵌套尺寸增量必须先执行内层截断，再执行外层增量");
 });
 
 test("没有作用对象时报警告，且不绕过 attachment 自身的语义校验", () => {

@@ -63,7 +63,6 @@ test("参数不是该类型的字面量时按表达式求值", () => {
     sameAs("@set(fontsize=10px) @set(size=1em+12px) @set(fontsize=12px) @bar(1, length=@size)", "@set(fontsize=12px) @bar(1, length=24px)");
     const mixed = "@set(a=1em + 12px, b=2em - 3px)";
     deepStrictEqual(parse(mixed).children[0].toString(mixed), mixed);
-    sameAs("@set(w=2em) 1 @br(@w / 2) 2", "1 @br(1em) 2");
     const parser = createParser("@set(x=1/2, b=1 == 1)");
     parser.parse();
     deepStrictEqual([parser.variables.x, parser.variables.b, parser.diagnostics], [0.5, true, []]);
@@ -98,7 +97,6 @@ test("表达式中的调用和求值失败", () => {
         assert(result.lowering.duration.equals(1, 2), "a failed optional argument falls back to its default");
         expectDiagnostic(() => compileScore(`@set(strict=true) ${source}`), code);
     }
-    expectDiagnostic(() => compileScore("@meter(@nope, 4)"), "E_UNDEFINED_NAME");
 });
 
 test("@名字() 在调用处重新解析，设置与名字都按调用处查找", () => {

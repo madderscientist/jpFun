@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
 
-import { preprocessSource } from "../src/parser/preprocess.js";
 import { compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { assert, expectCompileError, expectDiagnostic, recordCommands } from "./helpers.js";
@@ -72,16 +71,6 @@ test("desugaring preserves wrappers, typed defaults and tie endpoints", () => {
             .filter(event => event.kind === "note-on").map(event => [event.midi, event.at.toString()]);
         deepStrictEqual(notes(after), notes(before));
     }
-});
-
-test("compileScore 一次性返回可直接渲染的完整结果", () => {
-    const source = "1 % comment\n2 | 3";
-    const compiled = compileScore(source);
-    assert(compiled.layout.hosts.length === 4, "compileScore must return a directly renderable layout");
-    assert(compiled.lowering.columns.length === 4, "compileScore must preserve the complete lowering result");
-    assert(compiled.diagnostics.length === 0, "valid default pipeline input must not create diagnostics");
-    assert(compiled.maskedSource === preprocessSource(source).maskedSource,
-        "compileScore must expose the offset-preserving preprocessing result");
 });
 
 test("多声部跨行乐谱的轨道、歌词与连音线", () => {

@@ -35,7 +35,6 @@ test("相邻分割音符自动连梁，连梁内的音符间距更紧凑", () =>
     }
     // 自动连梁合并共享层并保留一条内层短梁；关闭后各自在本地绘制
     deepStrictEqual([rectCount(auto), rectCount(disabled)], [2, 4]);
-    strictEqual(layoutOf(`1// @text("barrier") 2//`).attachments.length, 0);
 });
 
 test("一个 div 作用域总是连成一条梁，层数决定线数，autobeam=false 不断开作用域内部", () => {
@@ -58,10 +57,11 @@ test("autobeam 可以只关掉单个 div", () => expectBeams([
     [`{@div(@set(bpm=120), 1, autobeam=false) 1/} ^ 3 2/`, 1],
 ]));
 
-test("自动连梁在拍点、换行、小节线与并行轨处分组", () => expectBeams([
+test("自动连梁在拍点、换行、小节线、文字与并行轨处分组", () => expectBeams([
     [`1/ 2/ 3/ 4/`, 2],
     [`1/ 2// @br() 1/2/`, 2],
     [`1// 2// | 3// 4// 5// 6//`, 2],
+    [`1// @text("barrier") 2//`, 0],
     [`@stack({1// 2//}, {3// 4//})`, 2],
     [`@div({@div({1 2}, 1) 3}, 1)`, 1],
 ]));
@@ -134,7 +134,6 @@ test("显式 @beam 只连接相邻端点，否则报错", () => {
         `1/@a @up(3/, @bar()) 2/@b @beam(a,b)`,
         `@set(div.autobeam=false) 1/@a @br() 2/@b @beam(a,b)`,
         `@set(div.autobeam=false) @stack({1/@a}, {2/@b}) @beam(a,b)`,
-        `@set(div.autobeam=false) 1/@a 2/@b @beam(b,a)`,
     ]) {
         expectLayoutError(source, "E_NON_ADJACENT_BEAM");
     }

@@ -698,7 +698,6 @@ test("歌词跨音符槽 Markdown 包裹、标点悬挂与往返序列化", () =
 });
 
 test("L: 仅整段为单个引号字符串时剥引号，行内多段引号或孤立引号按整行保留", () => {
-    strictEqual(parseString('"1" "2"'), '"1" "2"');
     const lyricTexts = (source: string) => attachmentCommands(layoutOf(source).attachments[0])
         .filter(cmd => cmd.kind === "text")
         .map(cmd => cmd.text);

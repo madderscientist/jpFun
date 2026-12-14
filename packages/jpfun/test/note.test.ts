@@ -2,13 +2,12 @@ import { test } from "node:test";
 import strictAssert from "node:assert/strict";
 
 import { ASTTextNode, type ASTFunctionNode } from "../src/functions/ASTtypes.js";
-import { layoutDocument } from "../src/layout/engine.js";
 import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import { pathBounds } from "../src/layout/path.js";
 import { compileScore } from "../src/pipeline.js";
 import { transformNotes, type NoteTransform } from "../src/functions/note/index.js";
 import { applySourceEdits } from "../src/functions/note/source-transform.js";
-import { assert, expectCompileError, layoutContext, layoutOf, lower, nearly, parse, recordCommands } from "./helpers.js";
+import { assert, compileValid, expectCompileError, layoutOf, lower, nearly, parse, recordCommands } from "./helpers.js";
 
 function transformed(source: string, operation: NoteTransform, ranges?: { start: number; end: number }[]) {
     return applySourceEdits(source, transformNotes(source, lower(source), operation, ranges, lower));
@@ -26,8 +25,8 @@ const C = "@set(note.carry=true) ";
 const midis = (source: string) => noteFacts(source).map(note => note.midi);
 
 test("note source transformations preserve pitches, timing, selections and JE scopes", () => {
-    const source = '@set(note.acc=#) 1 C4 #1 C#4 b1 Cb4 n1 Cn4 @n(1) @n(C4)';
-    strictAssert.deepEqual(noteFacts(source).map(note => note.midi), [60, 60, 61, 61, 59, 59, 60, 60, 61, 61]);
+    strictAssert.deepEqual(midis('@set(note.acc=#) 1 C4 #1 C#4 b1 Cb4 n1 Cn4 @n(1) @n(C4)'),
+        [60, 60, 61, 61, 59, 59, 60, 60, 61, 61]);
     strictAssert.equal(transformed("123", "to-absolute", [{ start: 1, end: 2 }]), "1D4 3");
     strictAssert.equal(transformed("3 7 B4 E4", "semitone-up"), "4 1' C5 F4");
     strictAssert.equal(transformed("1 4 C4 F4", "semitone-down"), "7, 3 B3 E4");
@@ -133,8 +132,8 @@ test("附点优先使用宿主端口，缺失时才退回右边界", () => {
     );
 });
 
-for (const [alias, digit, glyph] of [["X", "9", "X"], ["Z", "0", "0"]]) {
-    test(`${alias} 与数字 ${digit} 使用相同的记号语义`, () => {
+test("X 与数字 9、Z 与数字 0 分别使用相同的记号语义", () => {
+    for (const [alias, digit, glyph] of [["X", "9", "X"], ["Z", "0", "0"]]) {
         const source = `${alias} @note(${alias}) ${digit}`;
         const result = layoutOf(source);
         const glyphs = recordCommands(result)
@@ -143,14 +142,14 @@ for (const [alias, digit, glyph] of [["X", "9", "X"], ["Z", "0", "0"]]) {
         const notes = result.hosts;
         const nodes = notes.map(note => note.node as TemporalNodeBase & { resolvedMidi: number | null });
 
-        strictAssert.deepEqual(glyphs, [glyph, glyph, glyph]);
+        strictAssert.deepEqual(glyphs, [glyph, glyph, glyph], source);
         assert(nodes.every(note => note.resolvedMidi === null), `${alias} 和 ${digit} 都不具有旋律音高`);
         assert(nodes.every(note => note.ast.toString(source).startsWith(`@n(${digit},`)),
             `${alias}、@note(${alias}) 和 ${digit} 的去糖写法必须归一为 ${digit}`);
         assert(nearly(notes[0].box.w, notes[2].box.w) && nearly(notes[0].box.h, notes[2].box.h),
             `${alias} 和 ${digit} 必须使用相同的记谱盒`);
-    });
-}
+    }
+});
 
 test("numberweight controls note, meter and rest with default 700 and lexical scope", () => {
     const source = [
@@ -298,8 +297,8 @@ test("不规范的调性先按音高归一化，读不懂才退回 C4，严格�
 });
 
 test("tempo 与 key 自己上谱，set 纯词法，不可见事件不分配布局资源", () => {
-    const loweredState = lower(`@tempo(90) @1(D4) @program(1) @set(note.color=#f00) 1 @br()`);
-    const stateResult = layoutDocument(loweredState, layoutContext);
+    const { lowering: loweredState, layout: stateResult } =
+        compileValid(`@tempo(90) @1(D4) @program(1) @set(note.color=#f00) 1 @br()`);
     const invisibleStateEvents = loweredState.columns
         .flat()
         .filter(event => !event.visual);

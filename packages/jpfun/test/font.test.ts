@@ -31,7 +31,7 @@ test("ParserContext variables preserve defaults, resets and child scope", () => 
     deepStrictEqual(child.variables, defaults);
 });
 
-test("ParserContext preserves raw root overrides independently and setVariable resets defaults", () => {
+test("ParserContext preserves raw root overrides independently", () => {
     for (const variables of [
         { font: "Custom", numberfont: "Digits", numberweight: 400, fontsize: 30, strict: true, custom: "" },
         { font: "", numberfont: undefined, numberweight: 0, fontsize: 0, strict: false, custom: undefined },
@@ -41,7 +41,6 @@ test("ParserContext preserves raw root overrides independently and setVariable r
         const independent = new ParserContext({ source: "", variables });
         deepStrictEqual(root.variables, original);
         root.setVariable("fontsize", { px: 0, em: 0 });
-        strictEqual(root.variables.fontsize, DEFAULT_FONT_SIZE);
         deepStrictEqual(independent.variables, original);
         deepStrictEqual(variables, original);
     }

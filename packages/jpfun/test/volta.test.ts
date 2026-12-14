@@ -17,9 +17,6 @@ const houseOf = (layout: Layout, source: string) =>
 const horizontalsOf = (house: Layout["attachments"][number]) => attachmentCommands(house)
     .filter(command => command.kind === "line")
     .filter(command => nearly(command.y1, command.y2));
-const verticalsOf = (house: Layout["attachments"][number]) => attachmentCommands(house)
-    .filter(command => command.kind === "line")
-    .filter(command => nearly(command.x1, command.x2));
 
 test("反复线把段落展开成多遍播放", () => {
     assert(played(`1 ||| 2`) === "1@0 3@1", "终止线只改变样式，不得进入反复播放控制流");
@@ -292,12 +289,12 @@ test("括线高度只看房子覆盖的列", () => {
     assert(inside > plain + 1, `区间内的高标记应把括线顶上去，${inside} vs ${plain}`);
 });
 
-test("房子中间只为横线留白，两端分别避让折钩和编号", () => {
+test("房子中间只为横线留白，两端分别避让折钩和编号，open 的终点不避让竖钩", () => {
     const size = 24;
     const gap = size * 0.2;
     const halfStroke = size * 0.055 / 2;
-    const inspect = (notes: string, passes = "1") => {
-        const layout = layoutOf(`${notes} @volta(a,b,${passes}) @br() 6`, size);
+    const inspect = (notes: string, args = "1") => {
+        const layout = layoutOf(`${notes} @volta(a,b,${args}) @br() 6`, size);
         const house = layout.attachments[0];
         const lines = attachmentCommands(house).filter(command => command.kind === "line");
         return { layout, top: lines[0], hook: lines[1].y2 - lines[1].y1 };
@@ -309,12 +306,18 @@ test("房子中间只为横线留白，两端分别避让折钩和编号", () =>
     assert(nearly(middle.layout.hosts.at(-1)!.box.y - without.hosts.at(-1)!.box.y, gap + 2 * halfStroke),
         "line spacing must reserve only the actual added height, not the hook height");
 
-    for (const [notes, index] of [["1''''@a 2 3 4 5@b", 0], ["1@a 2 3 4 5''''@b", 4]] as const) {
-        const ending = inspect(notes);
+    for (const [notes, index, args] of [
+        ["1''''@a 2 3 4 5@b", 0, "1"],
+        ["1@a 2 3 4 5''''@b", 4, "1,open=false"],
+    ] as const) {
+        const ending = inspect(notes, args);
         const host = ending.layout.hosts[index];
         assert(getLayoutBounds(host).y - ending.top.y1 >= ending.hook + gap + halfStroke - 1e-6,
             "a tall endpoint must clear the full vertical hook");
     }
+    const open = inspect("1@a 2 3 4 5''''@b", "1,open=true");
+    assert(nearly(getLayoutBounds(open.layout.hosts[4]).y - open.top.y1, gap + halfStroke),
+        "an open end must clear only the horizontal stroke plus the gap");
     const label = inspect("1@a 2 3'''' 4 5@b", "1,2,3,4,5,6,7,8,9");
     assert(getLayoutBounds(label.layout.hosts[2]).y - label.top.y1 > gap + halfStroke + 1,
         "a long pass label must avoid tall notes underneath its actual width");
@@ -340,19 +343,4 @@ test("房子画出上方括线、两端下折和遍数标签", () => {
     deepStrictEqual(labelsOf(layout.attachments[1]).map(command => command.text), ["2."]);
     const shared = layoutOf(`|: 1 2@a :| :| 3@b || @volta(a, a, 1, 2) @volta(b, b, 3)`);
     deepStrictEqual(labelsOf(shared.attachments[0]).map(command => command.text), ["1.2."], "共用房子的标签应把遍数依次写出");
-});
-
-test("open 的终点不再为竖钩避让", () => {
-    const size = 24;
-    const gap = size * 0.2;
-    const halfStroke = size * 0.055 / 2;
-    const clearance = (open: boolean) => {
-        const layout = layoutOf(`1@a 2 3 4 5''''@b @volta(a,b,1,open=${open}) @br() 6`, size);
-        const house = layout.attachments[0];
-        return { value: getLayoutBounds(layout.hosts[4]).y - horizontalsOf(house)[0].y1, house };
-    };
-    const closed = clearance(false);
-    const hook = verticalsOf(closed.house)[1];
-    assert(closed.value >= hook.y2 - hook.y1 + gap + halfStroke - 1e-6, "默认仍要为终点竖钩留白");
-    assert(nearly(clearance(true).value, gap + halfStroke), "开放终点只为横线留白");
 });

@@ -70,6 +70,7 @@ function recordPages(source: string) {
 }
 
 const PAGED = "@page(width=200px, height=70px, top=10px, bottom=10px, left=20px, right=20px) @set(br.gap=5px)";
+const NUMBERED = "@page(width=200px, height=90px, top=10px, bottom=20px, left=20px, right=20px, numbering=\"1 / 1\") @set(br.gap=5px)";
 
 test("时值对象的 kind 默认取函数主名，糖语法与别名不影响", () => {
     const kinds = (source: string) => compileValid(source).layout.hosts.map(host => host.node.kind);
@@ -108,10 +109,9 @@ test("每个 attachment 各成一组，kind 由实现声明", () => {
         ["@adjust({1@a 2@b @tie(a,b)}, dx=5px)", tie],
     ];
     for (const [source, shape] of cases) deepStrictEqual(svgShapes(source), [shape], source);
-});
 
-test("其余 attachment 的组 kind", () => {
-    const cases: [source: string, kinds: string[]][] = [
+    // 其余 attachment 只比较顶层组的 kind
+    const kindCases: [source: string, kinds: string[]][] = [
         ["@box({1 2}, 2px, 1px) @text(A)", ["box", "note", "note", "text"]],
         ["1@a 2 3@b @dyn(a,b,20)", ["note", "note", "note", "dyn"]],
         ["1@a 5@b @gliss(a,b)", ["note", "note", "gliss"]],
@@ -121,7 +121,7 @@ test("其余 attachment 的组 kind", () => {
         ["@tuplet({1 2 3}, 2)", ["note", "note", "note", "tuplet"]],
         ["1@a 2@b :| @volta(a,b,1)", ["note", "note", "bar", "volta"]],
     ];
-    for (const [source, kinds] of cases) deepStrictEqual(topKinds(source), [kinds], source);
+    for (const [source, kinds] of kindCases) deepStrictEqual(topKinds(source), [kinds], source);
 });
 
 test("多声部的歌词每个声部一组，小节号全文一组", () => {
@@ -143,9 +143,7 @@ test("跨页对象在每页各输出一个组", () => {
         "note(text:4) tie(path)",
     ]);
 
-    const numbered = "@page(width=200px, height=90px, top=10px, bottom=20px, left=20px, right=20px, numbering=\"1 / 1\") @set(br.gap=5px)\n"
-        + "1 @br() 2 @br() 3 @br() 4 @br() 5 @br() 6";
-    deepStrictEqual(svgShapes(numbered), [
+    deepStrictEqual(svgShapes(`${NUMBERED}\n1 @br() 2 @br() 3 @br() 4 @br() 5 @br() 6`), [
         "note(text:1) note(text:2) page-number(text:1 / 3)",
         "note(text:3) note(text:4) page-number(text:2 / 3)",
         "note(text:5) note(text:6) page-number(text:3 / 3)",
@@ -189,13 +187,11 @@ test("SvgPainter 递归删除空组、忽略多余的 endGroup 并转义 kind", 
     painter.endGroup();
     const svg = painter.toSvg({ x: 0, y: 0, w: 10, h: 10 });
     deepStrictEqual(groupTree(svg).children.map(shape), ["kept(a&quot;&lt;b(line))"]);
-    assert(svg.includes("<g data-kind=\"a&quot;&lt;b\">"), svg);
 });
 
 test("分页录制后回放与直接导出 SVG 一致", () => {
-    const source = "@page(width=200px, height=90px, top=10px, bottom=20px, left=20px, right=20px, numbering=\"1 / 1\") @set(br.gap=5px)\n"
-        + "{2/ 3/}>1/ 4/ @arp({1 ^ 3 ^ 5}) @br() #2'./ 1@a 8 @br() @voice({1 2}, , \"甲 乙\") @br() 5@b @tie(a,b)";
-    const { layout, recordings } = recordPages(source);
+    const { layout, recordings } = recordPages(`${NUMBERED}
+{2/ 3/}>1/ 4/ @arp({1 ^ 3 ^ 5}) @br() #2'./ 1@a 8 @br() @voice({1 2}, , "甲 乙") @br() 5@b @tie(a,b)`);
     const bounds = layoutPageBounds(layout);
     const expected = renderLayoutPagesToSvg(layout);
     const replayed = recordings.map((recording, index) => {
@@ -205,5 +201,4 @@ test("分页录制后回放与直接导出 SVG 一致", () => {
     });
     deepStrictEqual(replayed, expected);
     strictEqual(expected.length, 4);
-    for (const svg of expected) assert(svg.includes("<g data-kind=\"page-number\">"), svg);
 });

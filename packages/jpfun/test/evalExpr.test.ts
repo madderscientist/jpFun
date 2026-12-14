@@ -88,11 +88,10 @@ test("+ 的任一侧是文字时拼接", () => {
     ]);
 });
 
-test("内容值不支持任何中缀运算", () => {
-    fails("{1} + {2}", "E_OPERAND_TYPE", "{1} + {2}");
-    fails("{1} - {2}", "E_OPERAND_TYPE", "{1} - {2}");
-    fails("{1} + 1", "E_OPERAND_TYPE", "{1} + 1");
-    fails("{1} == {1}", "E_OPERAND_TYPE", "{1} == {1}");
+test("内容值不支持任何中缀运算，与文字也不拼接", () => {
+    for (const source of ["{1} + {2}", "{1} - {2}", "{1} + 1", '"a" + {1 2}', "{1} == {1}"]) {
+        fails(source, "E_OPERAND_TYPE", source);
+    }
 });
 
 test("@名字 取值，@名字(...) 调用", () => {
@@ -128,7 +127,6 @@ test("错误：诊断代码与区间", () => {
     fails("1 + @nope", "E_UNDEFINED_NAME", "@nope");
     fails('@n - "x"', "E_OPERAND_TYPE", '@n - "x"');
     fails("1 + 2 * true", "E_OPERAND_TYPE", "2 * true");
-    fails('"a" + {1 2}', "E_OPERAND_TYPE", '"a" + {1 2}');
     fails("2em * 1em", "E_OPERAND_TYPE", "2em * 1em");
     fails('"a" < "b"', "E_OPERAND_TYPE", '"a" < "b"');
     fails("1 == true", "E_OPERAND_TYPE", "1 == true");

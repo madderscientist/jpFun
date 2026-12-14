@@ -112,7 +112,7 @@ test("readCall locates first top-level equals, resets at commas and preserves em
     }
 });
 
-test("未闭合的调用仍然向编辑器暴露语法信息", () => {
+test("未闭合的调用（含嵌套）仍向编辑器暴露语法信息并报错", () => {
     const incomplete = `@page(width=800px, height= % comment`;
     const { syntax, diagnostics } = analyzeScoreSyntax(incomplete);
     assert(syntax.calls.length === 1 && syntax.calls[0].closeParenSpan === undefined,
@@ -120,13 +120,21 @@ test("未闭合的调用仍然向编辑器暴露语法信息", () => {
     assert(hasToken(incomplete, "function", "@page") && hasToken(incomplete, "property", "width")
         && hasToken(incomplete, "length", "800px") && hasToken(incomplete, "comment", "% comment"),
     "syntax analysis must classify function name, named argument, typed value and masked comment");
-    assert(diagnostics.length > 0, "an incomplete call must report a diagnostic without throwing");
+    deepStrictEqual(diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL"]);
+
+    const nested = analyzeScoreSyntax(`{@page(width=1}`);
+    assert(nested.syntax.calls.some(call => call.name === "page"), "an incomplete nested call must remain visible");
+    assert(nested.diagnostics.some(item => item.code === "E_UNTERMINATED_CALL"), "an incomplete nested call must report its error");
+
+    expectDiagnostic(() => compileScore(`@page(width=795px, he`), "E_UNTERMINATED_CALL");
+    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL"]);
+    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, 1, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL", "E_POSARG_AFTER_KWARG"]);
 });
 
 test("变长内容暴露嵌套的 atom 与语法糖运算符", () => {
-    const nested = analyzeScoreSyntax(`@voices(@voice({1/ 2}, A))`).syntax;
-    assert(nested.tokens.some(token => token.kind === "atom"), "variadic content must expose atom syntax");
-    assert(nested.tokens.some(token => token.kind === "operator"), "variadic content must expose sugar operators");
+    const source = `@voices(@voice({1/ 2}, A))`;
+    assert(hasToken(source, "atom", "1") && hasToken(source, "operator", "/"),
+        "variadic content must expose nested atoms and sugar operators");
 });
 
 test("voice connection declarations are complete operator tokens, not notes or bars", () => {
@@ -148,16 +156,6 @@ test("voice connection declarations are complete operator tokens, not notes or b
         assert(!syntax.tokens.some(token => token.kind === "operator" && /^V/.test(source.slice(token.span.start, token.span.end))),
             "strings, lyrics and comments must not start connection groups");
     }
-});
-
-test("嵌套的未闭合调用同时保留可见性和错误", () => {
-    const boundedResult = analyzeScoreSyntax(`{@page(width=1}`);
-    assert(boundedResult.syntax.calls.some(call => call.name === "page"), "an incomplete nested call must remain visible");
-    assert(boundedResult.diagnostics.some(item => item.code === "E_UNTERMINATED_CALL"), "an incomplete nested call must report its error");
-
-    expectDiagnostic(() => compileScore(`@page(width=795px, he`), "E_UNTERMINATED_CALL");
-    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL"]);
-    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, 1, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL", "E_POSARG_AFTER_KWARG"]);
 });
 
 test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越界，calls 严格递增", () => {
@@ -199,22 +197,19 @@ test("表达式语法着色区分变量、运算符、嵌套调用与乐谱块�
     f = @fun({ @note(@k) }, k, d=1em + 2px)
 )
 @text("第" + @n + "段") @if(@c, {5 6}, {})`;
-    const { tokens, calls } = analyzeScoreSyntax(source).syntax;
-    const list = tokens.map(t => [t.kind, source.slice(t.span.start, t.span.end)] as const);
-    const has = (kind: string, text: string) => list.some(([k, s]) => k === kind && s === text);
+    const has = (kind: string, text: string) => hasToken(source, kind, text);
     assert(has("atom", "1") && has("operator", "/") && has("atom", "5"), "brace content inside @set/@if must highlight score atoms");
     assert(has("string", "#f00") && has("string", '"第"') && has("string", '"段"'), "plain setting string and string literals in expr must be string tokens");
     assert(has("variable", "@k") && has("variable", "@n") && has("variable", "@c"), "expression variables must use variable kind, not label");
-    assert(!list.some(([k]) => k === "label"), "expression @variables must never be emitted as label tokens");
+    assert(!tokensOf(source).some(([kind]) => kind === "label"), "expression @variables must never be emitted as label tokens");
     assert(has("property", "k") && has("property", "d") && has("length", "1em") && has("operator", "+") && has("length", "2px"),
         "@fun params and default expressions must highlight properly");
-    deepStrictEqual(calls.map(c => c.name), ["set", "fun", "note", "text", "if"]);
+    deepStrictEqual(analyzeScoreSyntax(source).syntax.calls.map(c => c.name), ["set", "fun", "note", "text", "if"]);
     // 表达式中 @gap-(@d) 不得把 @gap- 误判为函数调用
-    const minus = analyzeScoreSyntax("@set(gap=2em, d=1em) @br(@gap-(@d))").syntax;
-    deepStrictEqual(minus.calls.map(c => c.name), ["set", "br"]);
-    const minusTokens = minus.tokens.map(t => [t.kind, "@set(gap=2em, d=1em) @br(@gap-(@d))".slice(t.span.start, t.span.end)] as const);
-    assert(minusTokens.some(([k, s]) => k === "variable" && s === "@gap")
-        && minusTokens.some(([k, s]) => k === "operator" && s === "-"), "@gap-(@d) must tokenize as variable minus grouped expr");
+    const minus = "@set(gap=2em, d=1em) @br(@gap-(@d))";
+    deepStrictEqual(analyzeScoreSyntax(minus).syntax.calls.map(c => c.name), ["set", "br"]);
+    assert(hasToken(minus, "variable", "@gap") && hasToken(minus, "operator", "-"),
+        "@gap-(@d) must tokenize as variable minus grouped expr");
 });
 
 test("命名参数与标签保留无歧义的字面量类型", () => {
@@ -278,8 +273,6 @@ test("content recovery discards failed inner labels while preserving valid outer
     expectDiagnostic(() => compileScore("@head(center={1 @tie()}) 2 @tie()"), "E_NOT_ENOUGH_ARGS");
     const leaked = compileScore("1 @head(center={@x @tie()}) 2 @tie(x)");
     assert(leaked.diagnostics.some(item => item.code === "W_UNKNOWN_LABEL"), "failed inner label must remain unknown outside");
-    deepStrictEqual(leaked.layout.attachments.filter(a => a.kind === "tie").length, 0);
-    expectDiagnostic(() => compileScore("1 @head(center={@x @tie()}) 2 @set(strict=true) @tie(x)"), "E_UNKNOWN_LABEL");
 
     for (const source of ["@div({1@x}) 2@y @tie(x,y)", "1 @div({2 @x}) 3@y @tie(x,y)"]) {
         const result = compileScore(source);
@@ -295,10 +288,8 @@ test("标签不越过所在层的开头向前绑定", () => {
         deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_LABEL_WITHOUT_TARGET"], source);
         assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
     }
-    const unbound = compileScore("1 @div({@x}) 2@y @tie(x,y)");
-    deepStrictEqual(unbound.diagnostics.map(item => item.code), ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL"]);
-    deepStrictEqual(unbound.layout.attachments.filter(a => a.kind === "tie").length, 0);
-    expectDiagnostic(() => compileScore("1 @div({@x}) 2@y @set(strict=true) @tie(x,y)"), "E_UNKNOWN_LABEL");
+    deepStrictEqual(compileScore("1 @div({@x}) 2@y @tie(x,y)").diagnostics.map(item => item.code),
+        ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL"]);
 });
 
 test("标签名不能以 @ 开头", () => {
@@ -308,10 +299,8 @@ test("标签名不能以 @ 开头", () => {
         deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME"], source);
         assert(parser.labelableNodes.every(node => node?.label === undefined), `${source}: the invalid label must not bind`);
     }
-    const invalidRef = compileScore("1@@a 2@b @tie(@a, b)");
-    deepStrictEqual(invalidRef.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME", "W_UNKNOWN_LABEL"]);
-    deepStrictEqual(invalidRef.layout.attachments.filter(a => a.kind === "tie").length, 0);
-    expectDiagnostic(() => compileScore("1@@a 2@b @set(strict=true) @tie(@a, b)"), "E_UNKNOWN_LABEL");
+    deepStrictEqual(compileScore("1@@a 2@b @tie(@a, b)").diagnostics.map(item => item.code),
+        ["W_INVALID_LABEL_NAME", "W_UNKNOWN_LABEL"]);
     // 只限制开头，名字中间的 @ 照常可用
     const result = compileScore("1@a@b 2@c @tie(a@b, c)");
     deepStrictEqual(result.diagnostics, []);
@@ -430,15 +419,11 @@ test("标签的 target 指向被标注对象，不随容器改写", () => {
     assert(nested.length === 1 && nested[0].target.sourceSpan.start === 6,
         "a label nested in braces must still point at the annotated node");
 
-    for (const source of ["1 ^ $p @a", "1 ^ 2 @a", "1 ^ (2)"]) {
-        const root = parse(source);
-        if (source.includes("@a")) {
-            const labels = labelsOf(root);
-            assert(labels.length === 1 && labels[0].label === "a", `${source} must retain its ASTLabelNode in the AST`);
-        } else {
-            assert(root.content.some(node => node instanceof ASTTextNode), `${source} must retain JE bracket text nodes`);
-        }
+    for (const source of ["1 ^ $p @a", "1 ^ 2 @a"]) {
+        const labels = labelsOf(parse(source));
+        assert(labels.length === 1 && labels[0].label === "a", `${source} must retain its ASTLabelNode in the AST`);
     }
+    assert(parse("1 ^ (2)").content.some(node => node instanceof ASTTextNode), "1 ^ (2) must retain JE bracket text nodes");
 });
 
 test("后缀语法糖包装带标签目标时保留标签，合并重复后缀时更新源码跨度", () => {

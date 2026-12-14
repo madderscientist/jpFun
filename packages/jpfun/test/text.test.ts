@@ -72,14 +72,9 @@ test("双引号语法糖等价于 @text，逗号、括号和换行都属于文�
     deepStrictEqual(commandsOfKind(`"a,b)c\n第二行"`, "text").map(command => command.text), ["a,b)c", "第二行"]);
 });
 
-test("字符串在编码层仅解码 \\\"、\\\\ 与 \\uXXXX，其余 \\X 原样保留给下游函数", () => {
-    for (const source of [`"说\\"你好\\""`, `@text("说\\"你好\\"")`]) {
-        strictEqual(commandsOfKind(source, "text")[0].text, `说"你好"`, source);
-    }
-});
-
-test("Unicode 转义解码且只处理一次", () => {
+test("字符串在编码层仅解码 \\\"、\\\\ 与 \\uXXXX 且只解码一次，其余 \\X 原样保留给下游函数", () => {
     for (const [literal, expected] of [
+        [String.raw`"说\"你好\""`, `说"你好"`],
         [String.raw`"\uE050"`, "\uE050"],
         [String.raw`"\uD834\uDD1E"`, "\uD834\uDD1E"],
         [String.raw`"\\uE050"`, String.raw`\uE050`],
@@ -193,7 +188,7 @@ test("Markdown 粗体、斜体、下划线、上标及组合样式测量与绘�
         "superscript underline must follow the superscript baseline and size");
 });
 
-test("连续下划线跨多段样式时合并为单条线段，未闭合标记持續生效且支持转义", () => {
+test("连续下划线跨多段样式时合并为单条线段，未闭合标记持续生效且支持转义", () => {
     assert(commandsOfKind(`"_普通 **粗体** 普通_"`, "rect").length === 1,
         "contiguous underline across styled runs must merge into one line");
 
@@ -226,8 +221,9 @@ test("连续下划线跨多段样式时合并为单条线段，未闭合标记�
         ["\\", "normal"],
         ["斜体", "italic"],
     ]);
+});
 
-    // 倚音缩放 @text 字号时，行距与 toString() 中的 lineheight 倍数保持一致
+test("倚音缩放 @text 字号时，行距与 toString() 中的 lineheight 倍数保持一致", () => {
     const graceSource = `@grace(1, @text("上\n下", lineheight=1.5))`;
     const [upper, lower] = commandsOfKind(graceSource, "text").filter(cmd => cmd.text === "上" || cmd.text === "下");
     assert(nearly(lower.y - upper.y, upper.style.fontSize * 1.5), "grace multiline text must scale line spacing with size");

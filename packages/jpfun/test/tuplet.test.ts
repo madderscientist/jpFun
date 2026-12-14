@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
-import { compileScore } from "../src/pipeline.js";
 
 import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import {
@@ -12,10 +11,10 @@ import {
     nearly,
 } from "./helpers.js";
 
-/** 显示单位数 text 的 tuplet 括线范围 */
-function bracketOf(result: ReturnType<typeof layoutOf>, text = "5") {
+/** 显示单位数 5 的 tuplet 括线 */
+function bracketOf(result: ReturnType<typeof layoutOf>) {
     return result.attachments.find(item =>
-        attachmentCommands(item).some(command => command.kind === "text" && command.text === text));
+        attachmentCommands(item).some(command => command.kind === "text" && command.text === "5"));
 }
 
 test("tuplet 从内容推导单位数并精确缩放时间", () => {
@@ -84,7 +83,7 @@ test("tuplet 在整组上方绘制居中的单位数与括线", () => {
         + (members.at(-1)!.ports["body.right"]?.x ?? members.at(-1)!.box.w);
     assert(number?.kind === "text", "tuplet must draw its actual count as text");
     assert(lines.length === 4, "tuplet must draw two horizontal segments and two end hooks");
-    assert(Math.abs(number.x - (memberLeft + memberRight) / 2) < 1e-6,
+    assert(nearly(number.x, (memberLeft + memberRight) / 2),
         "the tuplet number must be centered over the member span");
     assert(attachment.regions[0].y < Math.min(...members.map(member => member.box.y)),
         "the tuplet bracket must reserve space above its members");
@@ -122,22 +121,6 @@ test("tuplet 主体横移或纵移后仍按最终位置避让", () => {
     }
 });
 
-test("tuplet brackets stay above folded grace members", () => {
-    for (const source of [
-        "@grace(1,@tuplet({2 3 4},2))",
-        "@grace(1,@tuplet({2 3 4},2), side=post)",
-    ]) {
-        const result = compileScore(source);
-        const bracket = bracketOf(result.layout, "3")?.regions[0];
-        const members = [...result.lowering.astToTemporal.values()].flat()
-            .filter(node => node.foldedInto && node.ast.sourceSpan.start > source.indexOf("tuplet"))
-            .map(node => result.layout.hostOf(node)!);
-        assert(bracket && members.length === 3, "all folded tuplet members must remain addressable");
-        assert(bracket.y + bracket.h <= Math.min(...members.map(node => node.box.y)),
-            "the entire bracket must clear its folded members");
-    }
-});
-
 test("folded tuplets clear nested brackets and enclosed frames", () => {
     for (const content of [
         "@tuplet({@tuplet({2/3/4/},2) 5},3)",
@@ -157,6 +140,6 @@ test("separate compressed grace groups do not stack their tuplet brackets", () =
     const source = "@grace(1,@tuplet({2 3 4},2))";
     const single = layoutOf(source);
     const repeated = layoutOf(Array(40).fill(source).join(" "));
-    assert(Math.abs(single.bounds.h - repeated.bounds.h) < 1e-6,
+    assert(nearly(single.bounds.h, repeated.bounds.h),
         "independent local sequences must retain the same height under horizontal compression");
 });

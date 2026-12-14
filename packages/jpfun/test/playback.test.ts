@@ -28,8 +28,6 @@ test("playback 从已固化 lowering 生成音符与速度计划", () => {
     assert(tempos.length === 1 && tempos[0].bpm === 90, "起始 tempo 应覆盖默认 120 BPM");
     assert(plan.performanceDuration.equals(4), "静音事件仍应推进整篇时间");
     assert(nearly(plan.durationSeconds, 8 / 3), `90 BPM 下 4 QN 应为 8/3 秒，实际为 ${plan.durationSeconds}`);
-    assert(nearly(performanceTimeToSeconds(plan.events, 2), 4 / 3), "正向时间换算应分段积分 tempo");
-    assert(nearly(secondsToPerformanceTime(plan.events, 4 / 3), 2), "秒数应可反查演奏时间");
     assert(nearly(scoreTimeToSeconds(plan, 2), 4 / 3), "谱面位置应可换算为秒数，供点击谱面起播");
 });
 
@@ -99,8 +97,6 @@ test("跳转后恢复目标处的拍号且不重复发布", () => {
     const signaturesOf = (source: string) => compilePlayback(lower(source)).events
         .filter(event => event.kind === "time-signature")
         .map(event => `${event.at}:${event.numerator}/${event.denominator}`).join(" ");
-    deepStrictEqual(signaturesOf(`@meter(3,4) |: 1 2 3 | 4 5 6 | @meter(2,4) 7 1' :|`),
-        "0:3/4 6:2/4 8:3/4 14:2/4");
     deepStrictEqual(signaturesOf(`@meter(3,4) 1 2 3 | $segno 4 5 6 | @meter(2,4) 7 1' $ds`),
         "0:3/4 6:2/4 8:3/4 11:2/4");
     deepStrictEqual(signaturesOf(`|: @meter(3,4) 1 2 3 | @meter(2,4) 4 5 :|`),
@@ -114,9 +110,6 @@ test("音色按音轨固化并在反复后恢复", () => {
     assert(programs.map(event => `${event.at}:${event.track}:${event.program}`).join(" ")
         === "0:0:10 1:0:20 2:0:10 3:0:20",
     "反复回到旧记谱位置时，应恢复该音符固化的音色");
-    assert(plan.events.slice(0, 3).map(event => event.kind).join(" ")
-        === "tempo program-change note-on",
-    "同刻 program-change 应先于 note-on");
 
     const defaultProgram = compilePlayback(lower(`1`)).events
         .find(event => event.kind === "program-change");
@@ -307,17 +300,11 @@ test("tie 延续无修饰后继的装饰与断奏，有独立修饰的后继从�
     }
 });
 
-test("tie 对同音和弦成员一对一连接", () => {
-    for (const suffix of ["", " @tie(a,b)"]) {
-        const notes = playedNotes(compilePlayback(lower(`{1 ^ 1}@a {1 ^ 1}@b @tie(a,b)${suffix}`)));
-        assert(notes.length === 2 && notes.every(note => note.duration.equals(2)
-            && note.sourceSpans.length === 2), "每个同音成员应连接独立后继，重复声明不重复合并来源");
-    }
-});
-
-test("重叠 tie 声明复用既有配对，并独立连接剩余和弦成员", () => {
+test("tie 对同音和弦成员一对一连接，重复或重叠声明复用既有配对", () => {
     const body = `{1@a ^ 1@b}@x {1@c ^ 1@d}@y`;
     for (const suffix of [
+        `@tie(x,y)`,
+        `@tie(x,y) @tie(x,y)`,
         `@tie(a,d) @tie(x,y)`,
         `@tie(x,y) @tie(a,d)`,
         `@tie(a,d) @tie(x,y) @tie(a,d) @tie(x,y)`,

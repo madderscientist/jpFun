@@ -56,18 +56,18 @@ test("琶音按方向和视觉顺序错开起音并保持共同终点", () => {
                 && notes.every(note => note.end.equals(notes[0].end)), `${source}: staggered starts and one shared end`);
         }
     }
-    for (const [source, starts] of [
+    for (const [source, starts, ends] of [
         // 附点和弦使用默认可闻错开量
-        [`@arp({G3. ^ A3 ^ C4})`, "0,1/8,1/4"],
+        [`@arp({G3. ^ A3 ^ C4})`, "0,1/8,1/4", "3/2,3/2,3/2"],
         // 反复中的每次访问独立错开一次
-        [`|: @arpeggio({1 ^ 3 ^ 5}) :|`, "0,1/8,1/4,1,9/8,5/4"],
+        [`|: @arpeggio({1 ^ 3 ^ 5}) :|`, "0,1/8,1/4,1,9/8,5/4", "1,1,1,2,2,2"],
         // 短时值压缩延迟：最后起音不超过和弦时值的一半
-        [`@arpeggio({1// ^ 3// ^ 5//})`, "0,1/16,1/8"],
+        [`@arpeggio({1// ^ 3// ^ 5//})`, "0,1/16,1/8", "1/4,1/4,1/4"],
     ]) {
-        strictEqual(playedNotes(compilePlayback(lower(source))).map(note => note.start.toString()).join(","), starts, source);
+        const notes = playedNotes(compilePlayback(lower(source)));
+        strictEqual(notes.map(note => note.start.toString()).join(","), starts, source);
+        strictEqual(notes.map(note => note.end.toString()).join(","), ends, source);
     }
-    assert(playedNotes(compilePlayback(lower(`@arpeggio({1// ^ 3// ^ 5//})`))).every(note => note.end.equals(1, 4)),
-        "compressed members must keep the common chord end");
 });
 
 test("不发声成员占用延迟槽，但系统状态仍在和弦时刻生效", () => {
@@ -122,22 +122,17 @@ test("标注整个琶音和弦的 tie 保留 Fold 播放来源", () => {
     assert(high?.duration.equals(7, 8), "the untied upper member must retain its arpeggiated duration");
 });
 
-test("复合成员的内部事件整体后移且不越过共同终点", () => {
-    const notes = playedNotes(compilePlayback(lower(`@arpeggio({1 ^ {2>3} ^ 5})`)));
-    assert(notes.length === 4, "the grace member must emit its grace and host notes");
-    assert(notes.every(note => note.duration.compare(0) > 0), "every nested note must retain positive duration");
-    assert(notes.every(note => note.end.compare(1) <= 0), "nested member events must not pass the chord end");
-});
-
-test("琶音中的颤音与多倚音在剩余窗口内保持正时值", () => {
-    for (const source of [
-        `@arp({1 ^ {3 ^ $tr}})`,
-        `@arp({1 ^ 3 ^ 5 ^ {{3 2}>1}})`,
-    ]) {
+test("倚音、颤音等复合成员的内部事件整体后移，保持正时值且不越过共同终点", () => {
+    for (const [source, count] of [
+        [`@arpeggio({1 ^ {2>3} ^ 5})`, 4],
+        [`@arp({1 ^ 3 ^ 5 ^ {{3 2}>1}})`, 6],
+        [`@arp({1 ^ {3 ^ $tr}})`, 9],
+    ] as const) {
         const notes = playedNotes(compilePlayback(lower(source)));
-        assert(notes.length > 4 && notes.every(note => note.duration.compare(0) > 0
+        assert(notes.length === count, `${source}: every nested note must be kept`);
+        assert(notes.every(note => note.duration.compare(0) > 0
             && note.start.compare(0) >= 0 && note.end.compare(1) <= 0),
-        "琶音应保留全部内部音符并将其排入剩余时值");
+        `${source}: nested notes must keep positive durations inside the remaining chord window`);
     }
 });
 

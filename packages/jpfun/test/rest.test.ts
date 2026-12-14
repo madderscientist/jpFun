@@ -98,15 +98,15 @@ test("invisible boundaries preserve strict first and last measure validation", (
     compileValid("@set(strict=true) @meter(4,4) 1 | @rest(2) |");
 });
 
-for (const content of ["@rest(2)", "@up(@rest(2), @text(X))"]) {
-    test(`${content}: silence respects tempo and repeats without duplicate spans`, () => {
+test("plain and folded rests respect tempo and repeats without duplicate spans", () => {
+    for (const content of ["@rest(2)", "@up(@rest(2), @text(X))"]) {
         const compiled = compileValid(`@tempo(60) @meter(4,4) |: ${content} :|`);
         const playback = compilePlayback(compiled.lowering);
-        strictEqual(playedNotes(playback).length, 0);
-        assert(playback.performanceDuration.equals(16), "the whole rest must repeat");
-        assert(nearly(playback.durationSeconds, 16), "tempo must apply to the whole silent interval");
-    });
-}
+        strictEqual(playedNotes(playback).length, 0, content);
+        assert(playback.performanceDuration.equals(16), `${content}: the whole rest must repeat`);
+        assert(nearly(playback.durationSeconds, 16), `${content}: tempo must apply to the whole silent interval`);
+    }
+});
 
 test("rest has fixed minimum graphical width, size-based anchor, thick bar and right clearance", () => {
     for (const size of [16, 32]) {

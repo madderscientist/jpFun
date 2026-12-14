@@ -39,11 +39,6 @@ test("锚点等其他分支排完后才会合，列时间保持单调", () => {
 });
 
 test("修饰作用域在推进时间前逐个更新事件", () => {
-    const scopedDiv = lower(`@div({1 2}, 1)`);
-    assert(scopedDiv.columns[0][0].t.equals(0) && scopedDiv.columns[1][0].t.equals(1, 2)
-        && scopedDiv.duration.equals(1),
-        "a modifier scope must update each event before advancing the time cursor");
-
     const mixedHistoryDiv = lower(`@div({@up(@div(1,1),3) 2},1)`);
     const mixedHistoryChord = mixedHistoryDiv.columns[0][0];
     const mixedHistoryNote = mixedHistoryDiv.columns[1][0];

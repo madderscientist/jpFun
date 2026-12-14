@@ -88,16 +88,16 @@ test("带跨轨关系的范围框按关系轨道归属稳定占位", () => {
 });
 
 test("box 的后置平移不被占用重排抵消，也不移动邻轨", () => {
+    const neighbor = (result: ReturnType<typeof compileValid>) => result.layout.hosts.find(({ node }) =>
+        "name" in node.ast && node.ast.name === "3")!.box.y;
     for (const content of ["1", "{1 2}", "@up(1,2)", "{2}>1"]) {
+        const source = (offset: number) => `@stack(@adjust(@box(${content},padding=10px,stroke=2px),dy=${offset}px),3)`;
+        const baseline = compileValid(source(0));
+        const [before] = frames(baseline.layout);
         for (const dy of [-15, 15]) {
-            const source = (offset: number) => `@stack(@adjust(@box(${content},padding=10px,stroke=2px),dy=${offset}px),3)`;
-            const baseline = compileValid(source(0));
             const shifted = compileValid(source(dy));
-            const [before] = frames(baseline.layout);
             const [after] = frames(shifted.layout);
             assert(nearly(after.y - before.y, dy), `${content}: the frame must follow dy exactly`);
-            const neighbor = (result: typeof baseline) => result.layout.hosts.find(({ node }) =>
-                "name" in node.ast && node.ast.name === "3")!.box.y;
             assert(nearly(neighbor(baseline), neighbor(shifted)), `${content}: dy must not move the other track`);
             const repeated = layoutDocument(shifted.lowering, layoutContext);
             deepStrictEqual(repeated.attachments.map(item => item.regions), shifted.layout.attachments.map(item => item.regions));

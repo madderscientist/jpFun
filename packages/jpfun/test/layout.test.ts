@@ -11,9 +11,6 @@ import { MERGE_KEY_ANCHOR } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import { assert, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
-/** 综合样例：数字、升降号、减时线、小节线、延音与文本 */
-const result = compileScore(`1 #2'./ | - @text("进入")`).layout;
-
 /** 指定行内各小节线锚点的横坐标 */
 const barAnchors = (layout: ReturnType<typeof layoutOf>, line: number) => layout.hosts
     .filter(host => layout.lineOf(host.node) === line && host.node.mergeKey === MERGE_KEY_ANCHOR)
@@ -113,6 +110,8 @@ test("repeated placement synchronization and painting do not accumulate offsets"
 });
 
 test("综合样例的每个 LayoutBox 都有效且保持横向顺序", () => {
+    // 数字、升降号、减时线、小节线、延音与文本
+    const result = layoutOf(`1 #2'./ | - @text("进入")`);
     assert(result.hosts.length === 5, `Expected 5 visible objects, got ${result.hosts.length}`);
 
     let previousX = -Infinity;
@@ -201,7 +200,7 @@ test("可见附件保留最终区域与源码范围", () => {
         `@voices(@voice({1 2}, A, "你 好"), @voice({3 4}, B))`,
     ];
     for (const source of samples) {
-        const layout = compileScore(source).layout;
+        const layout = layoutOf(source);
         const visibleAttachments = layout.attachments.filter(attachment => attachment.regions.length > 0);
         assert(visibleAttachments.length > 0, "the source mapping sample must create visible attachments");
         for (const { sourceSpan } of visibleAttachments) {
@@ -211,7 +210,7 @@ test("可见附件保留最终区域与源码范围", () => {
     }
 
     const autoSource = `1/ 2/`;
-    const autoBeam = compileScore(autoSource).layout.attachments.find(attachment => attachment.regions.length > 0);
+    const autoBeam = layoutOf(autoSource).attachments.find(attachment => attachment.regions.length > 0);
     assert(autoBeam?.sourceSpan?.start === 0 && autoBeam.sourceSpan.end === autoSource.length,
         "an automatic attachment must map to the source range covered by its endpoints");
 });
