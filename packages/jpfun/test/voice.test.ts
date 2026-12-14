@@ -329,7 +329,7 @@ test("歌词间距参与跨行歌词的逐行定位、行高与分页", () => {
 });
 
 test("stack 的分支各自占轨，同时刻音符共享横向对齐点", () => {
-    const stacked = compileScore(`@stack({1 2}, {3 4})`, { rowGap: 12 });
+    const stacked = compileScore(`@stack({1 2}, {3 4})`);
     const [firstUpper, firstLower] = stacked.layout.hosts;
     assert(stacked.layout.hosts.length === 4, "two stack branches with two notes must create four visible objects");
     assert(firstUpper.track === stacked.lowering.rootTrack, "the first stack member must stay on the host track");
@@ -337,6 +337,17 @@ test("stack 的分支各自占轨，同时刻音符共享横向对齐点", () =>
     assert(nearly(firstUpper.box.x + firstUpper.box.anchor, firstLower.box.x + firstLower.box.anchor),
         "simultaneous stack notes must share one horizontal anchor");
     assert(firstLower.box.y < firstUpper.box.y, "later stack branches must be placed above the host track");
+});
+
+test("stack 的 gap 决定相邻分支的间隙，同一宿主上的 stack 取最大值", () => {
+    const spacing = (source: string) => {
+        const [host, branch] = drawn(source);
+        return axisOf(host) - axisOf(branch);
+    };
+    const base = spacing(`@stack({1}, {2}, gap=0px)`);
+    assert(nearly(spacing(`@stack({1}, {2}, gap=10px)`) - base, 10), "gap must widen the branch spacing by its own length");
+    assert(nearly(spacing(`{1} & {2} @stack({3}, {4}, gap=10px)`) - base, 10), "stacks sharing a host lane must use the largest gap");
+    expectCompileError(`@stack({1}, {2}, gap=-1px)`, "E_INVALID_STACK_GAP");
 });
 
 test("voices 块把首末声部基线的中点对齐到宿主轴", () => {

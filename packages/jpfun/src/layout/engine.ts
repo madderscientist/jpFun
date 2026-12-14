@@ -18,10 +18,9 @@ import { paginateLayoutLines, PageLayoutError, splitLayoutLines, type DocumentLa
 import { liftInto } from "./range.js";
 import { createSubdomains } from "./subdomain.js";
 import type { HorizontalSolver, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
-import { measureHosts, solveVerticalAxes } from "./vertical.js";
+import { measureHostExtents, solveVerticalAxes } from "./vertical.js";
 
 export interface DocumentLayoutOptions {
-    rowGap?: number;            // 强制覆盖每行的轨道间距；缺省按该行最大字号推导
     horizontalOnly?: boolean | "natural"; // 只做横排，natural 不施加页宽约束
     solver?: HorizontalSolver;  // 横向求解算法，默认 solveSpring
     notation?: NotationFactory; // 记谱法；缺省为节点与附件自带的简谱画法
@@ -130,15 +129,13 @@ export function layoutDocument(
         };
     }
 
-    // 3. 纵向：主体占用与轨道间距在重排间不变，附件越出的部分由 reserved 逐行追加
-    const measured = lineHosts.map(hosts => measureHosts(hosts));
-    let documentGap = 0;
-    for (const line of measured) documentGap = Math.max(documentGap, line.gap);
-    const domain: AttachmentDomain = { hostExtents: i => measured[i].extents, views, lift, painterOf: attachmentPainter };
+    // 3. 纵向：主体占用在重排间不变，附件越出的部分由 reserved 逐行追加
+    const hostExtents = lineHosts.map(hosts => measureHostExtents(hosts));
+    const domain: AttachmentDomain = { hostExtents: i => hostExtents[i], views, lift, painterOf: attachmentPainter };
     let pages: DocumentLayoutPage[] = [];
     const measureLine = (i: number, extra?: Map<Track, Extent>) => {
         const line = lines[i];
-        const solved = solveVerticalAxes(measured[i].extents, result.rootTrack, options.rowGap ?? (measured[i].gap || documentGap), scratch, extra);
+        const solved = solveVerticalAxes(hostExtents[i], result.rootTrack, scratch, extra);
         // 行顶高出主旋律上沿（基线 - 半字高）的外扩先借用行距，再保留 minGap
         let top = Infinity;
         for (const host of lineHosts[i]) {

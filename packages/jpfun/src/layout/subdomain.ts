@@ -23,7 +23,7 @@ import type {
     LayoutPrepareContext,
     SubdomainLayout,
 } from "./types.js";
-import { measureHosts, solveVerticalAxes, type VerticalSolution } from "./vertical.js";
+import { measureHostExtents, solveVerticalAxes, type VerticalSolution } from "./vertical.js";
 
 /** 块内测得的几何及当时参照成员的位置 */
 interface BlockSnapshot {
@@ -92,7 +92,7 @@ export function createSubdomains(
         views[view.index] = view;
         for (const attachment of own) painterOf(attachment).prepareHorizontal?.(views, context);
         const width = placeLocalLine(line);
-        const { extents, gap } = measureHosts(members);
+        const extents = measureHostExtents(members);
         const domain: AttachmentDomain = { hostExtents: i => i === view.index ? extents : undefined, views, lift: liftInto(root), painterOf };
         // 放置时写入的块内布局位置，不含后置平移
         const positions = members.map(member => ({ x: member.box.x, y: 0 }));
@@ -101,7 +101,7 @@ export function createSubdomains(
         const blockContext = attachmentContext(context, domain, { pageOfLine: () => localPage, pages: [] },
             (_line, track) => solved.axes.get(track) ?? 0);
         const measured = placeAndMeasure(domain, reserved => {
-            solved = solveVerticalAxes(extents, root, gap, context.scratch, reserved[view.index]);
+            solved = solveVerticalAxes(extents, root, context.scratch, reserved[view.index]);
             members.forEach((member, index) => {
                 member.box.y = positions[index].y = solved.axes.get(member.track)! - member.box.visualAxis;
                 member.painter.onPlaced?.(member);

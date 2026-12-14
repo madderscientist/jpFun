@@ -2,9 +2,6 @@ import type { Extent, Track, TrackGroup, TrackPlacement } from "../lowering/trac
 import { hostSpan } from "./host.js";
 import type { LayoutHost, Scratch } from "./types.js";
 
-/** 轨道间距相对行内最大字号的比例 */
-const ROW_GAP_RATIO = 0.75;
-
 /** 把新的上下界原地并入已有纵向占用范围；尚无占用时新建 */
 export function includeExtent(extent: Extent | null | undefined, top: number, bottom: number): Extent {
     if (!extent) return { top, bottom };
@@ -24,17 +21,15 @@ export function includeTrackExtent(
     else extents.set(track, { top, bottom });
 }
 
-/** 主体的轴局部占用与按最大字号推导的轨道间距；正文行与子域共用 */
-export function measureHosts(hosts: readonly LayoutHost[]) {
+/** 各音轨上主体的轴局部占用；正文行与子域共用 */
+export function measureHostExtents(hosts: readonly LayoutHost[]) {
     const extents = new Map<Track, Extent>();
-    let gap = 0;
     for (const host of hosts) {
         const { top, height } = hostSpan(host);
         const axisTop = top - host.box.visualAxis;
         includeTrackExtent(extents, host.track, axisTop, axisTop + height);
-        gap = Math.max(gap, host.size * ROW_GAP_RATIO);
     }
-    return { extents, gap };
+    return extents;
 }
 
 /** 一条谱面行的纵向解 */
@@ -54,7 +49,6 @@ export interface VerticalSolution {
 export function solveVerticalAxes(
     hostExtents: Map<Track, Extent>,
     rootTrack: Track,
-    gap: number,
     scratch: Scratch,
     extra?: Map<Track, Extent>,
 ): VerticalSolution {
@@ -80,7 +74,7 @@ export function solveVerticalAxes(
             // 整组在本行没有任何内容时不占位，避免共用音轨的分组在空行上浪费高度
             if (memberExtents.every(member => member === null)) continue;
 
-            const placements = group.measure(memberExtents, gap, scratch);
+            const placements = group.measure(memberExtents, scratch);
             let groupExtent: Extent | null = null;
             for (const placement of placements) {
                 if (!placement) continue;
@@ -116,7 +110,7 @@ export function solveVerticalAxes(
             const place = measurement.group.place;
             if (!place) continue;
             const host = extent ?? { top: 0, bottom: 0 };
-            applyPlacement(measurement, place(host, measurement.extent, gap, scratch));
+            applyPlacement(measurement, place(host, measurement.extent, scratch));
         }
         return extent;
     };

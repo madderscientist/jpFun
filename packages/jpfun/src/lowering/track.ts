@@ -23,19 +23,19 @@ export interface TrackPlacement {
 /**
  * 测量一组成员在分组局部坐标中的位置
  *
+ * 间距属于声明分组的函数自己（如 stack、voices 的 gap 参数），引擎不提供
+ *
  * @param members 每个成员的完整子树占用；null 表示该成员本行没有任何内容
- * @param gap     本行建议的最小间隙，按占用边界算而不是基线（缺省为该行最大字号的 0.75 倍）
  * @param scratch 本轮排版的暂存，供 measure 与 place 之间传递中间量
  * @returns       与 members 等长；null 表示该成员本行不占位
  */
 export type MeasureFn = (
     members: readonly (Extent | null)[],
-    gap: number,
     scratch: Scratch,
 ) => readonly (TrackPlacement | null)[];
 
 /** 宿主与分组都完成测量后，决定整个分组相对宿主基线的偏移 */
-export type PlaceFn = (host: Extent, group: Extent, gap: number, scratch: Scratch) => number;
+export type PlaceFn = (host: Extent, group: Extent, scratch: Scratch) => number;
 
 /**
  * parallel 节点的分轨与纵向排列声明

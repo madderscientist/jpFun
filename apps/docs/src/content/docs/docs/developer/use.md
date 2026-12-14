@@ -83,13 +83,11 @@ compileScore(source, options?): CompileScoreResult
 ```ts
 const compiled = compileScore(source, {
   variables: { fontsize: 16, font: "sans-serif" },
-  rowGap: 18,
 });
 ```
 
 `variables` 直接传给根 `ParserContext`，覆盖系统默认值；`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
 
-- `rowGap` 强制设置每行轨道之间的间距；缺省时按该行最大字号推导。
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。
 - `functions` 替换内置函数注册表。扩展默认能力时需要自行包含 `defaultFunctions`。
 - `solver` 替换横向求解算法，默认是 `solveSpring`。它的第 5 个参数可调 `damping`、`maxIter`、`eps` 和 `crossPunish`，例如 `solver: (...args) => solveSpring(...args, { maxIter: 200 })`，通常不需要。自定义算法见[替换求解算法](../layout-algorithm/#替换求解算法)。

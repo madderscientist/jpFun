@@ -137,7 +137,7 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         return {
             laneKey: `head/rows/${owner.sourceSpan.start}/${name}`,
             hostIndex: null,
-            measure: (members, _gap, scratch) => {
+            measure: (members, scratch) => {
                 // 行从上到下排列，同一遍取得标题首行底边和侧栏整组范围
                 const rows = rowsOf(scratch);
                 let top: number | undefined;
@@ -156,7 +156,7 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
                 }
                 return placements;
             },
-            place: name === "center" ? undefined : (_host, _group, _gap, scratch) => {
+            place: name === "center" ? undefined : (_host, _group, scratch) => {
                 const { titleBottom, sideExtents } = rowsOf(scratch);
                 const extent = sideExtents[name];
                 if (!extent) return titleBottom;

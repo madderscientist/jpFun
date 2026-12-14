@@ -12,7 +12,7 @@ import { compileScore } from "../src/pipeline.js";
 import { assert, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
 /** 综合样例：数字、升降号、减时线、小节线、延音与文本 */
-const result = compileScore(`1 #2'./ | - @text("进入")`, { rowGap: 12 }).layout;
+const result = compileScore(`1 #2'./ | - @text("进入")`).layout;
 
 /** 指定行内各小节线锚点的横坐标 */
 const barAnchors = (layout: ReturnType<typeof layoutOf>, line: number) => layout.hosts
