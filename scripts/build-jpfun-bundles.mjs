@@ -23,7 +23,7 @@ const result = await build({
   metafile: true,
 });
 
-const companionPaths = ["../convert/", "../editor-tools/"];
+const companionPaths = ["../convert/", "../editor-tools/", "../staff/"];
 const unexpected = Object.keys(result.metafile.inputs)
   .map(input => input.replaceAll("\\", "/"))
   .filter(input => companionPaths.some(pattern => input.includes(pattern)));

@@ -41,6 +41,8 @@ sidebar: { order: 5 }
 | `attachments` | 记谱法自己的附件（如谱线），先于文档附件测量，后者因此能避让它们 |
 | `staffExtent(track)` | 轨道谱表相对视觉轴的上下沿，经 `ctx.staffExtent` 交给连谱号、行首小节号等跨谱表对齐的附件：细线贯通谱表，方括号端钩的内角与谱表左上角成 45°，大括号与谱表同高；返回 `undefined` 时它们按简谱的单行估计 |
 
+[`@jpfun/staff`](https://github.com/madderscientist/jpFun/tree/HEAD/packages/staff) 是一个完整的例子：一个主体画法接管谱面元素及其复合体，连梁与连音线只换画法，谱线与行首记号是它自己的附件。
+
 ## 几何模型
 
 新增记号时，先判断它依附于什么：

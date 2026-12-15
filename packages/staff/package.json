@@ -1,0 +1,61 @@
+{
+  "name": "@jpfun/staff",
+  "version": "0.1.0",
+  "description": "Staff notation for jpFun",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "Bravura-LICENSE.txt"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/madderscientist/jpFun.git",
+    "directory": "packages/staff"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "clean": "node -e \"for (const path of ['dist', 'tsconfig.tsbuildinfo']) require('node:fs').rmSync(path, { recursive: true, force: true })\"",
+    "build": "tsc -b",
+    "build:glyphs": "node scripts/build-glyphs.mjs",
+    "prepack": "node ../../scripts/copy-licenses.mjs && pnpm run clean && pnpm run build",
+    "typecheck": "tsc -p test/tsconfig.json",
+    "test": "node --import tsx --test \"test/*.test.ts\""
+  },
+  "peerDependencies": {
+    "jpfun": "workspace:~"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "jpfun": "workspace:*",
+    "opentype.js": "^2.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "keywords": [
+    "jpfun",
+    "jianpu",
+    "staff",
+    "music-notation",
+    "smufl",
+    "bravura"
+  ],
+  "author": "madderscientist",
+  "license": "Apache-2.0"
+}

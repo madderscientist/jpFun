@@ -5,7 +5,7 @@ const packageOutputs = ["dist", "tsconfig.tsbuildinfo", "LICENSE", "Bravura-LICE
 
 await Promise.all([
     "dist",
-    ...["jpfun", "convert", "editor-tools"].flatMap(name => packageOutputs.map(path => `packages/${name}/${path}`)),
+    ...["jpfun", "staff", "convert", "editor-tools"].flatMap(name => packageOutputs.map(path => `packages/${name}/${path}`)),
     "apps/playground/dist",
     "apps/docs/dist",
 ].map(path => rm(path, { recursive: true, force: true })));

@@ -42,8 +42,9 @@
 - [`jpfun`](./packages/jpfun/README.md)：核心包，负责编译、排版、基础渲染和播放计划。
 - [`@jpfun/convert`](./packages/convert/README.md)：MIDI JSON 和 MusicXML 根节点到 jpFun 源码的转换，不包含文件解析库。
 - [`@jpfun/editor-tools`](./packages/editor-tools/README.md)：宿主无关的函数文档、参数查询和源码/谱面导航，可用于 Playground 和 VS Code 插件。
+- [`@jpfun/staff`](./packages/staff/README.md)：五线谱记谱法，作为 `notation` 选项传给排版即可把同一份谱排成五线谱。
 
-后两个包单向依赖 `jpfun`。
+都单向依赖 `jpfun`。
 
 > [!NOTE]
 > 项目仍然在迭代，API 一直都在发生变化，开发中建议固定一个版本，隔几个月再更新。
@@ -63,7 +64,7 @@ pnpm dev                   # 一起启动文档、编辑器及核心编译监听
 pnpm dev:playground        # 只启动编辑器
 pnpm dev:docs              # 只启动文档
 pnpm run build:core        # 构建核心包
-pnpm run build:packages    # 按依赖顺序构建三个 npm 包
+pnpm run build:packages    # 按依赖顺序构建全部 npm 包
 pnpm run build:playground  # 构建 Playground
 pnpm run typecheck         # 构建包依赖后检查包和编辑器类型（tsx 跑测试时不检查类型）
 ```
@@ -79,6 +80,7 @@ pnpm run typecheck         # 构建包依赖后检查包和编辑器类型（tsx
 - `packages/jpfun/`：可独立发布的 `jpfun` npm 包、源码与测试
 - `packages/convert/`：`@jpfun/convert` 的源码、转换测试和浏览器转换脚本
 - `packages/editor-tools/`：不依赖 DOM、CodeMirror 或 VS Code 的编辑器工具
+- `packages/staff/`：`@jpfun/staff` 的源码、Bravura 字形表与生成脚本
 - `apps/playground/`：通过 `workspace:*` 使用三个包公开入口的 Vite 网页应用；负责文件读写、MIDI/XML 文件解析和音频调度
 - `apps/docs/`：基于 Starlight 的文档网站，包含教程、函数速查和开发者文档
 - `scripts/`：仓库开发脚本
@@ -90,5 +92,4 @@ pnpm run typecheck         # 构建包依赖后检查包和编辑器类型（tsx
 4. 将简谱嵌入自己的网站！就像本项目的教程一样。
 
 ## todo
-- [ ] @jpfun/staff: 加入五线谱显示
 - [ ] VSCode 插件
