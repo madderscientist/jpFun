@@ -30,8 +30,8 @@ test("八度号包含首末音，端点顺序不限，不改变记谱音高或�
             deepStrictEqual(playedNotes(compilePlayback(result.lowering)).map(note => note.midi),
                 [60, 62 + 12 * shift, 64 + 12 * shift, 65]);
             // 八度号不产生时间列，记谱八度点、宽高与时值不变
-            deepStrictEqual(result.layout.hosts.map(note => [note.box.w, note.box.h, note.T.toString()]),
-                plain.hosts.map(note => [note.box.w, note.box.h, note.T.toString()]));
+            deepStrictEqual(result.layout.hosts.map(note => [note.box.w, note.box.h, note.node.T.toString()]),
+                plain.hosts.map(note => [note.box.w, note.box.h, note.node.T.toString()]));
         }
     }
     deepStrictEqual(pitches("1@a 2 @ottava(a,a)"), [72, 62]);
@@ -196,4 +196,11 @@ test("八度号的两个标签只接受位置参数，shift 仍可命名传入",
     }
     const result = compileValid("1@a 2@b @ottava(a,b,shift=-2)");
     deepStrictEqual(playedNotes(compilePlayback(result.lowering)).map(note => note.midi), [36, 38]);
+});
+
+test("八度号的标号与末端钩的半个线宽都落在端点的占用之内：定宽框照样包住它", () => {
+    const layout = layoutOf("0 @box({1@a 2@b @ottava(a,b,1)},width=55px,stroke=0px) 3");
+    const [frame] = layout.attachments.find(item => item.kind === "box")!.regions;
+    const [mark] = layout.attachments.find(item => item.kind === "ottava")!.regions;
+    assert(frame.x <= mark.x + 1e-6 && mark.x + mark.w <= frame.x + frame.w + 1e-6, `${frame.x} ${frame.w} ${mark.x} ${mark.w}`);
 });

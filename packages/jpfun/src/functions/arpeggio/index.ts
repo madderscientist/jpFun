@@ -1,7 +1,7 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import { getLayoutBounds, prepareLayoutHost } from "../../layout/host.js";
-import type { HorizontalLineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
+import { getLayoutBounds, liftHost } from "../../layout/host.js";
+import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
 import type { PlaybackEmitter, PlaybackOrigin } from "../../playback/types.js";
@@ -35,7 +35,7 @@ function readFold(node: TemporalNodeBase | undefined): FoldShape | null {
 }
 
 /** 折叠成员共享同一对齐锚点，取最宽左半宽才能避免升降号等越过宿主左界压住琶音线 */
-function foldAnchor(fold: FoldShape, hostOf: LayoutPrepareContext["hostOf"]): number {
+function foldAnchor(fold: FoldShape, hostOf: LayoutContext["hostOf"]): number {
     let anchor = hostOf(fold).box.anchor;
     for (const member of fold.members) {
         const nested = readFold(member);
@@ -115,10 +115,9 @@ export class ArpeggioNode extends ASTFunctionNode {
 
 ArpeggioNode satisfies ASTFunctionClass;
 
-/** 本轮宿主主体、它相对本盒的横向偏移与琶音线轮廓 */
+/** 本轮宿主主体与琶音线轮廓 */
 interface ArpeggioLayout {
     host: LayoutHost;
-    hostX: number;
     commands: PathCommand[];
 }
 
@@ -156,7 +155,7 @@ class ArpeggioTemporal extends TemporalNodeBase {
         return offset;
     }
 
-    override prepareHorizontal({ data: { host } }: LayoutHost<ArpeggioLayout>, line: HorizontalLineView, context: LayoutPrepareContext) {
+    override prepareHorizontal({ data: { host } }: LayoutHost<ArpeggioLayout>, line: LineView, context: LayoutContext) {
         host.painter.prepareHorizontal?.(host, line, context);
     }
 
@@ -165,30 +164,24 @@ class ArpeggioTemporal extends TemporalNodeBase {
         // 整体的修饰交还宿主绘制
         host.addon = self.addon;
         self.addon = undefined;
-        prepareLayoutHost(host, context);
-        self.springConfig = { ...host.springConfig };
-        const { box, ports } = self;
+        const hostWidth = context.prepareHost(host);
+        const { box } = self;
 
         const em = this.ast.size;
         const contentBounds = getLayoutBounds(host, true);
         const bounds = getLayoutBounds(host);
         const { commands, width } = prepareArpeggioShape(contentBounds.h, em, this.ast.direction);
-        const hostX = width + em * 0.16 + foldAnchor(this.host, context.hostOf) - host.box.anchor;
-        self.data = { host, hostX, commands };
-        box.w = hostX + host.box.w;
+        // 局部横排的左侧占位含宿主自身的横向约束（框、滑音、微调），琶音线同时让开它与成员墨迹
+        const left = host.box.x + host.box.anchor;
+        const anchor = width + em * 0.16 + Math.max(left, foldAnchor(this.host, context.hostOf));
+        const hostX = anchor - host.box.anchor;
+        self.data = { host, commands };
+        box.w = anchor + hostWidth - left;
         box.h = bounds.h;
-        box.anchor = hostX + host.box.anchor;
+        box.anchor = anchor;
         box.visualAxis = host.box.visualAxis - bounds.y;
-        for (const name in host.ports) {
-            const port = host.ports[name];
-            ports[name] = { ...port, x: hostX + port.x, y: port.y - bounds.y };
-        }
-    }
-
-    override onPlaced({ box, data: { host, hostX } }: LayoutHost<ArpeggioLayout>) {
-        host.box.x = box.x + hostX;
-        host.box.y = box.y - (getLayoutBounds(host).y - host.box.y);
-        host.painter.onPlaced?.(host);
+        liftHost(self, host, { x: hostX, y: -bounds.y });
+        self.members = [{ host, x: hostX, y: -bounds.y }];
     }
 
     /**

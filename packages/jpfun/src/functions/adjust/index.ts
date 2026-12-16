@@ -1,10 +1,9 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import type { TemporalNodeBase } from "../temporal.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import { hookHost } from "../../layout/notation.js";
-import { isLayoutAttachment, type LayoutAttachment, type LayoutPoint } from "../../layout/types.js";
+import { adjustLayout, type Sides } from "../../layout/host.js";
+import { isLayoutAttachment } from "../../layout/types.js";
 
 export class AdjustNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -12,10 +11,10 @@ export class AdjustNode extends ASTFunctionNode {
         description: "微调目标的绘制位置与排版占位",
         details: `\
 ~~~jpfun
-@adjust(1, dx=2px, dy=-1px, dw=0.2em, dh=0px)
+@adjust(1, dx=2px, dy=-1px, dl=0.1em, dr=0.1em)
 ~~~
 
-位置偏移在排版后应用，相邻对象保持原位；占位调整在排版前应用。只包裹关系对象时，平移作用于该关系对象本身。`,
+位置偏移在排版后应用，相邻对象保持原位；四边的尺寸增减在排版前应用，相邻对象随之让开，框也随之包住，目标自身的图形不变。作用域里的关系对象随作用域里的端点移动，端点都不在作用域里时平移关系对象本身。`,
         args: [
             {
                 type: "content" as const,
@@ -35,14 +34,26 @@ export class AdjustNode extends ASTFunctionNode {
                 default: { px: 0, em: 0 },
             },
             {
-                name: "dw",
-                description: "增减水平占位，按原左右比例分配，最终宽度不小于 0",
+                name: "dl",
+                description: "增减左侧尺寸，正值向外，内缩不越过锚点",
                 type: "length" as const,
                 default: { px: 0, em: 0 },
             },
             {
-                name: "dh",
-                description: "增减下方占位，最终高度不小于 0",
+                name: "dr",
+                description: "增减右侧尺寸，正值向外，内缩不越过锚点",
+                type: "length" as const,
+                default: { px: 0, em: 0 },
+            },
+            {
+                name: "dt",
+                description: "增减上方尺寸，正值向外，内缩不越过视觉轴",
+                type: "length" as const,
+                default: { px: 0, em: 0 },
+            },
+            {
+                name: "db",
+                description: "增减下方尺寸，正值向外，内缩不越过视觉轴",
                 type: "length" as const,
                 default: { px: 0, em: 0 },
             },
@@ -52,23 +63,22 @@ export class AdjustNode extends ASTFunctionNode {
     target: ASTNodeBase;
     readonly dx: number;
     readonly dy: number;
-    readonly dw: number;
-    readonly dh: number;
+    readonly resize: Sides;
     override get children() { return [this.target]; }
 
-    /** 微调不创建时间事件，只收集作用域内的对象与关系对象 */
+    /** 微调不创建时间事件，只给作用域内的可见对象与关系对象声明同一 scope 的微调 */
     override loweringEnter(ctx: LoweringContext) {
         const group: AdjustGroup = {
-            temporals: 0,
-            attachments: [],
+            found: false,
             onTemporal: node => {
                 if (!node.visual) return;
-                group.temporals++;
-                addOffset(node, this.dx, this.dy);
-                resizeTemporal(node, this.dw, this.dh);
+                group.found = true;
+                adjustLayout(node, { ...this.resize, x: this.dx, y: this.dy }, this);
             },
             onAttachment: attachment => {
-                if (isLayoutAttachment(attachment)) group.attachments.push(attachment);
+                if (!isLayoutAttachment(attachment)) return;
+                group.found = true;
+                adjustLayout(attachment, { x: this.dx, y: this.dy }, this);
             },
         };
         ctx.beginLoweringGroup(this, group);
@@ -76,58 +86,36 @@ export class AdjustNode extends ASTFunctionNode {
     }
 
     override loweringExit(ctx: LoweringContext) {
-        const { temporals, attachments } = ctx.endLoweringGroup<AdjustGroup>(this);
-        if (temporals === 0 && attachments.length === 0) {
+        if (!ctx.endLoweringGroup<AdjustGroup>(this).found) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_ADJUST_NO_TARGET",
                 "@adjust 没有找到可调整的对象",
                 this.sourceSpan,
             ));
-        } else if (temporals === 0) {
-            // 作用域里有时间对象时，关系对象已跟随端点移动，不能再平移本身
-            for (const attachment of attachments) addOffset(attachment, this.dx, this.dy);
         }
         return [];
     }
 
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
-        const [tgt, dx, dy, dw, dh] = this.getArgValue(args, ctx) as [ASTNodeBase, ...LengthValue[]];
+        const [tgt, dx, dy, dl, dr, dt, db] = this.getArgValue(args, ctx) as [ASTNodeBase, ...LengthValue[]];
         tgt.parent = this;
         this.target = tgt;
         this.dx = ctx.length2px(dx);
         this.dy = ctx.length2px(dy);
-        this.dw = ctx.length2px(dw);
-        this.dh = ctx.length2px(dh);
+        this.resize = { left: ctx.length2px(dl), right: ctx.length2px(dr), top: ctx.length2px(dt), bottom: ctx.length2px(db) };
     }
 
     override toString(source: string) {
-        return `@adjust(${this.target.toString(source)}, dx=${this.dx}px, dy=${this.dy}px, dw=${this.dw}px, dh=${this.dh}px)`;
+        const { left, right, top, bottom } = this.resize;
+        return `@adjust(${this.target.toString(source)}, dx=${this.dx}px, dy=${this.dy}px, dl=${left}px, dr=${right}px, dt=${top}px, db=${bottom}px)`;
     }
 }
 
 AdjustNode satisfies ASTFunctionClass;
 
-/** loweringExit 据此判断这次微调是否落空，以及是否平移关系对象本身 */
+/** loweringExit 据此判断这次微调是否落空 */
 interface AdjustGroup extends LoweringGroup {
-    temporals: number;
-    readonly attachments: LayoutAttachment[];
+    found: boolean;
 }
 
-/** 后置平移由引擎在排版后施加，嵌套微调逐层累加 */
-function addOffset(target: { placementOffset?: LayoutPoint }, dx: number, dy: number) {
-    if (dx === 0 && dy === 0) return;
-    const offset = target.placementOffset;
-    target.placementOffset = { x: (offset?.x ?? 0) + dx, y: (offset?.y ?? 0) + dy };
-}
-
-/** 尺寸增量在 finalizeLayout 之后施加：内层先登记，因此由内向外逐层施加，每层都先截断到不小于 0 */
-function resizeTemporal(node: TemporalNodeBase, dw: number, dh: number) {
-    if (dw === 0 && dh === 0) return;
-    hookHost(node, "finalizeLayout", ({ box }) => {
-        const width = Math.max(0, box.w + dw);
-        box.anchor = box.w > 0 ? box.anchor * width / box.w : 0;
-        box.w = width;
-        box.h = Math.max(0, box.h + dh);
-    });
-}

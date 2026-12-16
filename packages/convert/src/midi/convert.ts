@@ -27,9 +27,7 @@ export interface MidiLayoutCapability {
     compileScore: (source: string, options?: { horizontalOnly?: boolean | "natural" }) => {
         layout: {
             hosts: {
-                T: { isZero(): boolean };
-                t: { toNumber(): number };
-                node: { mergeKey: number };
+                node: { t: { toNumber(): number }; mergeKey: number };
                 box: { x: number; w: number };
             }[];
         };
@@ -343,7 +341,7 @@ function automaticLineBreaks(
     // 测宽候选不含 head，所有正文可见对象均位于第 0 行；按起点归入小节，小节线归入左侧刚结束的小节
     for (const host of layout.hosts) {
         if (host.box.w <= 0) continue;
-        const at = Math.round(host.t.toNumber() * scale);
+        const at = Math.round(host.node.t.toNumber() * scale);
         let low = 0;
         let high = bars.length;
         while (low < high) {

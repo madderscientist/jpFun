@@ -6,12 +6,13 @@ import { WarningDiagnostic } from "../src/diagnostic.js";
 import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
 import { parseString, quoteSourceString } from "../src/parser/parse-utils/string-utils.js";
 import { assert, commandsOfKind, compileValid, expectCompileError, layoutOf, nearly, parse, recordCommands } from "./helpers.js";
+import { sizeOf } from "../src/functions/temporal.js";
 
 /** 只写一个 @text 时它就是唯一的可见对象 */
 function textBox(source: string) {
     const hosts = layoutOf(source).hosts;
     assert(hosts.length === 1, `Expected one visible object, got ${hosts.length}`);
-    return { box: hosts[0].box, size: hosts[0].size };
+    return { box: hosts[0].box, size: sizeOf(hosts[0].node) };
 }
 
 test("文本盒子按最长行、行高倍数与首字符锚点测量", () => {

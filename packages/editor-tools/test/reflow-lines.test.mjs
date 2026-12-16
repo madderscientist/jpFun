@@ -155,6 +155,22 @@ test("automatic page-width DP breaks long lines and respects unbreakable beams a
     assert.ok(scoped.next.endsWith("5 6 |\n\n7 1' |"));
 });
 
+test("automatic breaks measure natural widths with the given notation", () => {
+    const source = Array.from({ length: 8 }, () => "1 2 3 4").join(" | ") + " |";
+    // 把每个主体画宽四倍的记谱法
+    const wide = () => ({
+        host: node => ({
+            prepareLayout(host, context) {
+                node.prepareLayout(host, context);
+                host.box.w *= 4;
+                host.box.anchor *= 4;
+            },
+        }),
+    });
+    const lines = options => runReflow(source, options).next.split(/\n+/).length;
+    assert.ok(lines({ notation: wide }) > lines());
+});
+
 test("ScoreEditAction reflow-lines maps active target selection cleanly", () => {
     const reflowAt = (source, pick, barsPerLine) => {
         const compiled = compileScore(source);

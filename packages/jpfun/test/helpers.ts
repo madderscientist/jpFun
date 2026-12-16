@@ -3,7 +3,7 @@ import { deepStrictEqual, ok } from "node:assert/strict";
 import { ErrorDiagnostic } from "../src/diagnostic.js";
 import { ASTBraceNode } from "../src/functions/ASTtypes.js";
 import { defaultFunctions } from "../src/functions/default.js";
-import { createLayoutPrepareContext } from "../src/layout/default.js";
+import { createLayoutResources } from "../src/layout/default.js";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { paintLayout } from "../src/render/paint.js";
 import type { PlacedAttachment } from "../src/layout/types.js";
@@ -84,7 +84,7 @@ export function playedNotes(plan: PlaybackPlan) {
 }
 
 /** 只有要先改 LoweringResult 再单独布局的用例才需要它，其余一律走 layoutOf */
-export const layoutContext = createLayoutPrepareContext(defaultFunctions);
+export const layoutContext = createLayoutResources(defaultFunctions);
 
 export function layoutOf(source: string, fontSize?: number) {
     return compileScore(source, { variables: fontSize === undefined ? undefined : { fontsize: fontSize } }).layout;

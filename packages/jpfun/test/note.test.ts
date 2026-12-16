@@ -217,7 +217,7 @@ test("反复线落在指定线条的 anchor 上，adjust 扩位不移动墨迹",
     let radius: number | undefined;
     for (const type of [3, 4, 5]) {
         const base = geometry(`@bar(${type})`);
-        const wider = geometry(`@adjust(@bar(${type}), dw=20px)`);
+        const wider = geometry(`@adjust(@bar(${type}), dl=10px, dr=10px)`);
         assert(base.dots.length > 0, `bar type ${type} must draw repeat dots`);
         const expectedRadius = radius ?? base.dots[0].r;
         radius = expectedRadius;
@@ -228,7 +228,7 @@ test("反复线落在指定线条的 anchor 上，adjust 扩位不移动墨迹",
         assert(nearly(anchorLine.x + anchorLine.w / 2, base.anchor),
             `bar type ${type} designated line must sit on its anchor`);
         assert(base.lines.length === wider.lines.length && base.dots.length === wider.dots.length,
-            `bar type ${type} must preserve all ink when dw changes`);
+            `bar type ${type} must preserve all ink when resized`);
         for (let i = 0; i < base.lines.length; i++) {
             assert(nearly(base.lines[i].x - base.anchor, wider.lines[i].x - wider.anchor)
                 && nearly(base.lines[i].w, wider.lines[i].w),

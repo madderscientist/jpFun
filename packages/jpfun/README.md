@@ -70,12 +70,12 @@ Node.js TypeScript consumers must include `"DOM"` in `compilerOptions.lib` (for 
 
 Import public APIs directly from `jpfun`, including built-in function nodes, `ParserContext`, `LoweringContext`, parser utilities, layout helpers, playback events, painters, and symbol definitions.
 
-### Custom Symbols (`symbols`)
+### Custom Symbols (`SymbolNode.with`)
 
-Register or override `@symbol` (`$name`) definitions for instrument-specific symbol packages:
+`@symbol` (`$name`) looks names up in the table of the `SymbolNode` class passed in `functions`. Derive a class with your own table to add instrument-specific symbols or override built-ins:
 
 ```ts
-import { symbols, type SymbolDefinition } from "jpfun";
+import { compileScore, defaultFunctions, symbols, SymbolNode, type SymbolDefinition } from "jpfun";
 
 const dieyin: SymbolDefinition = {
   name: "dizi.dy",
@@ -84,10 +84,14 @@ const dieyin: SymbolDefinition = {
   emitPlayback: emitter => emitter.affectFollowing(symbols.ornament({ body: [1, 0] })),
 };
 
-symbols.register(dieyin); // Register or override by lowercase name
+const functions = [
+  ...defaultFunctions.filter(fn => fn !== SymbolNode),
+  SymbolNode.with([...symbols.core, dieyin]),
+];
+compileScore("1 ^ $dizi.dy", { functions });
 ```
 
-The registry is shared across compilations. Names are case-insensitive, and later registrations override existing definitions, including built-ins. When finished, use `symbols.reset()` to remove extensions and restore `symbols.core`; `symbols.clear()` removes everything, including built-ins.
+`SymbolNode.with(definitions)` builds the table from exactly `definitions`: names are case-insensitive, later definitions override earlier ones with the same name (including built-ins), and patterns with the `g` or `y` flag are rejected. Tables are frozen null-prototype objects keyed by lowercase name and belong to their class, so compilations with different function lists never affect each other; the table references the given definitions, which must not be mutated afterwards. `SymbolNode.table` is the built-in table, and `symbols.core` lists the built-in definitions (deeply frozen).
 
 ### Note Transformations & Editor Analysis
 

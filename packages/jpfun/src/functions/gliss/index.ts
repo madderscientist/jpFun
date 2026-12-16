@@ -1,7 +1,7 @@
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
+import { padSide, reserveSpan } from "../../layout/horizontal.js";
 import { pathBounds } from "../../layout/path.js";
-import { lineEntryX, lineRightX } from "../../layout/range.js";
-import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LineOf, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -9,7 +9,7 @@ import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import type { TemporalNodeBase } from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
 // gliss 判断音高的准则是 resolvedMidi 属性
 function findPitchNode(
@@ -74,75 +74,9 @@ export class GlissNode extends ASTFunctionNode {
 GlissNode satisfies ASTFunctionClass;
 
 /** 折叠成员不占外层列时以可见的折叠宿主代替；不给 line 时直接取最外层可见宿主 */
-function columnNode(node: TemporalNodeBase, line?: HorizontalLineView) {
+function columnNode(node: TemporalNodeBase, line?: LineView) {
     while (node.foldedInto?.visual && (!line || line.columnOf(node) < 0)) node = node.foldedInto;
     return node;
-}
-
-/** 将刚性半宽提升至 min，并从同侧弹簧 margin 中等量扣减 */
-function reserveSide(
-    el: { WL: number; WR: number; margin_L: number; margin_R: number },
-    side: "L" | "R",
-    min: number,
-) {
-    const w = side === "L" ? "WL" : "WR";
-    const m = side === "L" ? "margin_L" : "margin_R";
-    if (min > el[w]) {
-        el[m] = Math.max(0, el[w] + el[m] - min);
-        el[w] = min;
-    }
-}
-
-/** 在指定音轨行上按各列实际跨度比例预留 start..end 的最小锚点间距 */
-function reserveSpan(
-    line: HorizontalLineView,
-    track: TemporalNodeBase["track"],
-    from: TemporalNodeBase,
-    to: TemporalNodeBase,
-    minSpan: number,
-) {
-    if (minSpan <= 0) return;
-    line.registerHorizontalLayoutHook(from, to, ({ columns, rows, start, end, X, fixed }) => {
-        let row = 0;
-        while (row < rows && columns[start][row].time.track !== track) row++;
-        if (row >= rows) return;
-        let needed = minSpan;
-        let total = 0;
-        const gaps = new Float64Array(end - start);
-        for (let c = start; c < end; c++) {
-            if (fixed[c]) {
-                needed -= X[c + 1] - X[c];
-                continue;
-            }
-            let gap = 0;
-            for (let r = 0; r < rows; r++) {
-                const a = columns[c][r], b = columns[c + 1][r];
-                gap = Math.max(gap, a.WR + a.margin_R + b.WL + b.margin_L);
-            }
-            gaps[c - start] = gap;
-            total += gap;
-        }
-        if (needed <= 0) return;
-        if (total <= 0) {
-            for (let c = start; c < end; c++) {
-                if (!fixed[c]) {
-                    reserveSide(columns[c][row], "R", needed);
-                    break;
-                }
-            } return;
-        }
-        const scale = needed / total;
-        for (let c = start; c < end; c++) {
-            if (fixed[c]) continue;
-            const a = columns[c][row], b = columns[c + 1][row];
-            const target = gaps[c - start] * scale;
-            const wA = a.WR + a.margin_R;
-            const pair = wA + b.WL + b.margin_L;
-            const rightTarget = pair > 0 ? target * (wA / pair) : target / 2;
-            reserveSide(a, "R", rightTarget);
-            reserveSide(b, "L", target - rightTarget);
-        }
-    });
 }
 
 class GlissAttachment implements LayoutAttachment {
@@ -216,8 +150,8 @@ class GlissAttachment implements LayoutAttachment {
         };
     }
 
-    /** 定位端点所在时间列，并为箭头登记水平留白 */
-    prepareHorizontal(lines: HorizontalLineView[], { lineOf, hostOf }: LayoutPrepareContext) {
+    /** 端点所在的行与时间列；不在同一排版域的不同时间列时为 undefined */
+    private locate(lines: readonly LineView[], lineOf: LineOf) {
         const [endpoint, target] = this.endPoints;
         const fromLine = lines[lineOf(endpoint)];
         const toLine = lines[lineOf(target)];
@@ -225,62 +159,74 @@ class GlissAttachment implements LayoutAttachment {
         const toNode = toLine && columnNode(target, toLine);
         const start = fromNode ? fromLine.columnOf(fromNode) : -1;
         const end = toNode ? toLine.columnOf(toNode) : -1;
-        if (!fromLine || !toLine || start < 0 || end < 0 || (fromLine === toLine && end <= start)) {
-            throw new ErrorDiagnostic(
-                "E_GLISS_DOMAIN",
-                "@gliss 的端点必须位于同一排版域的不同时间列",
-                this.sourceSpan,
-            );
-        }
+        if (!fromLine || !toLine || start < 0 || end < 0 || (fromLine === toLine && end <= start)) return;
+        return { fromLine, toLine, fromNode, toNode, start, end };
+    }
+
+    /** 为箭头登记水平留白 */
+    prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf }: LayoutContext) {
+        const [endpoint, target] = this.endPoints;
+        const located = this.locate(lines, lineOf);
+        if (!located) throw new ErrorDiagnostic(
+            "E_GLISS_DOMAIN",
+            "@gliss 的端点必须位于同一排版域的不同时间列",
+            this.sourceSpan,
+        );
+        const { fromLine, toLine, fromNode, toNode, start, end } = located;
         const from = hostOf(fromNode), to = hostOf(toNode);
-        const span = Math.max(hostOf(endpoint).size, hostOf(target).size) * 1.4;
+        const span = Math.max(sizeOf(endpoint), sizeOf(target)) * 1.4;
         const right = from.box.w - from.box.anchor + span;
         // 只扩张求解器占位，不改变端点图形、附点位置或下一轮的 box
         if (fromLine === toLine) {
-            reserveSpan(fromLine, from.track, fromNode, toNode, right + to.box.anchor);
+            reserveSpan(fromLine, fromNode, toNode, { width: right + to.box.anchor });
             return;
         }
         const lastCol = fromLine.columns.length - 1;
         if (start < lastCol) {
             const lastRight = Math.max(...fromLine.columns[lastCol].map(h => h.box.w - h.box.anchor));
-            reserveSpan(fromLine, from.track, fromNode, fromLine.columns[lastCol][0].node, right - lastRight);
+            reserveSpan(fromLine, fromNode, fromLine.columns[lastCol][0].node, { width: right - lastRight });
         } else {
-            fromLine.registerHorizontalLayoutHook(fromNode, fromNode, ({ columns }) => {
-                for (const element of columns[start]) element.WR = Math.max(element.WR, right);
+            fromLine.registerHorizontalLayoutHook([fromNode, fromNode], ({ columns }) => {
+                const element = columns[start].find(item => item.time === fromNode);
+                if (element) padSide(element, "R", right);
             });
         }
         const left = to.box.anchor + span;
-        const entry = toLine.trackRuns.get(target.track)?.find(item => !item.T.isZero());
+        const entry = toLine.trackRuns.get(target.track)?.find(item => !item.node.T.isZero());
         if (entry && toLine.columnOf(entry.node) < end) {
-            reserveSpan(toLine, to.track, entry.node, toNode, left - entry.box.anchor);
+            reserveSpan(toLine, entry.node, toNode, { width: left - entry.box.anchor });
         } else {
-            toLine.registerHorizontalLayoutHook(toNode, toNode, ({ columns }) => {
-                for (const element of columns[end]) element.WL = Math.max(element.WL, left);
+            toLine.registerHorizontalLayoutHook([toNode, toNode], ({ columns }) => {
+                const element = columns[end].find(item => item.time === toNode);
+                if (element) padSide(element, "L", left);
             });
         }
     }
 
+
     createGeometry(context: AttachmentLayoutContext) {
+        const { line } = context;
         const [from, to] = this.endPoints.map(context.hostOf);
         const first = context.lineOf(from.node), last = context.lineOf(to.node);
-        const size = Math.max(from.size, to.size);
+        const size = Math.max(sizeOf(from.node), sizeOf(to.node));
         const gap = size * 0.12;
-        const dy = from.track === to.track ? (this.direction ?? 0) * size * 0.24 : 0;
+        const dy = from.node.track === to.node.track ? (this.direction ?? 0) * size * 0.24 : 0;
         const start = { x: from.box.x + from.box.w + gap, y: from.box.y + from.box.visualAxis + dy };
         const end = {
             x: to.box.x - gap,
-            y: from.track === to.track && this.direction === undefined && first === last
+            y: from.node.track === to.node.track && this.direction === undefined && first === last
                 ? start.y
                 : to.box.y + to.box.visualAxis - dy,
         };
-        const pairs = [[start, end, first, from.track] as const];
+        const pairs = [[start, end, first] as const];
         if (first !== last) {
-            const end1X = Math.max(start.x + size, lineRightX(context, first));
-            const start2X = Math.min(end.x - size, lineEntryX(context, last, to.track, end.x));
+            const end1X = Math.max(start.x + size, context.lineSpan(first, from.node.track).right);
+            const start2X = Math.min(end.x - size, context.lineSpan(last, to.node.track).left);
             const w1 = end1X - start.x;
-            const cut = dy * (1 - 2 * w1 / (w1 + end.x - start2X));
-            pairs[0] = [start, { x: end1X, y: start.y - dy + cut }, first, from.track];
-            pairs.push([{ x: start2X, y: end.y + dy + cut }, end, last, to.track]);
+            // 两段在换行处的切点共用，按布局位置算一次：后置平移只移动各段自己的端点
+            const cut = context.scratch(this, () => dy * (1 - 2 * w1 / (w1 + end.x - start2X)));
+            pairs[0] = [start, { x: end1X, y: start.y - dy + cut }, first];
+            pairs.push([{ x: start2X, y: end.y + dy + cut }, end, last]);
         } else if (end.x <= start.x) {
             throw new ErrorDiagnostic(
                 "E_GLISS_SPACE",
@@ -290,7 +236,8 @@ class GlissAttachment implements LayoutAttachment {
         }
         const strokeWidth = size * 0.05;
         const commands: PathCommand[] = [];
-        const regions = pairs.map(([s, e, line, track], i) => {
+        const regions = pairs.flatMap(([s, e, at], i) => {
+            if (at !== line) return [];
             const part: PathCommand[] = [{ op: "M", ...s }, { op: "L", ...e }];
             if (i === pairs.length - 1) {
                 const angle = Math.atan2(e.y - s.y, e.x - s.x);
@@ -303,15 +250,13 @@ class GlissAttachment implements LayoutAttachment {
             }
             commands.push(...part);
             const bounds = pathBounds(part);
-            return {
+            return [{
                 x: bounds.x - strokeWidth / 2, y: bounds.y - strokeWidth / 2,
-                w: bounds.w + strokeWidth, h: bounds.h + strokeWidth, line, track,
-            };
+                w: bounds.w + strokeWidth, h: bounds.h + strokeWidth,
+            }];
         });
         return {
             regions,
-            // 跨轨连线不把整段高度算到起点轨，否则纵向求解会反复撑开两轨
-            occupancy: from.track === to.track ? regions : [],
             paint: (painter: Painter) => {
                 painter.drawPath(commands, { fill: "none", stroke: "#000", strokeWidth });
             },

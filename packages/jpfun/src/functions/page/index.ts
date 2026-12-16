@@ -1,12 +1,12 @@
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { DEFAULT_PAGE_CONFIG, type PageStart } from "../../layout/page.js";
+import { DEFAULT_PAGE_CONFIG, PAGE_NUMBER_FONT_SIZE, type PageStart } from "../../layout/page.js";
 import { DEFAULT_TEXT_FONT } from "../../render/text.js";
 import { TemporalNodeBase } from "../temporal.js";
 import type { PageConfig } from "../../layout/types.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { formatLength } from "../../parser/parse-utils/length-utils.js";
-import { PAGE_NUMBER_FONT_SIZE, registerBarNumbers, registerPageNumbers } from "./numbering.js";
+import { registerBarNumbers } from "./numbering.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass, type FunctionDef,
@@ -83,7 +83,6 @@ export class PageNode extends ASTFunctionNode implements PageStart {
     }
 
     override loweringEnter(ctx: LoweringContext) {
-        if (this.config.numbering) ctx.deferFinalize(registerPageNumbers);
         if (this.config.barNumbering) ctx.deferFinalize(registerBarNumbers);
         const node = new TemporalNodeBase();
         node.mergeKey = -1;

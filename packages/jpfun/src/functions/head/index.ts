@@ -1,6 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { layoutHorizontalRegion } from "../../layout/model.js";
-import type { HorizontalLayoutHookContext, HorizontalLineView, LayoutHost, LayoutPrepareContext, Extent, Scratch } from "../../layout/types.js";
+import { getLayoutBounds } from "../../layout/host.js";
+
+import type { HorizontalLayoutHookContext, LineView, LayoutContext, LayoutHost, Extent, Scratch } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
 import { TemporalNodeBase } from "../temporal.js";
@@ -57,17 +58,10 @@ function findLineEnd(source: string, start: number, end = source.length) {
  * 中间列的相对布局原样保留。
  */
 function layoutHeadSlot(
-    { columns, rows, start, end, X, fixed, solver }: HorizontalLayoutHookContext,
+    { columns, rows, start, end, X, solve }: HorizontalLayoutHookContext,
     occupiesWidth: boolean,
 ) {
-    layoutHorizontalRegion(
-        columns.slice(start, end + 1),
-        rows,
-        X.subarray(start, end + 1),
-        fixed.subarray(start, end),
-        Infinity,
-        solver,
-    );
+    solve(Infinity);
 
     let left = Infinity;
     let right = -Infinity;
@@ -84,12 +78,12 @@ function layoutHeadSlot(
     } else X[end] = X[start];
 }
 
-/** 首边界协调整块 Head 所需的本轮主体 */
+/** 首边界横排时协调整块 Head 的工作表，只活到侧栏收尾 */
 interface HeadLayout {
-    members: LayoutHost[];
-    slots: { start: LayoutHost; end: LayoutHost }[];
-    /** 侧栏横向重排在一轮布局中只执行一次：后置平移后的 onPlaced 里成员已含各自平移，不能再作为基准 */
-    aligned: boolean;
+    /** 侧栏各主体在横排时的左右占用（相对 anchor），含更内层 hook 加上的留白，如框的内边距；以墨迹盒为键 */
+    reach: Map<object, { WL: number; WR: number }>;
+    /** 侧栏各行的顶层单元及其主体；复合节点内部成员归回同一单元 */
+    cells: Map<ASTNodeBase, LayoutHost[]>;
 }
 
 /** 纵向求解时三槽共享的中间量：标题首行底边与两侧整组范围 */
@@ -116,15 +110,8 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         this.ast = ast;
     }
 
-    /** 边界零尺寸；首边界顺带取得整块 Head 的本轮主体 */
-    override prepareLayout(host: LayoutHost<HeadLayout>, { hostOf }: LayoutPrepareContext) {
-        if (this.slots.length === 0) return;
-        host.data = {
-            members: this.members.filter(node => node.visual).map(hostOf),
-            slots: this.slots.map(slot => ({ start: hostOf(slot.start), end: hostOf(slot.end) })),
-            aligned: false,
-        };
-    }
+    /** 边界零尺寸 */
+    override prepareLayout() {}
 
     onTemporal(node: TemporalNodeBase) { this.members.push(node); }
 
@@ -135,7 +122,8 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
             sideExtents: { left: null, right: null },
         }));
         return {
-            laneKey: `head/rows/${owner.sourceSpan.start}/${name}`,
+            // 首边界的序号标识这一次出现：同一处源码（如宏）的多次展开各有自己的行
+            laneKey: `head/rows/${this.order}/${name}`,
             hostIndex: null,
             measure: (members, scratch) => {
                 // 行从上到下排列，同一遍取得标题首行底边和侧栏整组范围
@@ -170,15 +158,24 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         };
     }
 
-    override prepareHorizontal({ data }: LayoutHost<HeadLayout>, line: HorizontalLineView) {
+    override prepareHorizontal(_host: LayoutHost, line: LineView, { lineOf, hostOf }: LayoutContext) {
         // 只由第一个边界协调一次整块 Head，避免六个边界重复改弹簧
         if (this.slots.length === 0) return;
         const boundary = this.members.find(node => node.addon?.breakBefore);
         if (boundary) throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内部不能换行或换页；第一层内容已经表示视觉行", boundary.ast.sourceSpan);
-        if (this.members.some(node => node.visual && line.lineOf(node) !== line.index)) {
+        if (this.members.some(node => node.visual && lineOf(node) !== line.index)) {
             throw new ErrorDiagnostic("E_HEAD_INTERNAL_BREAK", "@head 的内容不能跨谱面行", this.ast.owner.sourceSpan);
         }
-        const [left, center, right] = data.slots;
+        const data: HeadLayout = { cells: new Map(), reach: new Map() };
+        for (const node of this.members) {
+            const cell = node.visual && this.sideCellOf(node.ast);
+            if (!cell) continue;
+            const hosts = data.cells.get(cell);
+            if (hosts) hosts.push(hostOf(node));
+            else data.cells.set(cell, [hostOf(node)]);
+        }
+        const slots = this.slots.map(slot => ({ start: hostOf(slot.start), end: hostOf(slot.end) }));
+        const [left, center, right] = slots;
         // 最外侧不受墙的推力，两个点才能落在纸面边缘
         left.start.springConfig.alpha_L = 0;
         right.end.springConfig.alpha_R = 0;
@@ -186,34 +183,20 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         stretch(center.start, "L");
         stretch(center.end, "R");
         this.slots.forEach((slot, index) => {
-            line.registerHorizontalLayoutHook(slot.start, slot.end, context => layoutHeadSlot(context, index === 1));
+            line.registerHorizontalLayoutHook([slot.start, slot.end], hook => {
+                layoutHeadSlot(hook, index === 1);
+                if (index === 1) return;
+                for (let c = hook.start; c <= hook.end; c++) {
+                    for (const { box, WL, WR } of hook.columns[c]) data.reach.set(box, { WL, WR });
+                }
+                // 全局列求解之后侧栏各行从槽边界向内重排：不改 TimeColumn，只覆盖成员的 box.x；center 继续使用全局列坐标
+                const { start, end } = slots[index];
+                return () => this.packRows(this.ast.owner.slots[index], index === 0 ? start.box.x : end.box.x, data);
+            });
         });
     }
 
-    override onPlaced({ data }: LayoutHost<HeadLayout>) {
-        if (this.slots.length === 0 || data.aligned) return;
-        data.aligned = true;
-        const { members, slots } = data;
-        // 全局列已经完成求解；这里不改 TimeColumn，只覆盖 left/right 主体的最终 box.x
-        // center 不参与后置重排，继续使用全局列坐标
-        const cells = new Map<ASTNodeBase, LayoutHost[]>();
-        for (const member of members) {
-            const cell = this.sideCellOf(member.node.ast);
-            if (!cell) continue;
-            const hosts = cells.get(cell);
-            if (hosts) hosts.push(member);
-            else cells.set(cell, [member]);
-        }
-        const [left, , right] = this.ast.owner.slots;
-        this.packRows(left, slots[0].start.box.x, cells);
-        this.packRows(right, slots[2].end.box.x, cells);
-    }
-
-    private packRows(
-        slot: HeadSlotNode,
-        target: number,
-        cells: ReadonlyMap<ASTNodeBase, LayoutHost[]>,
-    ) {
+    private packRows(slot: HeadSlotNode, target: number, { cells, reach }: HeadLayout) {
         const gap = this.ast.owner.size * ITEM_GAP_EM;
         const fromLeft = slot.name === "left";
         const direction = fromLeft ? 1 : -1;
@@ -229,14 +212,16 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
                 if (!members) continue;
                 let left = Infinity;
                 let right = -Infinity;
+                // 单元按完整占用排列，尺寸增减与框的留白也推开同一行的下一个单元
                 for (const member of members) {
-                    left = Math.min(left, member.box.x);
-                    right = Math.max(right, member.box.x + member.box.w);
+                    const { x, w } = getLayoutBounds(member);
+                    const anchor = member.box.x + member.box.anchor;
+                    const { WL, WR } = reach.get(member.box) ?? { WL: -Infinity, WR: -Infinity };
+                    left = Math.min(left, x, anchor - WL);
+                    right = Math.max(right, x + w, anchor + WR);
                 }
                 const offset = cursor - (fromLeft ? left : right);
                 for (const member of members) member.box.x += offset;
-                // 复合单元先整体平移，再让其内部成员读取彼此的最终坐标
-                for (const member of members) member.painter.onPlaced?.(member);
                 cursor += direction * (right - left + gap);
             }
         }
@@ -278,6 +263,11 @@ class HeadSlotNode extends ASTNodeBase {
     override timeFlowModel(ctx: LoweringContext) {
         if (this.rows.length === 0) return null;
         const head = ctx.getTemporalNodes(this.owner.slots[0])[0] as HeadBoundaryTemporal;
+        if (this.name === "left") {
+            // 两侧的 place 读标题首行的底边：标题组先声明，它因让位而晚测量时也先于两侧定位（见 PlaceFn）；左槽为空时它本来就先于右槽
+            const center = this.owner.slots[1];
+            head.track.group(head.createTracks(center), center.rows.length);
+        }
         return {
             mode: "parallel" as const,
             children: this.rows,
@@ -308,7 +298,8 @@ class HeadSlotNode extends ASTNodeBase {
  * 1. Head 是 left -> center -> right 的 sequence，保证三槽在全局列中的先后顺序；
  *    每个槽再把第一层节点作为一组 parallel Track，形成多行。三槽使用不同 laneKey
  *    独立测量行距；center 第一行的求解轴与宿主轴相同，left/right 整组在 place 阶段
- *    平移到同一个底边，较高侧的顶部贴住 center 第一行的下侧。
+ *    平移到同一个底边，较高侧的顶部贴住 center 第一行的下侧。center 的分组在两侧之前声明，
+ *    两侧定位时总能读到它的测量。
  *
  *    例如 `@head(left={L1 L2 L3}, center={C1 C2}, right={R1})` 会形成：
  *
@@ -342,10 +333,10 @@ class HeadSlotNode extends ASTNodeBase {
  *    后置重排。两个代价是刻意接受的：侧槽不占横向流，所以内容过宽时会与 center 的
  *    第二行及以后重叠，引擎不再阻止；强弹簧靠“把整行撑到必然过满”成立，所以同一
  *    谱面行上的普通内容会被挤到几乎没有间隙，行内 head 只适合极短的内容。
- * 5. 纵向放置完成后，left.start 以两个点为准，按顶层 AST 单元重新写入两侧成员的
- *    box.x：left 向右、right 向左紧凑排列，单元间留 0.25em。因此 TimeColumn 拓扑
- *    没有消失，但两侧最终 x 不再等于全局列锚点；复合内容整体平移。随后重新调用
- *    成员的 `onPlaced`，使折叠成员同步最终坐标，attachment 再读取这些坐标生成几何。
+ * 5. 两侧槽的 hook 返回收尾函数：整行横排定稿后，以两个点为准按顶层 AST 单元重新写入
+ *    两侧成员的 box.x：left 向右、right 向左紧凑排列，单元间留 0.25em。因此 TimeColumn
+ *    拓扑没有消失，但两侧最终 x 不再等于全局列锚点；复合内容整体平移，其成员随后由
+ *    引擎按 `members` 同步，attachment 再读取这些坐标生成几何。
  *
  * Head 只协调布局，不建立局部列或局部 attachment 系统。内部内容须为零时长，且不能主动换谱面行。
  */

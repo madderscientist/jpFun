@@ -70,7 +70,7 @@ class TempoTemporalNode extends TemporalNodeBase {
         this.ast = ast;
         this.glyph = prepareQuarterNote(ast.size);
         this.text = `= ${ast.bpm}`;
-        this.style = { fontSize: ast.size, fontFamily: ast.font, fill: "#000" };
+        this.style = Object.freeze({ fontSize: ast.size, fontFamily: ast.font, fill: "#000" });
         // 非法值不入时间状态，也不告知播放系统，效果是保持上一个速度
         if (Number.isFinite(ast.bpm) && ast.bpm > 0) this.bpm = ast.bpm;
     }

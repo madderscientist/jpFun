@@ -44,7 +44,16 @@ export {
     type ConnectionSpec,
     type VoiceConnection,
 } from "./functions/voice/connections.js";
-export * from "./functions/voice/lyrics.js";
+export {
+    LYRIC_OPENING_PUNCTUATION,
+    LYRIC_SILENT_PUNCTUATION,
+    LYRIC_SIZE_RATIO,
+    lyricNameStyle,
+    parseLyric,
+    serializeLyric,
+    VoiceLyricsAttachment,
+    type LyricSlot,
+} from "./functions/voice/lyrics.js";
 export * from "./functions/volta/index.js";
 
 export {
@@ -76,7 +85,15 @@ export * from "./playback/time.js";
 export * from "./playback/compile.js";
 
 export * from "./layout/types.js";
-export * from "./layout/model.js";
+export {
+    completeSpringConfig,
+    layoutElement,
+    layoutHorizontal,
+    layoutHorizontalRegion,
+    SNUG,
+    solveSpring,
+    type SpringSolverOptions,
+} from "./layout/model.js";
 export * from "./layout/default.js";
 export {
     DEFAULT_PAGE_CONFIG,
@@ -87,11 +104,10 @@ export {
     type PageStart,
 } from "./layout/page.js";
 export * from "./layout/engine.js";
-export { getLayoutBounds, prepareLayoutHost, unionLayoutBoxes } from "./layout/host.js";
-export { layoutLocalSequence } from "./layout/horizontal.js";
-export { hookHost, type AttachmentPainter, type Notation, type NotationFactory } from "./layout/notation.js";
+export { getLayoutBounds, liftHost, reserveHost, unionLayoutBoxes } from "./layout/host.js";
+export { type AttachmentPainter, type Notation, type NotationFactory } from "./layout/notation.js";
 export * from "./layout/lineBreak.js";
 export * from "./layout/path.js";
-export * from "./layout/range.js";
+export { resolveRange } from "./layout/range.js";
 
 export * from "./render/index.js";

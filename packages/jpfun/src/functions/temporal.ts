@@ -6,9 +6,9 @@ import { ASTFunctionNode, type ASTNodeBase } from "./ASTtypes.js";
 import { Fraction } from "../fraction.js";
 import type {
     LayoutHost,
-    LayoutPoint,
+    LayoutContext,
     LayoutPrepareContext,
-    HorizontalLineView,
+    LineView,
     TimeLineEvent,
 } from "../layout/types.js";
 import type { Track } from "../lowering/track.js";
@@ -113,11 +113,6 @@ export class TemporalNodeBase implements TimeLineEvent {
     get visual(): boolean {
         return this.prepareLayout !== undefined;
     }
-    /**
-     * 后置平移：在 lowering 阶段声明，引擎在占用测量后叠加到 box 上并再次调用 onPlaced，不参与占用求解
-     * 折叠成员经复合体的 onPlaced 跟随外层平移，再叠加自己的平移
-     */
-    declare placementOffset?: LayoutPoint;
 
     /**
      * 时间状态 修改&冻结 入口
@@ -134,9 +129,7 @@ export class TemporalNodeBase implements TimeLineEvent {
 
     // 可见节点的缺省画法（HostPainter），生命周期与约束见 HostPainter；host 是本轮排版的主体
     prepareLayout?(host: LayoutHost, context: LayoutPrepareContext): void;
-    finalizeLayout?(host: LayoutHost, context: LayoutPrepareContext): void;
-    prepareHorizontal?(host: LayoutHost, line: HorizontalLineView, context: LayoutPrepareContext): void;
-    onPlaced?(host: LayoutHost): void;
+    prepareHorizontal?(host: LayoutHost, line: LineView, context: LayoutContext): void;
     paint?(host: LayoutHost, painter: Painter): void;
 }
 

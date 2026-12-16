@@ -1,7 +1,7 @@
 import type { SymbolDefinition } from "../index.js";
 
 // 多声部常在同一时段各写一个延长记号；按区间并集减速一次，避免速度随记号数指数下降
-const FERMATA_BPM_SCALE = {};
+const FERMATA_BPM_SCALE = Object.freeze({});
 
 export const fermataSymbol: SymbolDefinition = {
     name: "fermata",

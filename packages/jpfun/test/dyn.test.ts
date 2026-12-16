@@ -1,4 +1,4 @@
-import { strictEqual } from "node:assert/strict";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { compileScore } from "../src/pipeline.js";
@@ -13,6 +13,7 @@ import {
     nearly,
     playedNotes,
 } from "./helpers.js";
+import { sizeOf } from "../src/functions/temporal.js";
 
 function velocities(source: string) {
     return playedNotes(compilePlayback(lower(source))).map(note => note.velocity);
@@ -199,13 +200,15 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
         && region.x + region.w < page.x + page.w),
     "broken hairpins must stop at content edges instead of page edges");
 
-    const middle = hairpin(`1@a @br() @adjust({2}, dx=200px) 3 @br() 4@b @dyn(a,b,20)`);
+    const middle = hairpin(`1@a @br() 2 3 @br() 4@b @dyn(a,b,20)`);
     const middleHosts = middle.layout.hosts.filter(host => middle.layout.lineOf(host.node) === 1);
-    const middleEntry = middleHosts.find(host => !host.T.isZero());
+    const middleEntry = middleHosts.find(host => !host.node.T.isZero());
     const middleRight = Math.max(...middleHosts.map(host => host.box.x + host.box.w));
-    assert(middleEntry && nearly(middle.lines[2].x1, middleEntry.box.x - middleEntry.size / 4)
+    assert(middleEntry && nearly(middle.lines[2].x1, middleEntry.box.x - sizeOf(middleEntry.node) / 4)
         && nearly(middle.lines[2].x2, middleRight),
     "a middle segment may extend a quarter size left of its first timed host");
+    // 中间行不锚定在任何节点上，平移其中的音符不带动它
+    deepStrictEqual(hairpin(`1@a @br() @adjust({2}, dx=200px) 3 @br() 4@b @dyn(a,b,20)`).lines, middle.lines);
 
     const blank = hairpin(`1@a @br() @br() 2@b @dyn(a,b,20)`);
     assert(blank.attachment.regions.length === 2,
@@ -217,12 +220,12 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
         host.node.ast.sourceSpan.start === voicesSource.indexOf("2@b"));
     assert(endHost, "the end host must exist on the continued track");
     const firstTimedHost = voices.layout.hosts.find(host =>
-        voices.layout.lineOf(host.node) === 1 && host.track === endHost.track && !host.T.isZero());
+        voices.layout.lineOf(host.node) === 1 && host.node.track === endHost.node.track && !host.node.T.isZero());
     const firstLineRight = Math.max(...voices.layout.hosts
         .filter(host => voices.layout.lineOf(host.node) === 0)
         .map(host => host.box.x + host.box.w));
     assert(firstTimedHost && nearly(voices.lines[0].x2, firstLineRight)
-        && nearly(voices.lines[2].x1, firstTimedHost.box.x - firstTimedHost.size / 4),
+        && nearly(voices.lines[2].x1, firstTimedHost.box.x - sizeOf(firstTimedHost.node) / 4),
     "a broken hairpin must end at the system's visual right edge and resume a quarter size before the track's first timed host");
 });
 

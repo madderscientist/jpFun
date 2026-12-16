@@ -1,14 +1,14 @@
 import { performance } from "node:perf_hooks";
 
 import { defaultFunctions } from "../src/functions/default.js";
-import { createLayoutPrepareContext } from "../src/layout/default.js";
+import { createLayoutResources } from "../src/layout/default.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { lowerScore } from "../src/pipeline.js";
 import { corpus } from "./corpus.js";
 
 /** 整谱 lowering 与排版耗时（毫秒）：`pnpm bench [轮数]` */
 const runs = Number(process.argv[2] ?? 30);
-const context = createLayoutPrepareContext(defaultFunctions);
+const context = createLayoutResources(defaultFunctions);
 
 function stats(samples: number[]) {
     samples.sort((a, b) => a - b);

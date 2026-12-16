@@ -1,4 +1,5 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
+import { deepFreeze } from "../../freeze.js";
 import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
 import { MERGE_KEY_DEFAULT, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
@@ -79,85 +80,95 @@ export interface SymbolDefinition {
 }
 
 type SymbolPattern = NonNullable<SymbolDefinition["pattern"]>;
-const symbolTable = new Map<string, SymbolDefinition>();
-const symbolPatterns = new Map<string, SymbolPattern>();
 
+/** 符号表：键为小写名称，无原型且冻结 */
+type SymbolTable = Readonly<Record<string, SymbolDefinition>>;
+
+// 内置数据加载时整体冻结：符号表只能派生，不能原地修改
 export const symbols = Object.freeze({
-    /** 内置符号的只读备份列表 */
-    core: Object.freeze<SymbolDefinition[]>([
+    /** 内置符号的只读列表，SymbolNode 的符号表由它建成 */
+    core: deepFreeze<readonly SymbolDefinition[]>([
         trSymbol, fermataSymbol, prallSymbol, mordentSymbol, accentSymbol, wheelSymbol, harmonicSymbol,
         tenutoSymbol, marcatoSymbol, staccatoSymbol, turnSymbol, iturnSymbol,
         ...dynamicSymbols, dcSymbol, dsSymbol, segnoSymbol, fineSymbol, codaSymbol, tocodaSymbol,
     ]),
-    /** 当前注册表的只读视图 */
-    table: symbolTable as ReadonlyMap<string, SymbolDefinition>,
-    /** 注册或同名覆盖一个或多个符号定义 */
-    register: (...definitions: readonly SymbolDefinition[]): void => {
-        const entries = definitions.map(definition => {
-            const name = definition.name.toLowerCase();
-            let pattern = definition.pattern;
-            if (pattern) {
-                const { regex } = pattern;
-                if (regex.global || regex.sticky) {
-                    throw new Error(`Symbol pattern must not use g or y flags: ${name}`);
-                }
-                if (!regex.ignoreCase) pattern = { ...pattern, regex: new RegExp(regex.source, `${regex.flags}i`) };
-            }
-            return { name, definition, pattern };
-        });
-        for (const { name, definition, pattern } of entries) {
-            symbolTable.set(name, definition);
-            if (pattern) symbolPatterns.set(name, pattern);
-            else symbolPatterns.delete(name);
-        }
-    },
-    /** 清空所有已注册符号（含内置符号） */
-    clear: (): void => {
-        symbolTable.clear();
-        symbolPatterns.clear();
-    },
-    /** 清空并恢复到最初的 symbols.core 状态 */
-    reset: (): void => {
-        symbols.clear();
-        symbols.register(...symbols.core);
-    },
     /** 装饰音播放展开工具 */
     ornament,
     /** 计算符号图元在自身坐标系中的固有包围盒 */
     bounds: symbolBounds,
 });
 
-symbols.reset();
+/**
+ * 以小写名称为键建表，同名时后者覆盖前者；正则不允许 g/y，否则 exec 会依赖上一次的 lastIndex。
+ * 表引用传入的定义：定义是借来的只读数据，传入之后不应再修改
+ */
+function tableOf(definitions: readonly SymbolDefinition[]): SymbolTable {
+    const table: Record<string, SymbolDefinition> = Object.create(null);
+    for (const definition of definitions) {
+        const { name, pattern } = definition;
+        if (pattern && (pattern.regex.global || pattern.regex.sticky)) {
+            throw new Error(`Symbol pattern must not use g or y flags: ${name.toLowerCase()}`);
+        }
+        table[name.toLowerCase()] = definition;
+    }
+    return Object.freeze(table);
+}
 
-export class SymbolNode extends ASTFunctionNode {
-    static override def: FunctionDef = {
+/** 匹配的是小写名称，所以正则统一补上 i */
+function patternsOf(table: SymbolTable): readonly SymbolPattern[] {
+    const patterns: SymbolPattern[] = [];
+    for (const { pattern } of Object.values(table)) {
+        if (!pattern) continue;
+        const { regex } = pattern;
+        patterns.push(regex.ignoreCase ? pattern : Object.freeze({ ...pattern, regex: Object.freeze(new RegExp(regex.source, `${regex.flags}i`)) }));
+    }
+    return Object.freeze(patterns);
+}
+
+function symbolDef(table: SymbolTable): FunctionDef {
+    return {
         name: ["symbol", "$"],
         description: "创建一个乐谱符号",
-        get details() {
-            return `\
+        details: `\
 ~~~jpfun
 1 ^ @symbol(p, size=0.5em)
 ~~~
 **简写**：\`$name\`，如 \`1 ^ $p\`。名称读取到下一个空白或当前内容区间末尾，连续的标点也属于名称。
 
-**已注册记号**
-${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.description}`).join("\n")}`;
-        },
+**可用记号**
+${Object.values(table).map(item => `- \`$${item.name}\`：${item.description}`).join("\n")}`,
         args: [
             {
                 name: "name",
-                description: "已注册记号名称，见函数说明中的记号列表",
-                type: "string" as const,
+                description: "记号名称，见函数说明中的记号列表",
+                type: "string",
                 default: null
             },
             {
                 name: "size",
                 description: "记号尺寸",
-                type: "length" as const,
+                type: "length",
                 default: { px: 0, em: 0.5 },
             },
         ],
     };
+}
+
+export class SymbolNode extends ASTFunctionNode {
+    /** 本函数类可用的符号，键为小写名称，建好后不再改变 */
+    static readonly table: Readonly<Record<string, SymbolDefinition>> = tableOf(symbols.core);
+    /** 查表未命中时尝试的正则 */
+    protected static readonly patterns: readonly SymbolPattern[] = patternsOf(this.table);
+    static override def: FunctionDef = symbolDef(this.table);
+
+    /** 以 definitions 为完整符号表派生 `@symbol` 函数类，用来替换函数列表里的 SymbolNode */
+    static with(definitions: readonly SymbolDefinition[]): typeof SymbolNode {
+        return class extends SymbolNode {
+            static override readonly table = tableOf(definitions);
+            protected static override readonly patterns = patternsOf(this.table);
+            static override def = symbolDef(this.table);
+        };
+    }
 
     static override deSugarAtom(source: string, start: number, end: number) {
         if (source[start] !== "$") return null;
@@ -183,10 +194,11 @@ ${[...symbolTable.values()].map(item => `- \`$${item.name}\`：${item.descriptio
         const [name, size] = this.getArgValue(args, ctx) as [string, LengthValue];
         this.size = this.positiveLength(ctx, size);
         const normalized = name.toLowerCase();
-        let definition = symbolTable.get(normalized);
+        const { table, patterns } = this.constructor as typeof SymbolNode;
+        let definition: SymbolDefinition | undefined = table[normalized];
         if (!definition) {
             let matched: { pattern: SymbolPattern; match: RegExpExecArray } | undefined;
-            for (const pattern of symbolPatterns.values()) {
+            for (const pattern of patterns) {
                 const match = pattern.regex.exec(normalized);
                 if (!match || match.index !== 0 || match[0] !== normalized) continue;
                 if (matched) throw new Error(`Ambiguous symbol patterns: ${normalized}`);
@@ -240,7 +252,7 @@ class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
         // 文字记号的字号也是 size × weight，所以与图形记号视觉等高
         this.label = text && {
             content: text.content,
-            style: { fontSize: this.height, fontFamily: text.fontFamily, fontStyle: text.fontStyle },
+            style: Object.freeze({ fontSize: this.height, fontFamily: text.fontFamily, fontStyle: text.fontStyle }),
         };
     }
 

@@ -59,7 +59,7 @@ test("控制事件默认独占一列，不吞掉并行轨的同时刻音符", ()
 test("关系语法糖只吞并左侧的一个操作数", () => {
     const sugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 & 6 1 2`).hosts;
     assert(sugarKeepsLeft.length === 9, "the & sugar must keep every node parsed before its left operand");
-    assert(sugarKeepsLeft[5].track !== sugarKeepsLeft[6].track, "the & sugar must still create a branch lane");
+    assert(sugarKeepsLeft[5].node.track !== sugarKeepsLeft[6].node.track, "the & sugar must still create a branch lane");
     const upSugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 ^ 6 1 2`).hosts;
     assert(upSugarKeepsLeft.length === 8, "the ^ sugar must keep every node parsed before its left operand");
 });
@@ -164,4 +164,13 @@ test("lowering groups observe inside out and resume after isolation", () => {
         "inner:temporal", "outer:temporal", "inner:temporal", "outer:temporal",
         "inner:attachment:1", "outer:attachment:1", "outer:attachment:2",
     ]);
+});
+
+test("同 laneKey 的分组扩充成员时沿用创建时的分部归属", () => {
+    const host = new Track();
+    const measure = () => [];
+    const group = host.group({ laneKey: "lane", samePart: true, measure }, 1);
+    assert(host.group({ laneKey: "lane", measure }, 2) === group, "相同 laneKey 必须复用同一分组");
+    assert(group.members.length === 2 && group.members.every(member => member.part === host.part && member.voiceRoot === member),
+        "后扩充的成员必须与首批一样留在宿主分部、各成声部");
 });

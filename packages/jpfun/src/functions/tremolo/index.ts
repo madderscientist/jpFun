@@ -1,8 +1,9 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
-import { hookHost } from "../../layout/notation.js";
+import { reserveHost } from "../../layout/host.js";
+import { padSide } from "../../layout/horizontal.js";
 import { pathBounds } from "../../layout/path.js";
-import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
+import type { AttachmentLayoutContext, AttachmentRead, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type {
@@ -20,7 +21,7 @@ import {
     type ParserContext,
     type SourceSpan,
 } from "../ASTtypes.js";
-import type { TemporalNodeBase } from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
 const MAX_SUBNOTES = 256;
 
@@ -199,11 +200,6 @@ class TremoloAttachment implements LayoutAttachment {
     ) {
         const isSingle = nodes.length === 1 || isDash(nodes[1]);
         this.endPoints = isSingle ? [nodes.at(-1)!] : [nodes[0], nodes[1]];
-        // 在首端点占列的行里注册震音所需的间距
-        const [first] = this.endPoints;
-        hookHost(first, "prepareHorizontal", (_, line, context) => {
-            if (line.columnOf(first) >= 0) this.prepareLine(line, context);
-        }, this);
     }
 
     finalize() {
@@ -284,79 +280,81 @@ class TremoloAttachment implements LayoutAttachment {
         };
     }
 
-    private prepareLine(line: HorizontalLineView, { hostOf }: LayoutPrepareContext) {
-        if (this.nodes.some(node => line.lineOf(node) !== line.index))
-            throw new ErrorDiagnostic("E_TREMOLO_CROSS_LINE", "@tremolo 不支持跨谱面行", this.sourceSpan);
-        if (this.endPoints.length === 1) {
-            const node = this.endPoints[0];
-            const host = hostOf(node);
-            const size = host.size;
-            const space = host.box.w - host.box.anchor + size * 0.6;
-            line.registerHorizontalLayoutHook(node, node, ({ columns, start }) => {
-                for (const element of columns[start]) {
-                    if (element.box !== host.box) continue;
-                    element.WR = Math.max(element.WR, space);
-                }
-            });
-            return;
-        }
+    /** 单音震音在宿主右侧留出斜线的位置；斜线越出宿主上下的部分报为墨迹，只让包住宿主的框容下它 */
+    reserve(host: LayoutHost) {
+        if (this.endPoints.length !== 1) return;
+        reserveHost(host, { right: host.box.w - host.box.anchor + sizeOf(host.node) * 0.6 });
+        return this.single(host, { x: 0, y: 0 }).region;
+    }
 
+    /** 震音不跨谱面行，双音震音的两个端点在同一行相邻，并撑开两音之间的间距 */
+    prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf }: LayoutContext) {
         const [from, to] = this.endPoints;
+        const line = lines[lineOf(from)];
+        if (!line || line.columnOf(from) < 0) return;
+        if (this.nodes.some(member => lineOf(member) !== line.index))
+            throw new ErrorDiagnostic("E_TREMOLO_CROSS_LINE", "@tremolo 不支持跨谱面行", this.sourceSpan);
+        if (!to || line.columnOf(to) < 0) return;
         const start = line.columnOf(from);
-        const end = line.columnOf(to);
-        if (start < 0 || end < 0) return;
-        if (end <= start || line.trackIndexOf(to) !== line.trackIndexOf(from) + 1) {
+        if (line.columnOf(to) <= start || line.trackIndexOf(to) !== line.trackIndexOf(from) + 1) {
             throw new ErrorDiagnostic(
                 "E_TREMOLO_ADJACENT",
                 "@tremolo 双音震音的两个端点必须在同一谱面行相邻",
                 this.owner.sourceSpan,
             );
         }
-        const fromHost = hostOf(from);
-        const size = Math.max(fromHost.size, hostOf(to).size);
-        const right = fromHost.box.w - fromHost.box.anchor + size * 0.84;
-        line.registerHorizontalLayoutHook(from, to, ({ columns }) => {
-            for (const element of columns[start]) element.WR = Math.max(element.WR, right);
+        const host = hostOf(from);
+        const right = host.box.w - host.box.anchor + Math.max(sizeOf(from), sizeOf(to)) * 0.84;
+        line.registerHorizontalLayoutHook([from, to], ({ columns }) => {
+            const element = columns[start].find(item => item.time === from);
+            if (element) padSide(element, "R", right);
         });
     }
 
+    /** 端点，双音震音还有决定斜线高度的各个发声音符 */
+    reads(): readonly AttachmentRead[] {
+        const [from, to] = this.endPoints;
+        return to ? [from, to, ...collectNotes(from), ...collectNotes(to)] : this.endPoints;
+    }
     createGeometry(context: AttachmentLayoutContext) {
-        const { n } = this.owner;
         const [host, to] = this.endPoints.map(context.hostOf);
-        let size = host.size;
-        let left: number;
-        let right: number;
-        let centerY: number;
-        let rise: number;
-        let stepY: number;
+        const { commands, strokeWidth, region } = to ? this.double(host, to, context) : this.single(host, host.box);
+        return {
+            regions: [region],
+            paint(painter: Painter) {
+                painter.drawPath(commands, { fill: "none", stroke: "#000", strokeWidth });
+            },
+        };
+    }
 
-        if (!to) {
-            left = host.box.x + host.box.w + size * 0.1;
-            right = left + size * 0.34;
-            centerY = host.box.y + host.box.visualAxis + size * 0.14;
-            rise = size * 0.18;
-            stepY = size * 0.12;
-        } else {
-            size = Math.max(host.size, to.size);
-            const gap = size * 0.12;
-            const availLeft = host.box.x + host.box.w + gap;
-            const availRight = to.box.x - gap;
-            if (availRight <= availLeft) {
-                throw new ErrorDiagnostic(
-                    "E_TREMOLO_SPACE",
-                    "@tremolo 的端点之间没有可用的水平绘制空间",
-                    this.owner.sourceSpan,
-                );
-            }
-            const spanX = Math.min(availRight - availLeft, size * 1.2);
-            const midX = (availLeft + availRight) / 2;
-            left = midX - spanX / 2;
-            right = midX + spanX / 2;
-            centerY = (visualCenterY(host.node, context) + visualCenterY(to.node, context)) / 2;
-            rise = Math.min(size * 0.26, Math.max(size * 0.16, spanX * 0.32));
-            stepY = size * 0.13;
+    /** 单音震音的斜线，origin 是宿主墨迹盒的左上角：预留时取原点，得到相对墨迹盒的墨迹 */
+    private single(host: LayoutHost, origin: Readonly<LayoutPoint>) {
+        const size = sizeOf(host.node);
+        const left = origin.x + host.box.w + size * 0.1;
+        return this.strokes(size, left, left + size * 0.34, origin.y + host.box.visualAxis + size * 0.14, size * 0.18, size * 0.12);
+    }
+
+    private double(host: LayoutHost, to: LayoutHost, context: AttachmentLayoutContext) {
+        const size = Math.max(sizeOf(host.node), sizeOf(to.node));
+        const gap = size * 0.12;
+        const availLeft = host.box.x + host.box.w + gap;
+        const availRight = to.box.x - gap;
+        if (availRight <= availLeft) {
+            throw new ErrorDiagnostic(
+                "E_TREMOLO_SPACE",
+                "@tremolo 的端点之间没有可用的水平绘制空间",
+                this.owner.sourceSpan,
+            );
         }
+        const spanX = Math.min(availRight - availLeft, size * 1.2);
+        const midX = (availLeft + availRight) / 2;
+        const centerY = (visualCenterY(host.node, context) + visualCenterY(to.node, context)) / 2;
+        const rise = Math.min(size * 0.26, Math.max(size * 0.16, spanX * 0.32));
+        return this.strokes(size, midX - spanX / 2, midX + spanX / 2, centerY, rise, size * 0.13);
+    }
 
+    private strokes(size: number, left: number, right: number, centerY: number, rise: number, stepY: number) {
+        const { n } = this.owner;
         const strokeWidth = Math.max(1, size * 0.06);
         const commands: PathCommand[] = [];
         for (let i = 0; i < n; i++) {
@@ -372,14 +370,7 @@ class TremoloAttachment implements LayoutAttachment {
             y: bounds.y - strokeWidth / 2,
             w: bounds.w + strokeWidth,
             h: bounds.h + strokeWidth,
-            line: context.lineOf(host.node),
-            track: host.track,
         };
-        return {
-            regions: [region],
-            paint(painter: Painter) {
-                painter.drawPath(commands, { fill: "none", stroke: "#000", strokeWidth });
-            },
-        };
+        return { commands, strokeWidth, region };
     }
 }

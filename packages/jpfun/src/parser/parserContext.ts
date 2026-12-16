@@ -20,34 +20,34 @@ const MAX_STEPS = 100000;
 
 // 解析上下文
 export class ParserContext {
-    /** 系统变量，供 `@set` 读取 */
-    static systemVariables: Record<string, { type: Exclude<paramType, "raw">; default: Value; description: string }> = {
-        fontsize: {
+    /** 系统变量，供 `@set` 读取；只读常量，每个文档的取值在 variables 里 */
+    static readonly systemVariables: Readonly<Record<string, Readonly<{ type: Exclude<paramType, "raw">; default: Value; description: string }>>> = Object.freeze({
+        fontsize: Object.freeze({
             type: "length",
             default: DEFAULT_FONT_SIZE,
             description: "基准字号，也是 `em` 长度的换算基准"
-        },
-        font: {
+        }),
+        font: Object.freeze({
             type: "string",
             default: DEFAULT_TEXT_FONT,
             description: "普通文字字体"
-        },
-        numberfont: {
+        }),
+        numberfont: Object.freeze({
             type: "string",
             default: JIANPU_NUMBER_FONT,
             description: "音符及同类谱面数字字体"
-        },
-        numberweight: {
+        }),
+        numberweight: Object.freeze({
             type: "number",
             default: DEFAULT_NUMBER_WEIGHT,
             description: "主谱面数字字重，仅控制 `note`、`meter`、`rest`"
-        },
-        strict: {
+        }),
+        strict: Object.freeze({
             type: "boolean",
             default: false,
             description: "开启严格的语法检查"
-        }
-    };
+        })
+    });
 
     /**
      * 根解析器为 0，内容参数和大括号子解析器依次加一
@@ -139,7 +139,7 @@ export class ParserContext {
         this.variables[name] = value;
     }
 
-    registerFunctions(functionClasses: BuiltinFunction[]) {
+    registerFunctions(functionClasses: readonly BuiltinFunction[]) {
         const map = this.functions;
         for (const funcClass of functionClasses) {
             const def = funcClass.def;

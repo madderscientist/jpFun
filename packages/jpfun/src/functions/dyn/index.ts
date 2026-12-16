@@ -1,10 +1,10 @@
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
-import { lineEntryX, lineRightX } from "../../layout/range.js";
+import { resolveRange } from "../../layout/range.js";
 import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
-import type { TemporalNodeBase } from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter } from "../../render/types.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
@@ -286,88 +286,77 @@ class DynAttachment implements LayoutAttachment {
     get dv() { return this.ast.dv; }
     get track() { return this.fromHost.track; }
 
-    createGeometry(context: AttachmentLayoutContext) {
-        const fromLine = context.lineOf(this.fromHost);
-        const toLine = context.lineOf(this.toHost);
-        const endpoints = this.endPoints;
-        const [from, to] = endpoints.map(context.hostOf);
-        const ranges: { line: number; startX: number; endX: number }[] = [];
-        let size = this.ast.size;
 
-        for (let line = fromLine; line <= toLine; line++) {
-            const columns = context.getRangeColumns(line, endpoints, this.track);
-            if (!columns.some(column => column.length > 0)) continue;
-            for (const column of columns) {
-                for (const host of column) {
-                    size = Math.max(size, host.size);
-                }
-            }
-
-            ranges.push({
-                line,
-                startX: line === fromLine ? from.box.x : lineEntryX(context, line, this.track),
-                endX: line === toLine
-                    ? to.box.x + to.box.w
-                    : lineRightX(context, line),
-            });
-        }
-
-        // 允许左边超出一点
-        for (const range of ranges) {
-            if (range.line > fromLine) range.startX -= size / 4;
-        }
-
-        const strokeWidth = Math.max(0.75, size * 0.035);
-        const valid = ranges.filter(range => range.startX !== range.endX);
-        const total = valid.reduce((sum, range) => sum + Math.abs(range.endX - range.startX), 0);
-        if (total === 0) return { regions: [], paint() {} };
-
-        const aperture = size * 0.4;    // 最终开口高度
-        const halfStroke = strokeWidth / 2;
-        let covered = 0;
-        const segments = valid.map(range => {
-            const width = Math.abs(range.endX - range.startX);
-            const start = covered / total;
-            const end = (covered + width) / total;
-            covered += width;
-            const extent = context.getRangeExtents(range.line, endpoints, this.track);
-            const axis = context.getVisualAxis(range.line, this.track);
-            const hostTop = extent ? axis + extent.top : axis;
-            return {
-                ...range,
-                lineY: hostTop - size * 0.62,
-                startOpen: aperture * (this.dv > 0 ? start : 1 - start),
-                endOpen: aperture * (this.dv > 0 ? end : 1 - end),
-            };
-        });
-
+    /** 本段在谱面行 line 上的横向范围；行首段允许左边超出一点 */
+    private rangeOf(context: AttachmentLayoutContext, line: number, size: number) {
+        const to = line === context.lineOf(this.toHost) ? context.hostOf(this.toHost).box : undefined;
+        const span = context.lineSpan(line, this.track);
         return {
-            regions: segments.map(segment => ({
-                x: Math.min(segment.startX, segment.endX) - halfStroke,
-                y: segment.lineY - Math.max(segment.startOpen, segment.endOpen) / 2 - halfStroke,
-                w: Math.abs(segment.endX - segment.startX) + strokeWidth,
-                h: Math.max(segment.startOpen, segment.endOpen) + strokeWidth,
-                line: segment.line,
-                track: this.track,
-            })),
+            startX: line === context.lineOf(this.fromHost) ? context.hostOf(this.fromHost).box.x : span.left - size / 4,
+            endX: to ? to.x + to.w : span.right,
+        };
+    }
+
+    /**
+     * 开口按各行的横向长度连续变化：按布局位置一次算出各段在全长上的起止比例与字号，后置平移只移动各段自己的端点
+     * 只画本轨所在行在范围内有主体的谱面行，字号取这些主体中最大的
+     */
+    private progress(context: AttachmentLayoutContext) {
+        return context.scratch(this, () => {
+            const fromLine = context.lineOf(this.fromHost);
+            const toLine = context.lineOf(this.toHost);
+            const lines: number[] = [];
+            let size = this.ast.size;
+            for (let at = fromLine; at <= toLine; at++) {
+                const view = context.lines[at];
+                const row = context.rowOf(this.track, at);
+                const { start, end } = resolveRange(view, context.lineOf, this.endPoints);
+                let empty = true;
+                for (let column = start; column <= end; column++) {
+                    for (const host of view.columns[column]) {
+                        if (context.rowOf(host.node.track, at) !== row) continue;
+                        empty = false;
+                        size = Math.max(size, sizeOf(host.node));
+                    }
+                }
+                if (!empty) lines.push(at);
+            }
+            const widths = lines.map(line => {
+                const { startX, endX } = this.rangeOf(context, line, size);
+                return Math.abs(endX - startX);
+            });
+            const total = widths.reduce((sum, width) => sum + width, 0);
+            const ratios = new Map<number, readonly [start: number, end: number]>();
+            let covered = 0;
+            lines.forEach((line, index) => {
+                if (widths[index]) ratios.set(line, [covered / total, (covered += widths[index]) / total]);
+            });
+            return { size, ratios };
+        });
+    }
+
+    createGeometry(context: AttachmentLayoutContext) {
+        const { size, ratios } = this.progress(context);
+        const ratio = ratios.get(context.line);
+        if (!ratio) return { regions: [], paint() {} };
+        const { startX, endX } = this.rangeOf(context, context.line, size);
+        const strokeWidth = Math.max(0.75, size * 0.035);
+        const halfStroke = strokeWidth / 2;
+        const aperture = size * 0.4;    // 最终开口高度
+        const [startOpen, endOpen] = ratio.map(at => aperture * (this.dv > 0 ? at : 1 - at));
+        const hostTop = context.getRangeExtents(this.endPoints, this.track)?.top ?? context.getVisualAxis(this.track);
+        const lineY = hostTop - size * 0.62;
+        return {
+            regions: [{
+                x: Math.min(startX, endX) - halfStroke,
+                y: lineY - Math.max(startOpen, endOpen) / 2 - halfStroke,
+                w: Math.abs(endX - startX) + strokeWidth,
+                h: Math.max(startOpen, endOpen) + strokeWidth,
+            }],
             paint(painter: Painter) {
                 const style = { stroke: "#000", strokeWidth };
-                for (const segment of segments) {
-                    painter.drawLine(
-                        segment.startX,
-                        segment.lineY - segment.startOpen / 2,
-                        segment.endX,
-                        segment.lineY - segment.endOpen / 2,
-                        style,
-                    );
-                    painter.drawLine(
-                        segment.startX,
-                        segment.lineY + segment.startOpen / 2,
-                        segment.endX,
-                        segment.lineY + segment.endOpen / 2,
-                        style,
-                    );
-                }
+                painter.drawLine(startX, lineY - startOpen / 2, endX, lineY - endOpen / 2, style);
+                painter.drawLine(startX, lineY + startOpen / 2, endX, lineY + endOpen / 2, style);
             },
         };
     }

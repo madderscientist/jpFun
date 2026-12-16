@@ -27,14 +27,6 @@ const CHAR_QUOTE_DOUBLE = 34;               // '"'
 const CHAR_BACKSLASH = 92;                  // '\\'
 const CHAR_PERCENT = 37;                    // '%'
 
-// 掩码几乎都是短注释和续行反斜杠，长的既少重复又要一直占着内存，所以只缓存短的
-const MAX_CACHED_SPACES = 32;
-const SHORT_SPACES: string[] = [];
-function getSpaces(length: number): string {
-    if (length > MAX_CACHED_SPACES) return " ".repeat(length);
-    return SHORT_SPACES[length] ??= " ".repeat(length);
-}
-
 /**
  * 判断非换行空白（对齐 ECMAScript `\s` 中除 `\r`/`\n`/`\u2028`/`\u2029` 外的全部空白字符）：
  * - ASCII 空白：`' '` (32)、`'\t'` (9)、`'\v'` (11)、`'\f'` (12)
@@ -186,7 +178,7 @@ export function preprocessSource(source: string): {
         const start = replaceRanges[i];
         const end = replaceRanges[i + 1];
         if (lastCopyStart < start) chunks.push(source.slice(lastCopyStart, start));
-        chunks.push(getSpaces(end - start));
+        chunks.push(" ".repeat(end - start));
         lastCopyStart = end;
     }
     if (lastCopyStart < sourceLength) chunks.push(source.slice(lastCopyStart));

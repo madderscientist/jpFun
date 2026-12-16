@@ -1,4 +1,4 @@
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { divLinePortName } from "../src/functions/div/index.js";
@@ -37,7 +37,7 @@ const preGraceNode = preGrace.result.hosts[0];
 
 test("倚音折叠成一个可见对象，但保留宿主的时值与端口", () => {
     assert(preGrace.result.hosts.length === 1, "a grace note must fold into a single visible object");
-    assert(preGraceNode.T.equals(plainNote.T), "the composite must keep the host duration");
+    assert(preGraceNode.node.T.equals(plainNote.node.T), "the composite must keep the host duration");
     assert(preGraceNode.box.w > plainNote.box.w, "a grace note must reserve intrinsic horizontal space");
     assert(preGraceNode.box.anchor > plainNote.box.anchor, "a pre-grace must push the host anchor to the right");
     assert(nearly(preGraceNode.ports["lyric"].x, preGraceNode.box.anchor),
@@ -258,7 +258,7 @@ test("倚音局部横排保持书写列序，混合时值和零时长标记使�
 });
 
 test("倚音内容只拒绝换行，并且至少产生一个可见对象", () => {
-    expectLayoutError(`{1 @br() 2}>3`, "E_GRACE_INVALID_CONTENT");
+    expectLoweringError(`{1 @br() 2}>3`, "E_GRACE_INVALID_CONTENT");
     expectLoweringError(`{@program(40)}>3`, "E_GRACE_INVALID_CONTENT");
     expectLoweringError(`{1 & 3}>{2 & 4}`, "E_GRACE_INVALID_HOST");
     expectLoweringError(`3>{1 2}`, "E_GRACE_INVALID_HOST");
@@ -347,7 +347,7 @@ test("倚音子域连同附件先排版：括线在声部之间撑出空间，�
     }
 });
 
-test("倚音子域附件第二次外扩也计入块高", () => {
+test("倚音子域附件的占用计入块高，每个附件只定尺寸一次", () => {
     const lowered = lower("2>4");
     const grace = lowered.columns[0][0];
     assert(grace instanceof GraceTemporal, "expected a grace composite");
@@ -355,18 +355,16 @@ test("倚音子域附件第二次外扩也计入块高", () => {
     const depths: number[] = [];
     const probe: LayoutAttachment = {
         layer: "foreground", endPoints: [member],
-        createGeometry({ lineOf, getVisualAxis }) {
-            const line = lineOf(member), track = member.track;
-            const axis = getVisualAxis(line, track);
-            const h = axis < 20 ? 28 : 40;
-            depths.push(h);
-            assert(depths.length <= 3, "stable occupancy must not trigger another pass");
-            return { regions: [{ line, track, x: 0, y: axis - h, w: 1, h }], paint() {} };
+        createGeometry({ getVisualAxis }) {
+            const axis = getVisualAxis(member.track);
+            depths.push(axis);
+            return { regions: [{ x: 0, y: axis - 40, w: 1, h: 40 }], paint() {} };
         },
     };
     lowered.attachments.push(probe);
     const layout = layoutDocument(lowered, layoutContext);
-    deepStrictEqual(depths, [28, 40, 40]);
+    // 子域内只测量一次：只读一行的几何随框架平移到最终位置，不再重测
+    strictEqual(depths.length, 1);
     assert(layout.attachments[0].regions[0].y >= layout.hostOf(grace)!.box.y - 1e-6, "expanded mark must fit inside the grace block");
 });
 
@@ -404,6 +402,13 @@ test("倚音内部标签可作关系端点，子域关系不受声明位置影�
         };
         deepStrictEqual(geometry(outside), geometry(inside), `the writing position must not change the grace block: ${outside}`);
     }
+
+    // 读到另一个倚音块内关系的框不归写它的块，跟着关系画在那个块上
+    const { attachments, hosts } = layoutOf(`@grace(1,{2@a 3@b}) @grace(4,{5 6 @box(@tie(a,b))})`);
+    const [frame] = attachments.find(item => item.kind === "box")!.regions;
+    const [first, second] = hosts.map(host => host.box);
+    assert(frame.x >= first.x && frame.x + frame.w <= first.x + first.w && frame.x + frame.w < second.x,
+        "the box must stay on the grace block that owns its tie");
 });
 
 test("子域附件随复合体整体平移", () => {

@@ -1,4 +1,5 @@
 import type { Painter, PathCommand } from "../../render/types.js";
+import { deepFreeze } from "../../freeze.js";
 
 interface AccidentalDefinition {
     w: number;
@@ -30,7 +31,7 @@ const STROKE_RATIO = 0.06;
 /** 升降号写在宿主基线之上多少，贴住数字左上角 */
 const RAISE_RATIO = 0.42;
 
-const ACCIDENTALS: Partial<Record<string, AccidentalDefinition>> = {
+const ACCIDENTALS: Partial<Record<string, AccidentalDefinition>> = deepFreeze({
     "#": {
         w: 0.42,
         h: 0.82,
@@ -85,7 +86,7 @@ const ACCIDENTALS: Partial<Record<string, AccidentalDefinition>> = {
             { op: "L", x: 0.28, y: 0.32 },
         ],
     },
-};
+});
 
 /**
  * 把升降号串按同一基线依次紧挨着排在 x 右侧

@@ -38,22 +38,22 @@ import {
     quoteSourceString,
     readCall,
     resolveConnections,
+    type CompileScoreOptions,
     type CompileScoreResult,
     type ConnectionSpec,
     type LyricSlot,
     type SourceEdit,
     type SourceSpan,
     type TemporalNodeBase,
-    type TextMeasurer,
     type LayoutHost,
     type VoiceConnection,
 } from "jpfun";
 import { callNameOf, climbSingleWrappers } from "./index-targets.js";
 import { allocateLabels, applySourceEditsToText } from "./spans.js";
 
-export interface ReflowLineBreaksOptions {
+/** 其余字段是测量自然宽度的编译选项，应与预览一致，例如文本测量器与记谱法 */
+export interface ReflowLineBreaksOptions extends Omit<CompileScoreOptions, "horizontalOnly"> {
     readonly barsPerLine?: number;
-    readonly textMeasurer?: TextMeasurer;
     readonly ranges?: readonly SourceSpan[];
 }
 
@@ -237,8 +237,8 @@ function formatLyricSlice(allSlots: readonly LyricSlot[], from: number, to: numb
 
         const plain = runs.map(r => r.text).join(""), chars = [...plain];
         let a = 0, b = chars.length;
-        while (a < b && LYRIC_OPENING_PUNCTUATION.has(chars[a])) a++;
-        while (b > a && LYRIC_SILENT_PUNCTUATION.has(chars[b - 1]) && !LYRIC_OPENING_PUNCTUATION.has(chars[b - 1])) b--;
+        while (a < b && LYRIC_OPENING_PUNCTUATION.includes(chars[a])) a++;
+        while (b > a && LYRIC_SILENT_PUNCTUATION.includes(chars[b - 1]) && !LYRIC_OPENING_PUNCTUATION.includes(chars[b - 1])) b--;
         const core = chars.slice(a, b);
         const isCjk = span === 0 && core.length === 1 && core[0].codePointAt(0)! > 0x7f;
         const hyphen = span === 0 && b === chars.length && plain.length >= 2 && plain.endsWith("-") && !plain.slice(0, -1).includes("-");
@@ -412,7 +412,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
         }
         const hits: number[] = [];
         for (; k < lyricOrder.length && lyricOrder[k].start <= end; k++) if (lyricOrder[k].end <= end) hits.push(lyricOrder[k].i);
-        return hits.sort((a, b) => a - b).map(i => lyricObjs[i].t.clone());
+        return hits.sort((a, b) => a - b).map(i => lyricObjs[i].node.t.clone());
     };
     const systems: SystemInfo[] = [], gapsOk: boolean[] = [];
     let barrier = false, topJe = 0, lastBr = -1;
@@ -733,7 +733,11 @@ function guardSugar(rendered: string, block: MergedBlock, src: string, masked: s
     return `${lead}${rendered}${trail}`;
 }
 
-export function reflowLineBreaks(source: string, compiled: CompileScoreResult, options: ReflowLineBreaksOptions = {}): SourceEdit[] {
+export function reflowLineBreaks(
+    source: string,
+    compiled: CompileScoreResult,
+    { barsPerLine, ranges, ...compileOptions }: ReflowLineBreaksOptions = {},
+): SourceEdit[] {
     const err = compiled.diagnostics.find(d => d instanceof ErrorDiagnostic);
     if (err) throw err;
     if (!source.trim()) return [];
@@ -771,14 +775,14 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
     };
 
     const { systems, gapsOk } = extractSystems(source, compiled, commentSpans, temporalsOf);
-    const groups = groupSystems(systems, gapsOk, options.ranges);
+    const groups = groupSystems(systems, gapsOk, ranges);
     if (!groups.length) return [];
 
     const sugarSpans = systems.filter(s => s.sugar).map(s => s.span);
     const plan = buildRelationPlan(source, compiled, groups.map(g => ({ start: g[0].span.start, end: g.at(-1)!.span.end })));
     const blocks = groups.map(g => buildBlock(source, masked, g, plan, temporalsOf, isBlocked));
     const eol = source.includes("\r\n") ? "\r\n" : "\n";
-    const fixedBars = options.barsPerLine && options.barsPerLine > 0 ? Math.trunc(options.barsPerLine) : 0;
+    const fixedBars = barsPerLine && barsPerLine > 0 ? Math.trunc(barsPerLine) : 0;
     const chosen: number[][] = blocks.map(() => []);
 
     if (fixedBars > 0) {
@@ -796,7 +800,7 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
         });
 
         const draft = applySourceEditsToText(source, flatEdits);
-        const { layout } = compileScore(draft, { horizontalOnly: "natural", textMeasurer: options.textMeasurer });
+        const { layout } = compileScore(draft, { ...compileOptions, horizontalOnly: "natural" });
 
         blocks.forEach((b, i) => {
             if (!b.cuts.length) return;
@@ -814,8 +818,8 @@ export function reflowLineBreaks(source: string, compiled: CompileScoreResult, o
                 originLeft = Math.min(originLeft, obj.box.x);
                 if (obj.node instanceof VoiceNameTemporal) continue;
                 // 按对象谱面时间直接定位段号：同刻的普通小节线归左侧段，前反复线 |: 与起音事件归右侧段
-                let seg = lowerBoundTime(cutTimes, obj.t);
-                if (seg < cutTimes.length && obj.t.equals(cutTimes[seg])) {
+                let seg = lowerBoundTime(cutTimes, obj.node.t);
+                if (seg < cutTimes.length && obj.node.t.equals(cutTimes[seg])) {
                     const isLeftBar = obj.node.mergeKey === MERGE_KEY_ANCHOR && (obj.node.ast as { type?: number }).type !== 3;
                     if (!isLeftBar) seg++;
                 }

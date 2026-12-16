@@ -8,6 +8,7 @@ import type { Track, TrackArrangement } from "./track.js";
 
 /** lowering 产生的不推进时间的附属对象；具体能力由 layout/playback 子协议声明 */
 export interface LoweringAttachment {
+    /** 对应的源码范围；自动生成的附件可覆盖其首末宿主的源码 */
     readonly sourceSpan?: SourceSpan;
 }
 

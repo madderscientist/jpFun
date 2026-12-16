@@ -10,7 +10,7 @@ import {
     primaryName,
     resolveArgDef,
     resolveArgType,
-    symbols,
+    SymbolNode,
     type ASTNodeBase,
     type CallInfo,
     type FunctionArgDef,
@@ -325,8 +325,9 @@ export function completionsAt(
     else if (start === pos && pos >= 2 && source[pos - 2] === "@" && (source[pos - 1] === "-" || source[pos - 1] === "/")) start = pos - 2;
     const word = source.slice(start, pos);
     const range = { start, end: pos };
+    // `$` 补全只列内置符号表；SymbolNode.with 派生的符号表不在其中
     if (word.startsWith("$")) {
-        return { range, candidates: [...symbols.table.values()].map(symbol => ({
+        return { range, candidates: Object.values(SymbolNode.table).map(symbol => ({
             label: `$${symbol.name}`, kind: "symbol", detail: symbol.description,
         })), validFor: /^\$[\w./-]*$/ };
     }

@@ -29,7 +29,7 @@ export const corpus: readonly CorpusCase[] = [
     { name: "arpeggio/tie", source: "@arpeggio({1 ^ 3})@a 1@b @tie(a,b)" },
     { name: "grace/box", source: "@grace(1,{@box(2,padding=2px)}) 3" },
     { name: "box/tuplet", source: "@box(@tuplet({1/ 2/ 3/},2)) 4" },
-    { name: "adjust", source: "@adjust({1 2}, dx=5px, dy=-2px, dw=3px, dh=2px) @adjust(@adjust(3, dw=-4px), dw=2px)" },
+    { name: "adjust", source: "@adjust({1 2}, dx=5px, dy=-2px, dl=1px, dr=2px, dt=1px, db=2px) @adjust(@adjust(3, dr=-4px), dl=2px)" },
     { name: "stack/rhythm", source: "@stack({1 2},{#3/ 4/ 5})" },
     { name: "voices/stack", source: "1 @voices(@voice({2}), @voice({@stack({3},{9})}), @voice({4})) 5" },
     { name: "voices/lyrics", source: `@voices(@voice({1 2}, A, "你 好"), @voice({3 4}, B, "啊 呀"), connect="{-:钢琴}")` },

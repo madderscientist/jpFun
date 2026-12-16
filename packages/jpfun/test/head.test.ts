@@ -1,7 +1,8 @@
 import { test } from "node:test";
 
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
-import type { TemporalNodeBase } from "../src/functions/temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
+import { getLayoutBounds } from "../src/layout/host.js";
 import type { LayoutHost } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
@@ -95,6 +96,24 @@ test("head 侧栏底部对齐且较高侧贴住标题下侧", () => {
     assert(boxes.R.y > leftTop, "the shorter side slot must start lower above the shared bottom");
 });
 
+test("标题因越过它的连音线让位时，两侧仍贴住标题下侧并共底", () => {
+    for (const source of [
+        "1@a @head(left=@text(L),center=@text(T),right=@text(R)) 2@b @tie(a,b)",
+        "1@a @head(left=@text(L),center=@text(T,2em),right=@text(R)) @br() 2@b @tie(a,b)",
+    ]) {
+        const { L, T, R } = textBoxes(source);
+        assert(nearly(L.y + L.h, R.y + R.h) && nearly(Math.min(L.y, R.y), T.y + T.h), source);
+    }
+});
+
+test("同一处源码多次展开的谱头各有自己的行，与等价的字面谱头排法相同", () => {
+    const texts = (source: string) => recordCommands(layoutOf(source)).flatMap(command => command.kind === "text" ? [command] : []);
+    const expanded = texts(`@set(hh=@fun({@head(left={"L" "A"},center="T",gap=@g)},g)) @hh(0px) @br() @hh(30px)`);
+    const literal = texts(`@head(left={"L" "A"},center="T",gap=0px) @br() @head(left={"L" "A"},center="T",gap=30px)`);
+    assert(expanded.length === literal.length && expanded.every((command, i) =>
+        command.text === literal[i].text && nearly(command.x, literal[i].x) && nearly(command.y, literal[i].y)), "macro heads");
+});
+
 test("head 以 center 首个有视觉占用的行作为标题行", () => {
     const boxes = textBoxes(`@head(
         left={@text(L)},
@@ -138,7 +157,7 @@ H.right: {@text(A) @text(B)}`);
     const [key, meter, tempo] = ["key", "meter", "tempo"].map(name => callObject(layout, name));
     const texts = textObjects(layout);
     const [text, rightA, rightB] = ["96", "A", "B"].map(name => texts.get(name)!);
-    const gap = key.size * 0.25;
+    const gap = sizeOf(key.node) * 0.25;
     assert(nearly(meter.box.x - key.box.x - key.box.w, gap),
         "left key and meter must use the fixed item gap");
     assert(nearly(text.box.x - tempo.box.x - tempo.box.w, gap),
@@ -252,4 +271,23 @@ test("H 调号速度作用于正文并保留源码范围", () => {
     assert(spanOf("key") === "1 = D4" && spanOf("meter") === "4 / 4", "key and meter must keep their source spans");
     const note = callObject(layout, "note").node as TemporalNodeBase & { resolvedMidi: number };
     assert(note.resolvedMidi === 62 && playedNotes(compilePlayback(lower(source)))[0].bpm === 90, "head state applies to score");
+});
+
+test("侧槽紧凑排列按含留白的完整占用避让", () => {
+    const layout = layoutOf("@head(left={{@adjust(@text(A),dr=40px) @text(B)}})");
+    const texts = textObjects(layout);
+    const a = getLayoutBounds(texts.get("A")!);
+    assert(texts.get("B")!.box.x >= a.x + a.w - 1e-6, "右侧加宽的留白不能被下一项占用");
+});
+test("只做横排时页眉各槽也已落位", () => {
+    const source = `@head(center={@text(T)}, right={@text(Author)})`;
+    const xs = (layout: Layout) => layout.hosts.filter(host => host.node.kind === "text").map(host => host.box.x);
+    const [horizontal, full] = [xs(compileScore(source, { horizontalOnly: true }).layout), xs(compileScore(source).layout)];
+    assert(horizontal.length === 2 && horizontal.every((x, i) => nearly(x, full[i])), "横排结果的页眉横坐标必须与完整排版一致");
+});
+test("侧槽里的框从版心左缘起算，不被槽内成员的偏移挤出页面", () => {
+    const layout = layoutOf(`@head(标题, left={{@box({"A" "B"}, padding=10px) "C"}})`);
+    const [frame] = layout.attachments.filter(attachment => attachment.kind === "box").flatMap(attachment => attachment.regions);
+    const left = Math.min(...layout.hosts.map(host => getLayoutBounds(host).x));
+    assert(frame.x >= left - 1e-6, "框不能越过侧槽最左的主体");
 });

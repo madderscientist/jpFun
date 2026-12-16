@@ -16,6 +16,7 @@ type StackMeasure = MeasureFn & { gap: number };
 /**
  * 首个 stack 注册的排列被同一宿主上的后来者共用，gap 在退出 lowering 时并入它们的最大值
  * hostIndex 取默认的 0：第一个成员就地留在宿主轨，保证旋律主线不被 @stack 打断
+ * 分支是宿主谱表里的临时声部：简谱在上方另起一行，五线谱画进宿主的五线
  */
 function stackTracks(gap: number): TrackArrangement {
     // 成员在局部坐标中按书写顺序自下而上排列
@@ -36,6 +37,7 @@ function stackTracks(gap: number): TrackArrangement {
     }, { gap });
     return {
         laneKey: STACK_LANE,
+        samePart: true,
         measure,
         place: (host, group) => host.top - measure.gap - group.bottom,
     };

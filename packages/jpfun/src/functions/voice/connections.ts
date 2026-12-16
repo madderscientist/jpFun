@@ -3,8 +3,9 @@ import { pathBounds } from "../../layout/path.js";
 import { findClosingQuote, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { SourceSpan } from "../ASTtypes.js";
 import type { PathCommand } from "../../render/types.js";
+import { deepFreeze } from "../../freeze.js";
 
-export const CURVED_BRACE_COMMANDS: readonly PathCommand[] = [
+export const CURVED_BRACE_COMMANDS: readonly PathCommand[] = deepFreeze([
     { op: "M", x: 2.98438, y: -165.5 },
     { op: "C", cx1: 8.9375, cy1: -171.781, cx2: 20.5156, cy2: -184.688, x: 20.5156, y: -208.531 },
     { op: "C", cx1: 20.5156, cy1: -238.641, cx2: 7.60938, cy2: -269.094, x: 7.60938, y: -287.969 },
@@ -27,9 +28,9 @@ export const CURVED_BRACE_COMMANDS: readonly PathCommand[] = [
     { op: "C", cx1: 7.60938, cy1: -61.8906, cx2: 20.5156, cy2: -92.3438, x: 20.5156, y: -122.469 },
     { op: "C", cx1: 20.5156, cy1: -146.625, cx2: 8.9375, cy2: -159.203, x: 2.98438, y: -165.5 },
     { op: "Z" },
-];
+]);
 
-export const CURVED_BRACE_BOUNDS = pathBounds(CURVED_BRACE_COMMANDS);
+export const CURVED_BRACE_BOUNDS = Object.freeze(pathBounds(CURVED_BRACE_COMMANDS));
 
 /** 方括线端钩，以粗竖线宽度为单位，绘制时上下镜像 */
 export const BRACKET_HOOK_REACH = 2.33;
@@ -37,7 +38,7 @@ export const BRACKET_HOOK_DROP = 1.17;
 /** 端钩下沿与粗竖线内侧的交点（内角）在竖线端点之内的深度 */
 export const BRACKET_HOOK_CORNER = 0.27;
 const BRACKET_HOOK_BASE = 0.34;
-export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = [
+export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = deepFreeze([
     { op: "M", x: 0, y: 0 },
     { op: "L", x: 0, y: -BRACKET_HOOK_BASE },
     {
@@ -54,7 +55,7 @@ export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = [
         x: 0, y: 0,
     },
     { op: "Z" },
-];
+]);
 
 export type ConnectionKind = "brace" | "bracket";
 
@@ -68,7 +69,6 @@ export interface ConnectionSpec {
 /** 开放端点在声部收集完毕后补全 */
 export type VoiceConnection = ConnectionSpec & Required<Pick<ConnectionSpec, "from" | "to">>;
 
-const CONNECTION_RANGE_RE = /\s*([\[{])\s*(?:(?:(\d+)\s*)?-\s*(?:(\d+)\s*)?|(\d+)\s*)/y;
 const WHITESPACE_RE = /\s/;
 const FORBIDDEN_RAW_NAME_RE = /[\[\]{}:"\r\n]/;
 
@@ -84,12 +84,13 @@ export function parseConnections(value: string, span: SourceSpan): ConnectionSpe
     const source = value.trim();
     // 粘连匹配必须消费整串，不能跳过非法字符
     // 非空数字与其后空白一起可选，避免省略端点时重复回溯
+    const range = /\s*([\[{])\s*(?:(?:(\d+)\s*)?-\s*(?:(\d+)\s*)?|(\d+)\s*)/y;
     const result: ConnectionSpec[] = [];
     for (let pos = 0; pos < source.length; pos++) {
-        CONNECTION_RANGE_RE.lastIndex = pos;
-        const match = CONNECTION_RANGE_RE.exec(source);
+        range.lastIndex = pos;
+        const match = range.exec(source);
         if (!match) throw invalidConnection(span);
-        pos = CONNECTION_RANGE_RE.lastIndex;
+        pos = range.lastIndex;
         const close = match[1] === "[" ? "]" : "}";
         const fromText = match[4] ?? match[2];
         const toText = match[4] ?? match[3];

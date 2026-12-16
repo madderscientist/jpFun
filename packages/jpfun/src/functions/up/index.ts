@@ -11,9 +11,8 @@ import {
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { Fraction } from "../../fraction.js";
 import type { Track } from "../../lowering/track.js";
-import { getLayoutBounds } from "../../layout/host.js";
-import { layoutLocalSequence } from "../../layout/horizontal.js";
-import type { HorizontalLineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
+import { getLayoutBounds, liftHost } from "../../layout/host.js";
+import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
@@ -360,7 +359,8 @@ class FoldTemporal extends TemporalNodeBase {
         for (const member of this.memberOrder()) emitter.play(member);
     }
 
-    override prepareHorizontal({ data: { members: [first] } }: LayoutHost<FoldLayout>, line: HorizontalLineView, context: LayoutPrepareContext) {
+    override prepareHorizontal({ members }: LayoutHost, line: LineView, context: LayoutContext) {
+        const first = members?.[0].host;
         first?.painter.prepareHorizontal?.(first, line, context);
     }
 
@@ -370,10 +370,9 @@ class FoldTemporal extends TemporalNodeBase {
      * 成员不进入全局 columns，因此它们的准备、定位和绘制都由本节点负责；
      * 每个成员独立执行局部横排，宿主继承含框约束的占位，其余成员仍沿宿主锚点悬挂。
      */
-    override prepareLayout(host: LayoutHost<FoldLayout>, context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost, context: LayoutPrepareContext) {
         const members = this.members.map(context.hostOf);
         const offsets: number[] = [];
-        host.data = { members, offsets };
         const { box, ports } = host;
         const [first] = members;
         if (!first) return;
@@ -381,10 +380,8 @@ class FoldTemporal extends TemporalNodeBase {
         // 整体的修饰交给宿主绘制：减时线落在它的数字与下八度点之间，而不是压在整个盒子下面
         first.addon = host.addon;
         host.addon = undefined;
-        box.w = layoutLocalSequence([first], context);
-        for (let index = 1; index < members.length; index++) layoutLocalSequence([members[index]], context);
-
-        host.springConfig = { ...first.springConfig };
+        box.w = context.prepareHost(first);
+        for (let index = 1; index < members.length; index++) context.prepareHost(members[index]);
 
         // 横向完全等于宿主：上下的标记（变速、注释、力度）常常比音符宽得多，
         // 让它们撑宽盒子会把右邻推开一大截；它们画在基线外侧，伸出盒外也不会碰撞
@@ -414,12 +411,8 @@ class FoldTemporal extends TemporalNodeBase {
         // 宿主对齐轨道基线，两侧成员各自向外撑开行高
         box.visualAxis = first.box.visualAxis - top;
 
-        // 端口：宿主代表整个折叠体，把它发布的端口原样上提，
-        // 减时线、歌词等端口于是与普通音符完全一致，关系函数不需要认识 up
-        for (const name in first.ports) {
-            const port = first.ports[name];
-            ports[name] = { ...port, x: first.box.x + port.x, y: offsets[0] + port.y };
-        }
+        // 宿主代表整个折叠体：弹簧与端口原样上提，减时线、歌词等端口于是与普通音符完全一致，关系函数不需要认识 up
+        liftHost(host, first, { x: first.box.x, y: offsets[0] });
 
         // 代表成员没声明核心范围时退回它的整个盒子
         ports["body.left"] ??= { x: first.box.x, y: box.visualAxis };
@@ -432,25 +425,10 @@ class FoldTemporal extends TemporalNodeBase {
             x: anchor,
             y: offsets[topIndex] + (topMember.ports["tie.top"]?.y ?? getLayoutBounds(topMember, true).y),
         };
+        host.members = members.map((member, i) => ({ host: member, x: anchor - member.box.anchor, y: offsets[i] }));
     }
 
-    /** 引擎每次改变本节点坐标后，按当前 anchor 与准备阶段的纵向偏移重算成员绝对坐标 */
-    override onPlaced({ box, data: { members, offsets } }: LayoutHost<FoldLayout>) {
-        for (let i = 0; i < members.length; i++) {
-            const member = members[i];
-            member.box.x = box.x + box.anchor - member.box.anchor;
-            member.box.y = box.y + offsets[i];
-            member.painter.onPlaced?.(member);
-        }
+    override paint({ members }: LayoutHost, painter: Painter) {
+        for (const { host } of members ?? []) paintVisual(painter, host);
     }
-
-    override paint({ data: { members } }: LayoutHost<FoldLayout>, painter: Painter) {
-        for (const member of members) paintVisual(painter, member);
-    }
-}
-
-/** 本轮成员主体及其相对折叠盒顶部的纵向偏移 */
-interface FoldLayout {
-    members: LayoutHost[];
-    offsets: number[];
 }

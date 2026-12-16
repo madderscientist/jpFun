@@ -9,8 +9,6 @@ export interface LineColRange {
 
 export type DiagnosticParams = Record<string, string>;
 
-const PLACEHOLDER_RE = /\{(\w+)\}/g;
-
 export abstract class Diagnostic {
     /** 诊断代码 */
     code: string;
@@ -24,7 +22,7 @@ export abstract class Diagnostic {
     // 多语言支持：仅需要替换此函数
     static format(code: string, message: string, params?: DiagnosticParams): string {
         return params
-            ? message.replace(PLACEHOLDER_RE, (match, k: string) => Object.hasOwn(params, k) ? params[k] : match)
+            ? message.replace(/\{(\w+)\}/g, (match, k: string) => Object.hasOwn(params, k) ? params[k] : match)
             : message;
     }
 
@@ -94,8 +92,8 @@ export abstract class Diagnostic {
         };
     }
 
-    static error: typeof errors;
-    static warning: typeof warnings;
+    declare static readonly error: typeof errors;
+    declare static readonly warning: typeof warnings;
 }
 
 /** 位置参数从 1 起数并附上名字；仅命名参数只写名字 */
@@ -313,5 +311,8 @@ const warnings = {
         ),
 };
 
-Diagnostic.error = errors;
-Diagnostic.warning = warnings;
+// 工厂表是全局常量：表与绑定都不可改写
+Object.defineProperties(Diagnostic, {
+    error: { value: Object.freeze(errors), enumerable: true },
+    warning: { value: Object.freeze(warnings), enumerable: true },
+});

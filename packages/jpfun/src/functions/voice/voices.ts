@@ -1,7 +1,7 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import { hookHost } from "../../layout/notation.js";
-import type { AttachmentLayoutContext, Extent, HorizontalLineView, LayoutAttachment, LayoutPrepareContext, LayoutRegion } from "../../layout/types.js";
+import { padSide } from "../../layout/horizontal.js";
+import type { AttachmentLayoutContext, Extent, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { MeasureFn, Track } from "../../lowering/track.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
@@ -26,17 +26,18 @@ const LINE_OFFSET = 1.33;
 const LINE_WIDTH = 0.33;
 
 /**
- * 声部相对视觉轴的方括号端点，以及细竖线与大括号从端点缩进的距离；细竖线贯通首末声部
+ * 声部的方括号端点，以及细竖线与大括号从端点缩进的距离；细竖线贯通首末声部
  * 简谱按单行字身估计：括线都伸到字身上下沿，细竖线缩进；
  * 记谱法声明了谱表时，细竖线与大括号贴齐谱表，方括号端钩的内角与谱表左上角成 45°
  */
-function frameOf(track: Track, em: number, context: LayoutPrepareContext): Extent & { line: number; brace: number } {
+function frameOf({ node, box }: LayoutHost, em: number, context: AttachmentLayoutContext): Extent & { line: number; brace: number } {
     const stem = connectorStem(em);
-    const staff = context.staffExtent(track);
+    const staff = context.staffExtent(node.track);
     if (!staff) {
+        const axis = box.y + box.visualAxis;
         return {
-            top: -em * 0.5,
-            bottom: em * 0.5,
+            top: axis - em * 0.5,
+            bottom: axis + em * 0.5,
             line: Math.min(stem * 0.67, em * 0.25),
             brace: 0,
         };
@@ -67,10 +68,12 @@ type VoicesMeasure = MeasureFn & { size: number; gap: number; minGap: number };
 
 function makeVoicesMeasure(size: number, gap: number, minGap: number): VoicesMeasure {
     const measure: VoicesMeasure = Object.assign(
-        (members: readonly (Extent | null)[]) => {
+        (members: readonly (Extent | null)[], _scratch: unknown, host?: Extent) => {
             const half = measure.size / 2;
             const floor = Math.min(measure.gap, measure.minGap);
-            const extents: Extent[] = members.map(member =>
+            // 不能落在宿主轴上时，宿主行像首个声部一样排在最上方，各声部按同样的间距排在它下面
+            const slots = host ? [host, ...members] : members;
+            const extents: Extent[] = slots.map(member =>
                 member ? { top: Math.min(member.top, -half), bottom: Math.max(member.bottom, half) } : { top: -half, bottom: half });
             const offsets: number[] = [];
             let y = 0;
@@ -78,8 +81,9 @@ function makeVoicesMeasure(size: number, gap: number, minGap: number): VoicesMea
                 if (i > 0) y += extents[i - 1].bottom + Math.max(measure.gap + half, floor - extents[i].top);
                 offsets.push(y);
             }
-            const center = (offsets[0] + offsets[offsets.length - 1]) / 2;
-            return offsets.map((offset, i) => ({ offset: offset - center, extent: extents[i] }));
+            const origin = host ? 0 : (offsets[0] + offsets[offsets.length - 1]) / 2;
+            const placements = offsets.map((offset, i) => ({ offset: offset - origin, extent: extents[i] }));
+            return host ? placements.slice(1) : placements;
         },
         { size, gap, minGap },
     );
@@ -369,26 +373,20 @@ class VoicesBraceAttachment implements LayoutAttachment {
         readonly endPoints: readonly VoiceNameTemporal[],
         private readonly ast: VoicesNode,
         private readonly connections: readonly VoiceConnection[],
-    ) {
-        // 在首个声部名占列的行里为组名留出左侧空间
-        const [first] = endPoints;
-        hookHost(first, "prepareHorizontal", (_, line, context) => {
-            if (line.columnOf(first) >= 0) this.prepareLine(line, context);
-        }, this);
-    }
+    ) {}
 
     /**
-     * 声部名都已定宽：测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位
-     * 同时在首声部名上预先发布连谱号细竖线的位置，五线谱测量附件前就要以它为起点；纵坐标在几何确定后改为括线顶端
+     * 在首个声部名占列的行里为组名留出左侧空间：声部名都已定宽，测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位
+     * 同时在首声部名上发布连谱号细竖线的位置：谱线、行首小节号以它为横向起点
      */
-    private prepareLine(line: HorizontalLineView, context: LayoutPrepareContext) {
-        const { box, ports, track } = context.hostOf(this.endPoints[0]);
+    prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
+        const [first] = this.endPoints;
+        const line = lines[context.lineOf(first)];
+        if (!line || line.columnOf(first) < 0) return;
+        const { box, ports } = context.hostOf(first);
         const em = this.ast.size;
-        const frame = frameOf(track, em, context);
-        ports["bar.number"] = {
-            x: box.anchor + this.ast.braceSpace * CONNECTOR_LABEL_GAP_RATIO + connectorStem(em) * (0.5 + LINE_OFFSET),
-            y: box.visualAxis + frame.top + frame.brace,
-        };
+        const x = box.anchor + this.ast.braceSpace * CONNECTOR_LABEL_GAP_RATIO + connectorStem(em) * (0.5 + LINE_OFFSET);
+        ports["system.left"] = { x, y: box.visualAxis };
 
         const style = voiceNameStyle(this.ast.size, this.ast.font);
         const gap = this.ast.size * GROUP_NAME_GAP_RATIO;
@@ -406,9 +404,11 @@ class VoicesBraceAttachment implements LayoutAttachment {
         });
         context.scratch(this, () => labels);
         if (maxLeftWidth <= 0) return;
-        const first = this.endPoints[0];
-        line.registerHorizontalLayoutHook(first, first, ({ columns, start }) => {
-            for (const element of columns[start]) element.WL = Math.max(element.WL, maxLeftWidth);
+        line.registerHorizontalLayoutHook([first, first], ({ columns, start, ink }) => {
+            const element = columns[start].find(item => item.time === first);
+            if (!element) return;
+            padSide(element, "L", maxLeftWidth);
+            ink(element, "L", maxLeftWidth);
         });
     }
 
@@ -417,15 +417,9 @@ class VoicesBraceAttachment implements LayoutAttachment {
         const labelsOf = context.scratch<BraceLabel[]>(this, () => []);
         const first = names[0].box;
         const em = this.ast.size;
-        const frames = names.map(({ box, track }) => {
-            const frame = frameOf(track, em, context);
-            const axis = box.y + box.visualAxis;
-            return {
-                ...frame,
-                top: axis + frame.top,
-                bottom: axis + frame.bottom,
-            };
-        });
+        // 不用捕获 context 的箭头函数：同一作用域里的闭包共享环境，返回的 paint 会因此挂住本轮的上下文
+        const frames: ReturnType<typeof frameOf>[] = [];
+        for (const host of names) frames.push(frameOf(host, em, context));
         const { top, line: insetTop } = frames[0];
         const { bottom, line: insetBottom } = frames[frames.length - 1];
         if (bottom - top < 1e-6) return { regions: [], paint() {} };
@@ -488,14 +482,11 @@ class VoicesBraceAttachment implements LayoutAttachment {
             }
         }
         bars.push(line);
-        // 行首小节号居中对齐细竖线，落在括线顶端之上
-        names[0].ports["bar.number"] = {
-            x: x + stem * LINE_OFFSET - first.x,
-            y: Math.min(top + frames[0].brace, ...regions.map(region => region.y)) - first.y,
-        };
         regions.push(...labels);
+        // 系统起始处的连接线只是墨迹，不撑开行高
         return {
             regions,
+            occupancy: [],
             paint(painter: Painter) {
                 for (const bar of bars) {
                     painter.drawRect(bar.x, bar.y, bar.w, bar.h, { fill: "#000" });

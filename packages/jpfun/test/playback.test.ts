@@ -1,9 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
 
-import { Fraction } from "../src/fraction.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import type { PlaybackEvent } from "../src/playback/types.js";
 import {
     performanceTimeToScoreTime,
     performanceTimeToSeconds,
@@ -326,11 +324,12 @@ test("秒数反查谱面位置时钳制到演奏计划边界", () => {
     assert(nearly(secondsToScoreTime(plan, plan.durationSeconds + 1), 2),
         "计划结束后的秒数不能继续外推谱面位置");
 
-    const multiTempoEvents: readonly PlaybackEvent[] = [
-        { kind: "tempo", at: new Fraction(1), bpm: 90 },
-        { kind: "tempo", at: new Fraction(1), bpm: 60 },
-        { kind: "tempo", at: new Fraction(3), bpm: 180 },
-    ];
+    const { tempoMap } = compilePlayback(lower(`1 @tempo(60) 2 3 @tempo(180) 4`));
+    deepStrictEqual(tempoMap, [
+        { performance: 0, seconds: 0, bpm: 120 },
+        { performance: 1, seconds: 0.5, bpm: 60 },
+        { performance: 3, seconds: 2.5, bpm: 180 },
+    ], "速度表应沿最终 tempo 事件积分");
     for (const [performance, seconds] of [
         [-1, 0],
         [0, 0],
@@ -340,17 +339,17 @@ test("秒数反查谱面位置时钳制到演奏计划边界", () => {
         [3, 2.5],
         [4.5, 3],
     ] as const) {
-        assert(nearly(performanceTimeToSeconds(multiTempoEvents, performance), seconds),
+        assert(nearly(performanceTimeToSeconds(tempoMap, performance), seconds),
             `performance ${performance} 应换算为 ${seconds}s`);
         if (performance >= 0) {
-            assert(nearly(secondsToPerformanceTime(multiTempoEvents, seconds), performance),
+            assert(nearly(secondsToPerformanceTime(tempoMap, seconds), performance),
                 `${seconds}s 应反查为 performance ${performance}`);
         }
     }
     assert(nearly(performanceTimeToSeconds([], 2), 1) && nearly(secondsToPerformanceTime([], 1), 2),
-        "无 tempo 事件时应按默认 120 BPM 换算");
-    assert(Number.isNaN(performanceTimeToSeconds(multiTempoEvents, Number.NaN))
-        && Number.isNaN(secondsToPerformanceTime(multiTempoEvents, Number.NaN))
+        "空速度表应按默认 120 BPM 换算");
+    assert(Number.isNaN(performanceTimeToSeconds(tempoMap, Number.NaN))
+        && Number.isNaN(secondsToPerformanceTime(tempoMap, Number.NaN))
         && Number.isNaN(performanceTimeToScoreTime(plan.scoreMap, Number.NaN)),
     "NaN 输入应保持 NaN，不得越界抛错");
 

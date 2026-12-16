@@ -51,7 +51,7 @@ const pages = renderLayoutPagesToSvg(result.layout);
 | 只生成播放计划，不排版 | `lowerScore` + `compilePlayback` |
 | MIDI JSON 转为 jpFun | `@jpfun/convert/midi` |
 | MusicXML 根节点转为 jpFun | `@jpfun/convert/musicxml` |
-| 注册或管理乐谱符号 | `symbols` |
+| 扩展或覆盖乐谱符号 | `SymbolNode.with` + `symbols` |
 | 编辑器即时语法反馈 | `analyzeScoreSyntax` |
 | 函数文档与当前参数查询 | `@jpfun/editor-tools/language` |
 | 源码、谱面与播放位置映射 | `@jpfun/editor-tools/navigation` |
@@ -89,7 +89,7 @@ const compiled = compileScore(source, {
 `variables` 直接传给根 `ParserContext`，覆盖系统默认值；`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
 
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。
-- `functions` 替换内置函数注册表。扩展默认能力时需要自行包含 `defaultFunctions`。
+- `functions` 替换内置函数注册表。扩展默认能力时需要自行包含 `defaultFunctions`；它与内置函数的定义都已冻结，扩展时组成新数组。
 - `solver` 替换横向求解算法，默认是 `solveSpring`。它的第 5 个参数可调 `damping`、`maxIter`、`eps` 和 `crossPunish`，例如 `solver: (...args) => solveSpring(...args, { maxIter: 200 })`，通常不需要。自定义算法见[替换求解算法](../layout-algorithm/#替换求解算法)。
 
 页面尺寸、边距和页码属于乐谱内容，通过源码中的 `@page(...)` 设置。
@@ -294,12 +294,12 @@ async function importScore(file: File) {
 
 异步 chunk 由应用构建工具生成。`import("@jpfun/convert")` 会以转换包的整个根入口作为异步边界；分别延迟加载 MIDI 和 MusicXML 时，应使用上面的两个子路径。未配置打包器的原生 ESM 环境仍会按模块加载，但不会自动生成可部署的 chunk 文件。
 
-## 扩展与管理乐谱符号
+## 扩展乐谱符号
 
-`@symbol`（简写 `$name`）的符号表由顶层导出的 `symbols` 对象管理。不同乐器的专属符号包可以独立于 `core` 维护，并在应用启动或切换乐器时按需注册：
+`@symbol`（简写 `$name`）按编译选项 `functions` 中 `SymbolNode` 类自带的符号表查找名称。不同乐器的专属符号包可以独立于 `symbols.core` 维护，用 `SymbolNode.with` 派生带自己符号表的函数类，替换函数列表里的 `SymbolNode`：
 
 ```ts
-import { compileScore, symbols, type SymbolDefinition } from "jpfun";
+import { compileScore, defaultFunctions, symbols, SymbolNode, type SymbolDefinition } from "jpfun";
 
 const dieyinSymbol: SymbolDefinition = {
   name: "dizi.dy",
@@ -309,25 +309,24 @@ const dieyinSymbol: SymbolDefinition = {
     emitter.affectFollowing(symbols.ornament({ body: [1, 0] })),
 };
 
-// 注册符号包或单个符号；同名时直接覆盖已有定义（含内置符号）
-symbols.register(dieyinSymbol);
+// 符号表恰由传入的定义构成；同名时后者覆盖前者（含内置符号）
+const DiziSymbol = SymbolNode.with([...symbols.core, dieyinSymbol]);
+const functions = [...defaultFunctions.filter(fn => fn !== SymbolNode), DiziSymbol];
 
-const compiled = compileScore("1 ^ $dizi.dy");
+const compiled = compileScore("1 ^ $dizi.dy", { functions });
 ```
 
-`symbols` 提供以下属性与方法：
+相关 API：
 
 | 成员 | 作用 |
 | --- | --- |
-| `symbols.core` | 最初内置符号的只读备份列表（`readonly SymbolDefinition[]`） |
-| `symbols.table` | 当前注册表的只读视图（`ReadonlyMap<string, SymbolDefinition>`），键为小写名称；不复制 Map，只读限制由 TypeScript 类型提供 |
-| `symbols.register(...definitions)` | 注册一个或多个符号定义；名称忽略大小写，同名直接覆盖并同步更新 `pattern` |
-| `symbols.clear()` | 清空全部已注册符号（包括内置符号） |
-| `symbols.reset()` | 清空并恢复为 `symbols.core` 初始状态 |
+| `SymbolNode.with(definitions)` | 返回以 `definitions` 为完整符号表的 `SymbolNode` 子类，仍注册为 `@symbol` / `$`；名称忽略大小写，同名时后者覆盖前者，`pattern` 正则自动忽略大小写，带 `g` 或 `y` 标志时抛错 |
+| `SymbolNode.table` | 该类的符号表，冻结、无原型的字典（`Readonly<Record<string, SymbolDefinition>>`），键为小写名称；`SymbolNode` 本身的表由 `symbols.core` 建成，派生类读自己的表 |
+| `symbols.core` | 内置符号的只读列表（`readonly SymbolDefinition[]`），扩展时通常展开在自定义定义之前 |
 | `symbols.ornament(pattern)` | 按调内音级偏移序列生成装饰音 `PlaybackTransform` |
 | `symbols.bounds(shapes)` | 计算 `SymbolShape[]` 在符号自身坐标系中的固有包围盒，用于自定义 `anchor` 或组合图形 |
 
-所有符号平铺在同一命名层级中，名称前缀（如 `dizi.dy`、`guitar.p`）或是否覆盖内置短名（如用吉他指法覆盖 `$p`）由符号包与宿主自行决定。切换曲谱或测试清理时，调用 `symbols.reset()` 即可回退到最初的内置符号表。`@symbol` 的函数文档 `SymbolNode.def.details` 会随当前已注册符号动态更新。
+符号表在建类时生成，之后不再改变；没有全局注册表，所以同一进程里用不同 `functions` 的编译互不影响，切换曲谱或乐器时换一份函数列表即可。所有符号平铺在同一命名层级中，名称前缀（如 `dizi.dy`、`guitar.p`）或是否覆盖内置短名（如用吉他指法覆盖 `$p`）由符号包与宿主自行决定。每个类的函数文档 `def.details` 列出它自己的符号表。
 
 ## 只分析编辑器语法
 

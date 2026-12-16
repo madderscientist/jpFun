@@ -1,41 +1,10 @@
 import { DEFAULT_BPM } from "../functions/temporal.js";
-import type { PlaybackEvent, PlaybackPlan, PlaybackScorePoint } from "./types.js";
+import type { PlaybackPlan, PlaybackScorePoint, PlaybackTempoPoint } from "./types.js";
 
-interface TempoSegment {
-    performance: number;
-    seconds: number;
-    bpm: number;
-}
+/** 空速度表按默认速度从 0 开始 */
+const DEFAULT_TEMPO: PlaybackTempoPoint = Object.freeze({ performance: 0, seconds: 0, bpm: DEFAULT_BPM });
 
-const tempoSegmentsCache = new WeakMap<readonly PlaybackEvent[], readonly TempoSegment[]>();
-
-/** 提取并缓存分段速度积分表，使帧级时间换算无需重复扫描全部音符事件 */
-function tempoSegmentsOf(events: readonly PlaybackEvent[]): readonly TempoSegment[] {
-    let segments = tempoSegmentsCache.get(events);
-    if (segments) return segments;
-
-    const built: TempoSegment[] = [{ performance: 0, seconds: 0, bpm: DEFAULT_BPM }];
-    let seconds = 0;
-    let position = 0;
-    let bpm = DEFAULT_BPM;
-
-    for (const event of events) {
-        if (event.kind !== "tempo") continue;
-        const next = event.at.toNumber();
-        if (next > position) {
-            seconds += (next - position) * 60 / bpm;
-            position = next;
-        }
-        bpm = event.bpm;
-        const last = built[built.length - 1];
-        if (last.performance === position) last.bpm = bpm;
-        else built.push({ performance: position, seconds, bpm });
-    }
-    tempoSegmentsCache.set(events, built);
-    return built;
-}
-
-function stepAt<T>(items: readonly T[], target: number, valueOf: (item: T) => number): T {
+function stepAt<T>(items: readonly T[], target: number, valueOf: (item: T) => number): T | undefined {
     let low = 0;
     let high = items.length;
     while (low < high) {
@@ -49,19 +18,19 @@ function stepAt<T>(items: readonly T[], target: number, valueOf: (item: T) => nu
 /**
  * 演奏时间（QN）按分段速度积分为秒
  *
- * 只需 tempo 事件；负值按 0 处理，不限制上界，超出计划终点时按最后速度外推
+ * 只需速度表；负值按 0 处理，不限制上界，超出计划终点时按最后速度外推
  */
-export function performanceTimeToSeconds(events: readonly PlaybackEvent[], performanceTime: number): number {
+export function performanceTimeToSeconds(tempoMap: readonly PlaybackTempoPoint[], performanceTime: number): number {
     const target = Math.max(0, performanceTime);
-    const segment = stepAt(tempoSegmentsOf(events), target, item => item.performance);
-    return segment.seconds + (target - segment.performance) * 60 / segment.bpm;
+    const point = stepAt(tempoMap, target, item => item.performance) ?? DEFAULT_TEMPO;
+    return point.seconds + (target - point.performance) * 60 / point.bpm;
 }
 
 /** `performanceTimeToSeconds` 的逆运算；边界处理相同 */
-export function secondsToPerformanceTime(events: readonly PlaybackEvent[], seconds: number): number {
+export function secondsToPerformanceTime(tempoMap: readonly PlaybackTempoPoint[], seconds: number): number {
     const target = Math.max(0, seconds);
-    const segment = stepAt(tempoSegmentsOf(events), target, item => item.seconds);
-    return segment.performance + (target - segment.seconds) * segment.bpm / 60;
+    const point = stepAt(tempoMap, target, item => item.seconds) ?? DEFAULT_TEMPO;
+    return point.performance + (target - point.seconds) * point.bpm / 60;
 }
 
 /** 演奏进度换算为谱面进度 */
@@ -99,12 +68,12 @@ export function scoreTimeToPerformanceTime(scoreMap: readonly PlaybackScorePoint
 /**
  * 播放秒数换算为谱面位置（QN），供播放进度显示使用
  *
- * 需要 events、scoreMap 和总时长，因此收整个计划；
- * 与只收 events / scoreMap 的换算不同，演奏位置会限制在 `performanceDuration` 内，不向谱面之外外推
+ * 需要 tempoMap、scoreMap 和总时长，因此收整个计划；
+ * 与只收 tempoMap / scoreMap 的换算不同，演奏位置会限制在 `performanceDuration` 内，不向谱面之外外推
  */
 export function secondsToScoreTime(plan: PlaybackPlan, seconds: number): number {
     const performance = Math.min(
-        secondsToPerformanceTime(plan.events, seconds),
+        secondsToPerformanceTime(plan.tempoMap, seconds),
         plan.performanceDuration.toNumber(),
     );
     return performanceTimeToScoreTime(plan.scoreMap, performance);
@@ -120,5 +89,5 @@ export function scoreTimeToSeconds(plan: PlaybackPlan, scoreTime: number): numbe
         scoreTimeToPerformanceTime(plan.scoreMap, scoreTime),
         plan.performanceDuration.toNumber(),
     );
-    return performanceTimeToSeconds(plan.events, performance);
+    return performanceTimeToSeconds(plan.tempoMap, performance);
 }

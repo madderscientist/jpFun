@@ -6,6 +6,7 @@ import {
     assert,
     attachmentCommands,
     expectCompileError,
+    layoutContext,
     layoutOf,
     lower,
     nearly,
@@ -89,6 +90,40 @@ test("tuplet 在整组上方绘制居中的单位数与括线", () => {
         "the tuplet bracket must reserve space above its members");
 });
 
+test("短跨度的单位数比括线宽时，区域与包住它的框都盖住整个数字", () => {
+    for (const source of ["@box(@tuplet({1 2//////////},2),padding=0px)", "@box(@tuplet({1 @adjust(2,dx=-28px)},1),padding=0px)"]) {
+        const result = layoutOf(source);
+        const tuplet = result.attachments.find(item => attachmentCommands(item).some(command => command.kind === "text"))!;
+        const number = attachmentCommands(tuplet).find(command => command.kind === "text")!;
+        assert(number.kind === "text", source);
+        const { w } = layoutContext.textMeasurer.measureText(number.text, number.style);
+        const [region] = tuplet.regions;
+        const [frame] = result.attachments.find(item => item.kind === "box")!.regions;
+        for (const { x, w: width } of [region, frame]) {
+            assert(x <= number.x - w / 2 + 1e-6 && x + width >= number.x + w / 2 - 1e-6, `${source}: ${x} ${width}`);
+        }
+    }
+});
+
+test("单位数比括线宽时撑开端点的距离：数字不越出括线，包住它的框不划过邻音", () => {
+    const result = layoutOf("0/// @box(@tuplet({1 2//////////},2),padding=8px) 3///");
+    const [frame] = result.attachments.find(item => item.kind === "box")!.regions;
+    const [before, , , after] = result.hosts.map(host => host.box);
+    assert(frame.x >= before.x + before.w && frame.x + frame.w <= after.x, `${before.x + before.w} ${frame.x} ${frame.x + frame.w} ${after.x}`);
+});
+
+test("单位数撑开的距离按各段自然间距分摊：多音的连音组等时值等距，自然跨度够宽时不撑开", () => {
+    const gaps = (source: string) => {
+        const anchors = layoutOf(source).hosts.filter(host => host.node.kind === "note").map(host => host.box.x + host.box.anchor);
+        return anchors.slice(1).map((x, i) => x - anchors[i]);
+    };
+    for (const source of ["@tuplet({1 2 3 4////////////////},2)", "@tuplet({1 2 3 4 5//////////},2)"]) {
+        const spacing = gaps(source);
+        assert(spacing.every(gap => nearly(gap, spacing[0])), `${source}: ${spacing}`);
+    }
+    deepStrictEqual(gaps("@tuplet({1 2 3 4 5//////////},2)"), gaps("@tuplet({1 2 3 4 5//////////},4)"));
+});
+
 test("tuplet 括线只避让自己盖住的列，区间外的高对象顶不起它", () => {
     // 括线到首个成员的相对距离才是不变量：行内的高对象会把整轨的视觉轴一起压低
     const bracketGap = (source: string) => {
@@ -142,4 +177,11 @@ test("separate compressed grace groups do not stack their tuplet brackets", () =
     const repeated = layoutOf(Array(40).fill(source).join(" "));
     assert(nearly(single.bounds.h, repeated.bounds.h),
         "independent local sequences must retain the same height under horizontal compression");
+});
+
+test("括线端钩的半个线宽也落在端点的占用之内：定宽框照样包住它", () => {
+    const layout = layoutOf("0 @box(@tuplet({1 2},3),width=50px,stroke=0px) 3");
+    const [frame] = layout.attachments.find(item => item.kind === "box")!.regions;
+    const [bracket] = layout.attachments.find(item => item.kind === "tuplet")!.regions;
+    assert(frame.x <= bracket.x + 1e-6 && bracket.x + bracket.w <= frame.x + frame.w + 1e-6, `${frame.x} ${frame.w} ${bracket.x} ${bracket.w}`);
 });

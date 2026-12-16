@@ -168,13 +168,13 @@ class MeterTemporal extends TemporalNodeBase {
     constructor(ast: MeterNode) {
         super();
         this.ast = ast;
-        this.style = {
+        this.style = Object.freeze({
             fontSize: ast.size,
             fontFamily: ast.font,
             fontWeight: ast.weight,
             textAlign: "center",
             fill: "#000",
-        };
+        });
     }
 
     override onTimeState(state: TimeState) {

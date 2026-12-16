@@ -182,7 +182,7 @@ export class DefaultTextMeasurer implements TextMeasurer {
     }
 }
 
-export const defaultTextMeasurer = new DefaultTextMeasurer();
+export const defaultTextMeasurer = Object.freeze(new DefaultTextMeasurer());
 
 /**
  * 用宿主的 Canvas 字体度量文本，使排版盒与实际绘制的字形一致。

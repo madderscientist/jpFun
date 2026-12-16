@@ -1,6 +1,8 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import type { AttachmentLayoutContext, HorizontalLineView, LayoutAttachment, LayoutPrepareContext } from "../../layout/types.js";
+import { getContentBounds } from "../../layout/host.js";
+import { reserveSpan } from "../../layout/horizontal.js";
+import { isLayoutAttachment, type AttachmentLayoutContext, type LineView, type LayoutAttachment, type LayoutContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
@@ -176,6 +178,7 @@ class TupletLayoutAttachment implements LayoutAttachment {
     /** 由端点最大字号冻结的绘制规格 */
     private readonly style: TextStyle;
     private readonly size: number;
+    private readonly strokeWidth: number;
 
     constructor(endPoints: readonly TemporalNodeBase[], actual: number, sourceSpan: SourceSpan, font: string,
         private readonly content: LoweringContent) {
@@ -183,28 +186,45 @@ class TupletLayoutAttachment implements LayoutAttachment {
         this.actual = actual;
         this.sourceSpan = sourceSpan;
         this.size = endPoints.reduce((size, endpoint) => Math.max(size, sizeOf(endpoint)), 0);
-        this.style = {
+        this.strokeWidth = Math.max(1, this.size * 0.055);
+        this.style = Object.freeze({
             fontSize: this.size * 0.72,
             fontFamily: font,
             textAlign: "center",
             fill: "#000",
-        };
+        });
     }
 
-    prepareHorizontal(_lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
-        const line = lineOf(this.endPoints[0]);
-        // 当前实现只有单段括线，没有跨谱面行的首段/末段几何。
+    /** 括线在作用域内的全部可见内容之上；控制事件只参与时值缩放 */
+    reads() { return [...this.content.nodes.filter(node => node.visual), ...this.content.attachments.filter(isLayoutAttachment)]; }
+
+    /**
+     * 只有单段括线，没有跨谱面行的首段/末段几何；作用域内的关系越出这一行的部分不在括线之下。
+     * 括线连同端钩的半个线宽与数字都落在首末端点的排版占用之内，包住它的框据此留边
+     */
+    prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf, textMeasurer }: LayoutContext) {
+        const head = this.endPoints[0];
+        const tail = this.endPoints[this.endPoints.length - 1];
+        const line = lineOf(head);
         if (this.endPoints.some(endpoint => lineOf(endpoint) !== line)) {
-            throw new ErrorDiagnostic(
-                "E_TUPLET_CROSS_LINE",
-                "@tuplet 的内容不能跨越谱面行",
-                this.sourceSpan,
-            );
+            throw new ErrorDiagnostic("E_TUPLET_CROSS_LINE", "@tuplet 的内容不能跨越谱面行", this.sourceSpan);
         }
+        const view = lines[line];
+        if (!view || head === tail) return;
+        const width = textMeasurer.measureText(String(this.actual), this.style).w;
+        const first = hostOf(head), last = hostOf(tail);
+        // 括线从首端的 body.left 到末端的 body.right（见 createGeometry），端钩各有半个线宽在外，数字落在两钩内沿之间
+        const half = this.strokeWidth / 2;
+        reserveSpan(view, head, tail, {
+            left: first.box.anchor - (first.ports["body.left"]?.x ?? 0) + half,
+            right: (last.ports["body.right"]?.x ?? last.box.w) - last.box.anchor + half,
+            width: width + 2 * this.strokeWidth,
+        });
     }
 
     createGeometry(context: AttachmentLayoutContext) {
         const head = this.endPoints[0];
+        if (context.lineOf(head) !== context.line) return { regions: [], paint() {} };
         const tail = this.endPoints[this.endPoints.length - 1];
         const first = context.hostOf(head);
         const last = context.hostOf(tail);
@@ -222,13 +242,10 @@ class TupletLayoutAttachment implements LayoutAttachment {
         const textGap = this.size * 0.12;
         const hookHeight = this.size * 0.18;
         const hostGap = this.size * 0.14;
-        // 范围避让与内容包含分别由系统查询，局部成员和正文使用同一入口。
-        const line = context.lineOf(head);
-        const axis = context.getVisualAxis(line, first.track);
-        const extent = context.getRangeExtents(line, [head, tail], first.track);
-        const bounds = context.getContentBounds(this.content);
-        const hostTop = Math.min(axis + (extent?.top ?? 0), bounds?.y ?? Infinity);
-        const strokeWidth = Math.max(1, this.size * 0.055);
+        // 避让首端所在行在跨度内的已定占用，并包住作用域内在本行的全部内容（含其他轨的分支与平移过的关系）
+        const extent = context.getRangeExtents([head, tail], first.node.track);
+        const hostTop = Math.min(extent?.top ?? context.getVisualAxis(first.node.track), getContentBounds(context, this.content)?.y ?? Infinity);
+        const { strokeWidth } = this;
         const lineY = hostTop - hostGap - Math.max(hookHeight, metrics.h / 2);
         const hookBottom = lineY + hookHeight;
         const textBaseline = lineY - metrics.h / 2 + metrics.baseline;
@@ -240,17 +257,15 @@ class TupletLayoutAttachment implements LayoutAttachment {
         if (textRight < right) lines.push([textRight, lineY, right, lineY]);
         lines.push([left, lineY, left, hookBottom], [right, lineY, right, hookBottom]);
 
-        // region 同时包含文字与描边，并声明 line/track 让纵向求解为括线腾出空间
+        // region 同时包含文字与描边，纵向求解为括线腾出空间；两者同中心，短跨度时数字更宽
         const halfStroke = strokeWidth / 2;
         const top = Math.min(lineY - metrics.h / 2, lineY - halfStroke);
         const bottom = Math.max(lineY + metrics.h / 2, hookBottom + halfStroke);
         const regions = [{
-            x: left - halfStroke,
+            x: Math.min(left - halfStroke, center - metrics.w / 2),
             y: top,
-            w: right - left + strokeWidth,
+            w: Math.max(right - left + strokeWidth, metrics.w),
             h: bottom - top,
-            line,
-            track: first.track,
         }];
         const text = String(this.actual);
         const style = this.style;

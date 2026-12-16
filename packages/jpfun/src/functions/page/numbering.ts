@@ -1,133 +1,119 @@
 import type { LoweringResult } from "../../lowering/types.js";
-import { columnBreak, isPageStart } from "../../layout/page.js";
-import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../temporal.js";
-import type { AttachmentGeometry, AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
+import { MERGE_KEY_ANCHOR, sizeOf, type TemporalNodeBase } from "../temporal.js";
+import {
+    isLayoutAttachment,
+    type AttachmentGeometry,
+    type AttachmentLayoutContext,
+    type AttachmentRead,
+    type LayoutAttachment,
+    type LayoutContext,
+    type LayoutHost,
+    type LineView,
+} from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
-import type { SourceSpan } from "../../parser/types.js";
 import { Fraction } from "../../fraction.js";
 
-/** 页码字号，同时也是放得下页码所需的最小下边距 */
-export const PAGE_NUMBER_FONT_SIZE = 16;
-const PAGE_NUMBER_STYLE: TextStyle = { fontSize: PAGE_NUMBER_FONT_SIZE, textAlign: "center", fill: "#606060" };
-
-/** 单个 1 取当前页；多个 1 中最后一个取总页数，其余取当前页 */
-function formatPageNumber(pattern: string, current: number, total: number): string {
-    const last = pattern.lastIndexOf("1");
-    const hasTotal = pattern.indexOf("1") !== last;
-    return pattern.replace(/1/g, (_, index: number) => String(hasTotal && index === last ? total : current));
-}
-
-/** 浮在每页下边距带里的页码，不属于任何谱面行，因此不申报 Track 占用 */
-class PageNumberAttachment implements LayoutAttachment {
-    readonly kind = "page-number";
-    readonly layer = "foreground" as const;
-
-    constructor(readonly sourceSpan: SourceSpan) {}
-
-    createGeometry(context: AttachmentLayoutContext): AttachmentGeometry {
-        const marks = context.pages.flatMap(({ bounds: page, config }, index) => {
-            if (!config.numbering) return [];
-            const style = { ...PAGE_NUMBER_STYLE, fontFamily: config.numberingFont };
-            const text = formatPageNumber(config.numbering, index + 1, context.pages.length);
-            const { w, h, baseline } = context.textMeasurer.measureText(text, style);
-            const center = page.y + page.h - config.marginBottom / 2;
-            return [{ text, x: page.x + page.w / 2, y: center - h / 2 + baseline, w, h, baseline, style }];
-        });
-        return {
-            regions: marks.map(({ x, y, w, h, baseline }) => ({ x: x - w / 2, y: y - baseline, w, h })),
-            paint(painter) {
-                for (const mark of marks) painter.drawText(mark.text, mark.x, mark.y, mark.style);
-            },
-        };
-    }
-}
-
-/** 取首个生效且启用页码的页首作为源码位置 */
-export function registerPageNumbers(result: LoweringResult) {
-    for (const column of result.columns) {
-        const boundary = columnBreak(column);
-        if (boundary && isPageStart(boundary) && boundary.config.numbering) {
-            result.attachments.push(new PageNumberAttachment(boundary.sourceSpan));
-            return;
-        }
-    }
-}
+/** 行首列主体所在声部的首个有时值的主体：小节号的字号与高度参照它，行首零时值的文字、记号等不使小节号变小或错位 */
+const referenceOf = (view: LineView, host: LayoutHost) => view.trackRuns.get(host.node.track)?.find(item => !item.node.T.isZero()) ?? host;
 
 /**
  * 每行行首的小节号附件
  *
- * 多声部行首锚定在连谱号细竖线正上方居中（通过首声部名称宿主发布的 bar.number 端口）；
- * 单声部行首无连谱号时统一右对齐到版心左边界 originX 外侧，保证各行纵向对齐且不压住行首升降号或记号。
+ * 有连谱号的行居中对齐它的细竖线（首声部名发布的 system.left 端口），否则右对齐到版心左边界外侧，
+ * 保证各行纵向对齐且不压住行首升降号或记号。纵向落在最上方声部的谱表上沿（没有谱表时按单行字身估计）之上，
+ * 以及只挂在行首列上的附件（连谱号）之上；没有这种附件时还要高过该声部的首个内容
  */
 class BarNumberAttachment implements LayoutAttachment {
     readonly kind = "bar-number";
     readonly layer = "foreground" as const;
     readonly sourceSpan = undefined;
 
-    constructor(private readonly measureFirst: ReadonlyMap<TemporalNodeBase, number>) {}
+    constructor(
+        private readonly measureFirst: ReadonlyMap<TemporalNodeBase, number>,
+        /** 端点同时的附件，从中找出端点都在行首列的 */
+        private readonly anchored: readonly LayoutAttachment[],
+    ) {}
 
-    /** 首个有内容的行不标号，其后各行只在行首恰为小节首列时标号 */
-    private collectItems({ lines, pageOfLine }: AttachmentLayoutContext) {
-        const items: { line: number; number: number }[] = [];
-        let started = false;
-        for (const { index, columns } of lines) {
-            const first = columns.find(column => column.some(host => !host.T.isZero()));
-            if (!first) continue;
-            const number = this.measureFirst.get(first[0].node);
-            if (started && number !== undefined && pageOfLine(index).barNumbering) items.push({ line: index, number });
-            started = true;
-        }
-        return items;
+    /** 端点都在某行行首列的附件（连谱号），按行；行划分之后不再变 */
+    private startsOf(lines: readonly LineView[], context: LayoutContext) {
+        return context.scratch(this, () => {
+            const starts = new Map<number, LayoutAttachment[]>();
+            for (const attachment of this.anchored) {
+                const line = context.lineOf(attachment.endPoints![0]);
+                const view = lines[line];
+                if (!view?.columns[0]?.length || !attachment.endPoints!.every(node => view.columnOf(node) === 0)) continue;
+                const list = starts.get(line);
+                if (list) list.push(attachment);
+                else starts.set(line, [attachment]);
+            }
+            return starts;
+        });
+    }
+
+    /** 各行的小节号：首个有内容的行不标号，其后各行只在行首恰为小节首列时标号 */
+    private numbersOf({ lines, pageOfLine, scratch }: AttachmentLayoutContext) {
+        return scratch(this.measureFirst, () => {
+            const numbers = new Map<number, number>();
+            let started = false;
+            for (const { index, columns } of lines) {
+                const first = columns.find(column => column.some(host => !host.node.T.isZero()));
+                if (!first) continue;
+                const number = this.measureFirst.get(first[0].node);
+                if (started && number !== undefined && pageOfLine(index).barNumbering) numbers.set(index, number);
+                started = true;
+            }
+            return numbers;
+        });
+    }
+
+    /**
+     * 落在整行之上，读各个整行（谱身可能由其中的记谱法附件画出）、行首列各声部的参照主体与只挂在行首列上的附件；
+     * 还读行结构，横向固定在页边：行首的主体或框后置平移时，小节号按最终位置重测，不跟着离开页边
+     */
+    reads(lines: readonly LineView[], context: LayoutContext) {
+        const starts = this.startsOf(lines, context);
+        return lines.flatMap((view): AttachmentRead[] => {
+            const [first] = view.columns;
+            if (!first) return [view];
+            return [view, { line: view.index, track: first[0].node.track }, ...first.map(host => referenceOf(view, host).node), ...starts.get(view.index) ?? []];
+        });
     }
 
     createGeometry(context: AttachmentLayoutContext): AttachmentGeometry {
-        const draws = this.collectItems(context).map(({ line, number }) => {
-            const page = context.pageOfLine(line);
-            const firstCol = context.lines[line].columns[0];
-            // 选取行首列中视觉轴最靠上的宿主，确保小节号只挂在最顶层声部上方
-            const topHost = firstCol.reduce((top, host) =>
-                context.getVisualAxis(line, host.track) < context.getVisualAxis(line, top.track) ? host : top);
-            // 字号与高度参照该声部首个有时值的主体，避免行首零时值的文字、记号等使小节号变小或错位
-            const ref = context.lines[line].trackRuns.get(topHost.track)?.find(host => !host.T.isZero()) ?? topHost;
-            const fontSize = ref.size;
-            const port = topHost.ports["bar.number"];
-            const style: TextStyle = {
-                fontSize: fontSize * 0.5,
-                fontFamily: page.numberingFont,
-                textAlign: port ? "center" : "right",
-                fill: "#000",
-            };
-            // 仅将模板中的首个 1 替换为当前小节序号
-            const text = page.barNumbering.replace("1", String(number));
-            const metrics = context.textMeasurer.measureText(text, style);
-            const x = port ? topHost.box.x + port.x : page.marginLeft - fontSize * 0.15;
-            // 没有声明谱表时按单行字身估计上沿
-            const staffTop = context.staffExtent(ref.track)?.top ?? -fontSize * 0.5;
-            const topY = port
-                ? topHost.box.y + port.y
-                : Math.min(ref.box.y, context.getVisualAxis(line, ref.track) + staffTop);
-            const baselineY = topY - fontSize * 0.04;
-            return {
-                text,
-                x,
-                y: baselineY,
-                style,
-                region: {
-                    x: port ? x - metrics.w / 2 : x - metrics.w,
-                    y: baselineY - metrics.baseline,
-                    w: metrics.w,
-                    h: metrics.baseline,
-                    line,
-                    track: topHost.track,
-                },
-            };
-        });
-
+        const { line } = context;
+        const number = this.numbersOf(context).get(line);
+        if (number === undefined) return { regions: [], paint() {} };
+        const page = context.pageOfLine(line);
+        const firstCol = context.lines[line].columns[0];
+        // 选取行首列中视觉轴最靠上的宿主，确保小节号只挂在最顶层声部上方。
+        // 这里不用捕获 context 的回调：同一作用域里的闭包共享环境，返回的 paint 会因此挂住本轮的上下文
+        let topHost = firstCol[0];
+        for (const host of firstCol) if (context.getVisualAxis(host.node.track) < context.getVisualAxis(topHost.node.track)) topHost = host;
+        const ref = referenceOf(context.lines[line], topHost);
+        const fontSize = sizeOf(ref.node);
+        const port = topHost.ports["system.left"];
+        const style: TextStyle = {
+            fontSize: fontSize * 0.5,
+            fontFamily: page.numberingFont,
+            textAlign: port ? "center" : "right",
+            fill: "#000",
+        };
+        // 仅将模板中的首个 1 替换为当前小节序号
+        const text = page.barNumbering.replace("1", String(number));
+        const metrics = context.textMeasurer.measureText(text, style);
+        const x = port ? topHost.box.x + port.x : page.marginLeft - fontSize * 0.15;
+        // 没有声明谱表时按单行字身估计上沿
+        const staffTop = context.staffExtent(ref.node.track)?.top ?? ref.box.y + ref.box.visualAxis - fontSize * 0.5;
+        // 有连谱号时落在它与谱表上沿之上，否则还要高过最上方声部的首个内容
+        let connectorTop = Infinity;
+        for (const attachment of this.startsOf(context.lines, context).get(line) ?? []) {
+            for (const region of context.regionsOf(attachment) ?? []) connectorTop = Math.min(connectorTop, region.y);
+        }
+        const y = Math.min(staffTop, connectorTop < Infinity ? connectorTop : ref.box.y) - fontSize * 0.04;
+        const region = { x: port ? x - metrics.w / 2 : x - metrics.w, y: y - metrics.baseline, w: metrics.w, h: metrics.baseline };
         return {
-            regions: draws.map(draw => draw.region),
-            paint(painter: Painter) {
-                for (const draw of draws) painter.drawText(draw.text, draw.x, draw.y, draw.style);
-            },
+            regions: [region],
+            paint(painter: Painter) { painter.drawText(text, x, y, style); },
         };
     }
 }
@@ -156,5 +142,8 @@ export function registerBarNumbers(result: LoweringResult) {
             measureRecorded = true;
         }
     }
-    result.attachments.push(new BarNumberAttachment(measureFirst));
+    // 端点落在同一列的必然同时
+    const anchored = result.attachments.filter((attachment): attachment is LayoutAttachment =>
+        isLayoutAttachment(attachment) && !!attachment.endPoints?.length && attachment.endPoints.every(node => node.t.equals(attachment.endPoints![0].t)));
+    result.attachments.push(new BarNumberAttachment(measureFirst, anchored));
 }

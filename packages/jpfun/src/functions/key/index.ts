@@ -115,11 +115,11 @@ class KeyTemporalNode extends TemporalNodeBase {
     constructor(ast: KeyNode) {
         super();
         this.ast = ast;
-        this.style = {
+        this.style = Object.freeze({
             fontSize: ast.size,
             fontFamily: ast.font,
             fill: "#000",
-        };
+        });
     }
 
     override onTimeState(state: TimeState) {

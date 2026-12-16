@@ -1,6 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import type { HorizontalLineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
+import { SNUG } from "../../layout/model.js";
+import type { LineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { TimeColumn, type LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Track } from "../../lowering/track.js";
@@ -157,7 +158,7 @@ class RestTemporal extends TemporalNodeBase {
         this.ast = ast;
         this.mergeKey = REST_KEY;
         (this as RestHost)[REST_HOST] = this;
-        this.textStyle = { fontSize: ast.size, fontFamily: ast.font, fontWeight: ast.weight, textAlign: "center" };
+        this.textStyle = Object.freeze({ fontSize: ast.size, fontFamily: ast.font, fontWeight: ast.weight, textAlign: "center" });
     }
 
     override onTimeState(state: TimeState) {
@@ -187,7 +188,7 @@ class RestTemporal extends TemporalNodeBase {
         const { box } = host;
         // 抵消布局器的时长平方根缩放，左右弹簧自然长度固定为 6px
         const alpha = 6 / Math.sqrt(this.T.toNumber());
-        host.springConfig = { alpha_L: alpha, alpha_R: alpha };
+        host.springConfig.alpha_L = host.springConfig.alpha_R = alpha;
         const metrics = context.textMeasurer.measureText(String(this.ast.count), this.textStyle);
         const lineWidth = Math.max(this.ast.width, metrics.w + size * 0.5);
         host.data = { metrics, lineWidth };
@@ -197,39 +198,27 @@ class RestTemporal extends TemporalNodeBase {
         box.visualAxis = box.h - size * 0.65 / 2;
     }
 
-    override prepareHorizontal(_host: LayoutHost, line: HorizontalLineView) {
+    override prepareHorizontal(_host: LayoutHost, line: LineView) {
         let node: TemporalNodeBase = this;
         // 向外寻找实际占据布局列的宿主，让被包装的休止也能注册横向约束
         while (line.columnOf(node) < 0 && node.foldedInto) node = node.foldedInto;
         const column = line.columnOf(node);
         if (column < 0) return;
         const barAt = (index: number) => line.columns[index]?.find(
-            host => host.track === node.track && host.node.mergeKey === MERGE_KEY_ANCHOR)?.node ?? node;
+            host => host.node.track === node.track && host.node.mergeKey === MERGE_KEY_ANCHOR)?.node ?? node;
         const first = barAt(column - 1);
         const last = barAt(column + 1);
         if (first === last) return;
-        line.registerHorizontalLayoutHook(first, last, ({ columns, rows, start, end, X, fixed }) => {
-            // 锁定休止及相邻小节线之间的列间距，撑满行宽时也不拉开
+        line.registerHorizontalLayoutHook([first, last], ({ columns, rows, start, end, fixed, gaps }) => {
+            // 休止与相邻小节线紧排（见 SNUG）：各声部都不留弹性间隙，撑满行宽时也不拉开；之后的占用（如休止上的房子）照样撑开
             for (let i = start; i < end; i++) {
                 if (fixed[i]) continue;
-                let distance = 0;
-                // 取所有声部所需间距的最大值，避免压紧休止时造成其他声部交叠
                 for (let row = 0; row < rows; row++) {
-                    const left = columns[i][row];
-                    const right = columns[i + 1][row];
-                    // 右侧留隙已在休止盒内，只给左侧补同样的墨迹间距
-                    // 缺损轨的占位元素没有主体
-                    const rest = ((right.time as Partial<LayoutHost>).node as RestHost | undefined)?.[REST_HOST];
-                    const gap = rest ? rest.ast.size * 0.25 : 0;
-                    distance = Math.max(distance, left.WR + right.WL + gap);
+                    // 右侧留隙已在休止盒内，左侧与前一列之间补同样的列间隔；缺损轨的占位元素不是节点，没有这个标记
+                    const rest = (columns[i + 1][row].time as RestHost)[REST_HOST];
+                    if (rest) gaps[i + 1] = Math.max(gaps[i + 1], rest.ast.size * 0.25);
                 }
-                const shift = X[i] + distance - X[i + 1];
-                // 平移右侧已锁定的块及其末列，保留连续休止先前确定的间隙
-                for (let j = i + 1; j < X.length; j++) {
-                    X[j] += shift;
-                    if (!fixed[j]) break;
-                }
-                fixed[i] = 1;
+                fixed[i] = SNUG;
             }
         });
     }

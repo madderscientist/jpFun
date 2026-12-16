@@ -1,7 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { hookHost } from "../../layout/notation.js";
+import { reserveHost } from "../../layout/host.js";
 import { pathBounds } from "../../layout/path.js";
-import type { AttachmentLayoutContext, LayoutAttachment, LayoutHost } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LayoutAttachment, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -9,7 +9,7 @@ import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import type { TemporalNodeBase } from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
 export class SlideNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -86,9 +86,10 @@ interface SlideGroup extends LoweringGroup {
     host?: TemporalNodeBase;
 }
 
-/** 线长取宿主视觉轴到肩线的距离 */
+/** 线长取宿主视觉轴到肩线的距离，至少是箭翼长：视觉轴可以在墨迹盒之外（如五线谱的谱表中线） */
 function slideLength(host: LayoutHost) {
-    return host.box.visualAxis - (host.ports["shoulder"]?.y ?? 0) + host.size * 0.1;
+    const size = sizeOf(host.node);
+    return Math.max(size * 0.25, host.box.visualAxis - (host.ports["shoulder"]?.y ?? 0) + size * 0.1);
 }
 
 class SlideAttachment implements LayoutAttachment {
@@ -99,30 +100,40 @@ class SlideAttachment implements LayoutAttachment {
 
     constructor(node: TemporalNodeBase, private readonly owner: SlideNode) {
         this.endPoints = [node];
-        // 在宿主占列的行里为滑音线留出横向空间
-        hookHost(node, "prepareHorizontal", (host, line) => {
-            const pre = owner.side === "pre";
-            const edge = pre ? "WL" : "WR";
-            const inset = pre ? host.box.anchor : host.box.w - host.box.anchor;
-            const space = inset + slideLength(host) + host.size * 0.22;
-            line.registerHorizontalLayoutHook(node, node, ({ columns, start }) => {
-                // 只扩大宿主的求解占位，重复记号不累加，原始盒子保持不变
-                for (const element of columns[start]) {
-                    if (element.box === host.box) element[edge] = Math.max(element[edge], space);
-                }
-            });
-        }, this);
     }
 
-    createGeometry({ lineOf, hostOf }: AttachmentLayoutContext) {
-        const { owner } = this;
+    /**
+     * 为滑音线留出横向空间：宿主这一侧的占用至少容下线长，重复记号不累加，墨迹盒保持不变；
+     * 线高出数字的部分不推开上方的邻居，报为墨迹，只让包住宿主的框容下它
+     */
+    reserve(host: LayoutHost) {
+        const { box } = host;
+        const side = this.owner.side === "pre" ? "left" : "right";
+        const inset = side === "left" ? box.anchor : box.w - box.anchor;
+        reserveHost(host, { [side]: inset + slideLength(host) + sizeOf(host.node) * 0.22 });
+        return this.shape(host, { x: 0, y: 0 }).region;
+    }
+
+    createGeometry({ hostOf }: AttachmentLayoutContext) {
         const host = hostOf(this.endPoints[0]);
-        const size = host.size;
+        const { commands, strokeWidth, region } = this.shape(host, host.box);
+        return {
+            regions: [region],
+            paint(painter: Painter) {
+                painter.drawPath(commands, { fill: "none", stroke: "#000", strokeWidth });
+            },
+        };
+    }
+
+    /** 线与它的区域，origin 是宿主墨迹盒的左上角：预留时取原点，得到相对墨迹盒的墨迹 */
+    private shape(host: LayoutHost, origin: Readonly<LayoutPoint>) {
+        const { owner } = this;
+        const size = sizeOf(host.node);
         const pre = owner.side === "pre";
         const length = slideLength(host);
         const up = owner.direction === "up";
-        const bottom = host.box.y + host.box.visualAxis;
-        const left = pre ? host.box.x - size * 0.12 - length : host.box.x + host.box.w + size * 0.12;
+        const bottom = origin.y + host.box.visualAxis;
+        const left = pre ? origin.x - size * 0.12 - length : origin.x + host.box.w + size * 0.12;
         // 下端在中心线，上端略高于数字顶端，45°
         const start = { x: left, y: up ? bottom : bottom - length };
         const end = { x: left + length, y: up ? bottom - length : bottom };
@@ -141,13 +152,7 @@ class SlideAttachment implements LayoutAttachment {
         const region = {
             x: bounds.x - strokeWidth / 2, y: bounds.y - strokeWidth / 2,
             w: bounds.w + strokeWidth, h: bounds.h + strokeWidth,
-            line: lineOf(host.node), track: host.track,
         };
-        return {
-            regions: [region],
-            paint(painter: Painter) {
-                painter.drawPath(commands, { fill: "none", stroke: "#000", strokeWidth });
-            },
-        };
+        return { commands, strokeWidth, region };
     }
 }

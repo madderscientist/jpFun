@@ -63,7 +63,7 @@ Webview 通信只传 SVG、源码范围或其他普通数据，不直接传包�
 | --- | --- | --- |
 | 语法着色 | `syntax.tokens` | `DocumentSemanticTokensProvider` |
 | 函数名补全 | `defaultFunctions` 的 `def` | `CompletionItemProvider`（触发字符 `@`） |
-| 符号补全 | `symbols.table.values()` 的名称和说明 | `CompletionItemProvider`（触发字符 `$`） |
+| 符号补全 | `Object.values(SymbolNode.table)` 的名称和说明 | `CompletionItemProvider`（触发字符 `$`） |
 | 参数名补全 | `syntax.calls` + `def.args` + `resolveArgType` | 同上 |
 | 当前参数提示 | `syntax.calls` + `resolveArgDef` | `SignatureHelpProvider` |
 | 标签补全 | 参数类型 + `syntax.tokens` 里的 `label` | 同上 |
@@ -112,7 +112,7 @@ playground 在执行前确认编译结果未过期，候选源码编译成功后
    - 切点两侧均须存在正时值的音乐事件（音符、休止符、增时线或 `@rest`），避免把曲首 `@1` / `@meter` 或曲末 `$fine` 单独切成无音符行。
    - 禁止切断任何跨过该时刻的持续事件（如跨小节长音、多小节 `@rest`）与显式 `@beam(...)` 连梁区间；`@tuplet`、`@box`、`@grace`、双音 `@tremolo` 和多音共享 `@div({...})` 作为原子 AST 节点保持完整。
 2. **断行选择准则**：
-   - **按页宽自适应（动态规划）**：先用 `horizontalOnly: "natural"` 测量不受页宽约束的各段像素边界，计入真实字体、变音记号、倚音、长歌词与一字多音撑开后的宽度；首行计入左侧分组名 `V{名}:`、声部名 `N(名):` 与词行名 `L(名):`，续行计入左侧连谱号或重复名称预留宽度。以当前页版心宽度 `contentWidth` 为基准，单行最多向前枚举 16 段，最小化累计失衡代价：
+   - **按页宽自适应（动态规划）**：先用 `horizontalOnly: "natural"` 测量不受页宽约束的各段像素边界，测量沿用 `options` 里与预览相同的编译选项（文本测量器、记谱法等），计入真实字体、变音记号、倚音、长歌词与一字多音撑开后的宽度；首行计入左侧分组名 `V{名}:`、声部名 `N(名):` 与词行名 `L(名):`，续行计入左侧连谱号或重复名称预留宽度。以当前页版心宽度 `contentWidth` 为基准，单行最多向前枚举 16 段，最小化累计失衡代价：
      - 目标宽度 `target = 1.03 × contentWidth`（利用弹簧模型适度横向压缩使行内紧凑饱满）；
      - 多段行硬上限 `limit = 1.25 × contentWidth`（超出则淘汰，单小节本身超宽时保底独占一行）；
      - 欠满惩罚：宽度不足 `contentWidth` 时平方误差乘以 `4` 倍权重，避免行尾残留孤立短小节。
@@ -173,7 +173,7 @@ playground 的补全由 [jpfun-language.ts](https://github.com/madderscientist/j
 1. **函数名**：当前前缀以 `@` 开头时列出函数，通过 `snippetCompletion` 插入 `@name()`，把光标放进括号。VS Code 可使用 `SnippetString("name($0)")` 和 `triggerCharacters: ["@"]`。
 2. **参数名**：在可输入参数名的位置，从 `def.args` 中列出其他参数尚未使用的具名选项。编辑已有名称时不把当前参数排除，进入等号右侧后则停止提供参数名。
 3. **标签值**：只有当前参数类型为 `label`，且光标处于位置参数或具名参数的值中，才加入文档中已声明的标签。`@x` 形式的 `label` token 是声明，`@tie(x)` 中的 `x` 是引用；编辑参数名本身时不混入标签候选。
-4. **符号名**：当前前缀以 `$` 开头时，从 `symbols.table.values()` 提供已注册符号名称和说明，直接插入 `$name`。符号注册需在加载编辑器语言模块前完成；候选列表只构建一次，后续输入由 CodeMirror 过滤。
+4. **符号名**：当前前缀以 `$` 开头时，从 `Object.values(SymbolNode.table)` 提供内置符号名称和说明，直接插入 `$name`。与函数名补全默认使用 `defaultFunctions` 一致，用 `SymbolNode.with` 扩展的符号不在其中；候选列表只构建一次，后续输入由 CodeMirror 过滤。
 
 `content` 需要额外区分“开始输入一个参数”与“正在输入内容”：仅在参数起点的空白或名称前缀处，提供匹配的**仅命名选项**。已经输入音符、内容块或其他内容时，外层参数名补全返回 `null`，不能把内容误当成名字。`@`、`$` 前缀和嵌套调用仍走各自的补全逻辑。
 

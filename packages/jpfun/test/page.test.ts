@@ -2,7 +2,6 @@ import { test } from "node:test";
 import { deepStrictEqual, throws } from "node:assert/strict";
 
 import { layoutDocument } from "../src/layout/engine.js";
-import type { LayoutAttachment } from "../src/layout/types.js";
 import { DEFAULT_PAGE_CONFIG, paginateLayoutLines } from "../src/layout/page.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
@@ -124,7 +123,7 @@ test("并行轨的同时刻 br 归并成一列，只换一次行；跨越换行�
 
     // 只有一轨写了 br 时，同一合并列里的另一轨事件也要换到新行
     const singleBreak = layoutOf(`@stack({1 @br() 2}, {3 4})`);
-    deepStrictEqual(singleBreak.hosts.filter(host => host.t.equals(1)).map(host => singleBreak.lineOf(host.node)), [1, 1]);
+    deepStrictEqual(singleBreak.hosts.filter(host => host.node.t.equals(1)).map(host => singleBreak.lineOf(host.node)), [1, 1]);
 
     expectLayoutError(`@stack({1.},{2 @br() 3})`, "E_BREAK_INSIDE_EVENT");
 });
@@ -240,7 +239,7 @@ test("同列最后一条 @page 整份生效，不合并不同声部的参数", (
     deepStrictEqual(pages.map(p => [p.config.width, p.config.marginLeft]), [[800, 40], [800, 20], [800, 40]]);
 });
 
-test("歌词撑高只重排一次，自动续页沿用页高和编号，显式开页恢复默认值", () => {
+test("歌词撑高后一次分页，自动续页沿用页高和编号，显式开页恢复默认值", () => {
     const lowered = lower(`@page(height=78px,top=4px,bottom=4px,barNumbering="(1)") 1 |
 @page(once=true,height=72px,barNumbering="")
 N: 2 |
@@ -248,65 +247,25 @@ L: long
 L: line
 
 3 | @br() 4 | @page() 5 | @br() 6 |`);
-    const passes: number[][] = [];
-    const probe: LayoutAttachment = {
-        layer: "foreground",
-        createGeometry({ pages }) {
-            passes.push(pages.map(p => p.lineStart));
-            return { regions: [], paint() {} };
-        },
-    };
-    lowered.attachments.push(probe);
     const { pages, attachments } = layoutDocument(lowered, layoutContext);
-    deepStrictEqual(passes, [[0, 1, 3, 4], [0, 1, 2, 4]]);
-    deepStrictEqual(pages.map(p => p.bounds.h), [78, 72, 72, 78]);
+    deepStrictEqual(pages.map(p => [p.lineStart, p.bounds.h]), [[0, 78], [1, 72], [2, 72], [4, 78]]);
     const numbers = attachments.find(a => a.kind === "bar-number")!.regions;
     deepStrictEqual(numbers.map(r => r.line), [4, 5]);
     const last = pages.at(-1)!;
     assert(numbers.every(r => r.y >= last.bounds.y + last.config.marginTop - 1e-6), "bar numbers must fit the restored page");
 });
 
-test("附件缩小时保留已测占用，再次增高或有后置平移时继续复测分页", () => {
-    for (const [last, after, expected] of [
-        ["4", 19, [3, 2]],
-        ["4", 56, [3, 2, 1]],
-        ["@adjust(4, dx=1px)", 56, [3, 2, 1, 1]],
-    ] as const) {
-        const lowered = lower(`@page(height=72px,top=4px,bottom=4px) @set(br.gap=0px) 1 @br() 2 @br() 3 @br() ${last}`);
-        const ends: number[] = [];
-        const track = lowered.rootTrack;
-        const probe: LayoutAttachment = {
-            layer: "foreground",
-            createGeometry({ pages, getVisualAxis }) {
-                const end = pages[0].lineEnd;
-                ends.push(end);
-                assert(ends.length <= expected.length, "pagination must stop when the attachment needs no more space");
-                const region = { line: 0, track, x: 0, w: 1, y: getVisualAxis(0, track) - 9, h: end === 3 ? 40 : after };
-                return { regions: [region], paint() {} };
-            },
-        };
-        lowered.attachments.push(probe);
-        const layout = layoutDocument(lowered, layoutContext);
-        deepStrictEqual(ends, expected, last);
-        const { bounds, config } = layout.pages[0];
-        const [mark] = layout.attachments[0].regions;
-        const second = layout.hosts.find(host => layout.lineOf(host.node) === 1)!;
-        assert(mark.y + mark.h <= bounds.y + bounds.h - config.marginBottom, `${last}: the final mark must fit its page`);
-        assert(mark.y + mark.h <= second.box.y, `${last}: the attachment must not overlap the next line`);
-    }
-});
-
 test("未请求编号时不登记附件；同列的编号设置抵消后不绘制编号", () => {
     deepStrictEqual(lower("@page(width=320px) 1 | @br() 2 |").attachments, []);
     const regions = (source: string) => compileValid(source).layout.attachments.flatMap(attachment => attachment.regions);
     const overridden = '@stack({1 | @page(numbering="1", barNumbering="(1)") 2 |}, {3 | @page(numbering="", barNumbering="") 4 |})';
-    assert(!lower(overridden).attachments.some(attachment => "kind" in attachment && attachment.kind === "page-number"),
-        "an overridden numbering must not register page numbers");
+    assert(!compileValid(overridden).layout.attachments.some(attachment => attachment.kind === "page-number"),
+        "an overridden numbering must not draw page numbers");
     deepStrictEqual(regions(overridden), []);
     deepStrictEqual(regions('@page(barNumbering="1") 1 | @page(barNumbering="") 2 |'), []);
 });
 
-test("页码是 @page 注册的 attachment，支持模板并逐页浮在下边距带内", () => {
+test("页码由页面设置生成，支持模板并逐页浮在下边距带内", () => {
     const pagedWith = (pattern: string) => compileValid(`
 @page(width=200px, height=90px, top=10px, bottom=20px,
     left=20px, right=20px, numbering="${pattern}") @set(br.gap=5px)
@@ -367,11 +326,30 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     assert(layoutOf('@page(barNumbering="(1)") 1 2 | 3 4 |').attachments.every(attachment => attachment.regions.length === 0),
         "single-line score must not emit bar numbers");
 
+    // 行首的框随后置平移横向移开时，没有连谱号的小节号仍贴着页边
+    const numberX = (first: string) => layoutOf(`@page(barNumbering="1") 1 | @br() ${first}`).attachments
+        .flatMap(attachment => attachmentCommands(attachment)).find(cmd => cmd.kind === "text")!.x;
+    for (const first of ["@adjust(@box(2),dx=40px)", "@adjust(@box(2),dx=-40px)", "@adjust(@slide(2),dx=40px)"]) {
+        assert(nearly(numberX(first), numberX("@box(2)")), first);
+    }
+    // 画出的谱表是行结构：行首的框后置下移时，小节号与连谱号仍贴着谱表，框上移越过谱表时小节号让开它
+    const staffed = (first: string) => {
+        const { layout } = compileScore(`@page(barNumbering="1") 1 | @br() ${first} 3`, {
+            notation: () => ({ staffExtent: (track, context) => ({ top: context.getVisualAxis(track) - 20, bottom: context.getVisualAxis(track) + 20 }) }),
+        });
+        const kinds = (kind: string) => layout.attachments.filter(attachment => attachment.kind === kind).flatMap(attachment => attachment.regions);
+        return { number: kinds("bar-number")[0].y, connector: kinds("voices").find(region => region.line === 1)?.y };
+    };
+    deepStrictEqual(staffed("@adjust(@box(2),dy=30px)"), staffed("@box(2)"));
+    const brace = (dy: number) => staffed(`@adjust(@voices(@voice(2),@voice(4),connect="[2]"),dy=${dy}px)`);
+    deepStrictEqual(brace(30), brace(0));
+    assert(staffed("@adjust(@box(2),dy=-30px)").number < staffed("@box(2)").number - 10, "a box shifted above the staff still pushes the number");
+
     // 单声部行首无连谱号时，小节号错开在首个音符左上方且未闭合小节跨行不重复标号
     const singleLayout = layoutOf('@page(barNumbering="(1)")\nN: 1 2 4 5 | 1 2 3 4 |\n\nN: 1 2 4 5 | 1 2 3 4\n\nN: 1 2 4 5 | 1 2 3 4');
     const singleTexts = singleLayout.attachments.flatMap(att => attachmentCommands(att)).filter(cmd => cmd.kind === "text");
     deepStrictEqual(singleTexts.map(cmd => cmd.text), ["(3)"]);
-    const secondLineNote = singleLayout.hosts.find(host => singleLayout.lineOf(host.node) === 1 && !host.T.isZero())!;
+    const secondLineNote = singleLayout.hosts.find(host => singleLayout.lineOf(host.node) === 1 && !host.node.T.isZero())!;
     assert(singleTexts[0].x < secondLineNote.box.x && singleTexts[0].y < secondLineNote.box.y,
         "single-voice bar numbers must sit to the upper-left of the line");
 
@@ -397,17 +375,17 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     const mvTexts = attachmentCommands(mvAttachment).filter(cmd => cmd.kind === "text");
     deepStrictEqual(mvTexts.map(cmd => cmd.text), ["(3)"]);
     const topName = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.node.mergeKey === -2)!;
-    const topNote = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.T.compare(0) > 0)!;
-    assert(mvAttachment.regions.every(region => region.track === topNote.track),
-        "multi-voice bar numbers must only claim the topmost track");
+    const topNote = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.node.T.compare(0) > 0)!;
+    assert(mvAttachment.regions.every(region => region.y + region.h <= topNote.box.y + 1e-6),
+        "multi-voice bar numbers must sit above the whole system");
     assert(mvTexts[0].x < topNote.box.x && mvTexts[0].x > topName.box.x + topName.box.anchor,
         "multi-voice bar numbers must sit directly above the system connector (连谱号)");
 
     // 后面声部的方括号可能高过首声部的字身，锚点仍取整个括线的顶端
     const tight = layoutOf('@page(barNumbering="1") @set(fontsize=2px) 1 | @br() @voices(@voice(1), @voice(2), connect="[2]", gap=0px)');
-    const name = tight.hosts.find(host => host.ports["bar.number"])!;
+    const [number] = tight.attachments.find(attachment => attachment.kind === "bar-number")!.regions;
     const connector = Math.min(...tight.attachments.find(attachment => attachment.kind === "voices")!.regions.map(region => region.y));
-    assert(name.box.y + name.ports["bar.number"].y <= connector + 1e-9, "bar numbers must clear every bracket of the system");
+    assert(number.y + number.h <= connector + 1e-9, "bar numbers must clear every bracket of the system");
 });
 
 test("分页器按所有行边界分页，强制封页精确复用空间分配", () => {
@@ -476,7 +454,7 @@ L: 甲乙`);
 test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () => {
     expectLayoutError("@stack({1.}, {2 @page() 3})", "E_BREAK_INSIDE_EVENT");
     expectLoweringError("@up({1 @page() 2}, 3)", "E_UP_INVALID_CHILD");
-    expectLayoutError("@grace(3, {1 @page() 2})", "E_GRACE_INVALID_CONTENT");
+    expectLoweringError("@grace(3, {1 @page() 2})", "E_GRACE_INVALID_CONTENT");
     expectLayoutError("@head(center={@page()})", "E_HEAD_INTERNAL_BREAK");
     const overflow = expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
     assert(overflow.span.start === overflow.span.end - 1, "page overflow must point to the unplaceable score content");
@@ -485,4 +463,14 @@ test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () 
     for (const [source, code] of [["1 @page(justify=invalid) 2", "E_EXPR_SYNTAX"], ["1 @page(once=invalid) 2", "E_EXPR_SYNTAX"]]) {
         assert(compileScore(source).diagnostics.some(item => item.code === code), source);
     }
+});
+
+test("行首没有连谱号时，小节号也读它参照的主体：主体后置平移后按最终位置重测，与零描边的框一致", () => {
+    const top = (source: string) => {
+        const [region] = layoutOf(source).attachments.find(item => item.kind === "bar-number")!.regions;
+        return region.y + region.h;
+    };
+    const bare = top(`@page(barNumbering="1") 1 | @br() @adjust(2,dx=-15px,dy=-6px)`);
+    assert(nearly(bare, top(`@page(barNumbering="1") 1 | @br() @adjust(@box(2,stroke=0px),dx=-15px,dy=-6px)`)), String(bare));
+    assert(bare < top(`@page(barNumbering="1") 1 | @br() 2`) - 5, String(bare));
 });

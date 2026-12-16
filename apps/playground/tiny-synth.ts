@@ -70,7 +70,7 @@ function notesOf(plan: PlaybackPlan): ScheduledNote[] {
             programs.set(event.track, event.program);
         } else if (event.kind === "note-on") {
             active.set(event.noteId, {
-                start: performanceTimeToSeconds(plan.events, event.at.toNumber()),
+                start: performanceTimeToSeconds(plan.tempoMap, event.at.toNumber()),
                 end: 0,
                 track: event.track,
                 midi: event.midi,
@@ -82,7 +82,7 @@ function notesOf(plan: PlaybackPlan): ScheduledNote[] {
             const note = active.get(event.noteId);
             if (!note) continue;
             active.delete(event.noteId);
-            note.end = performanceTimeToSeconds(plan.events, event.at.toNumber());
+            note.end = performanceTimeToSeconds(plan.tempoMap, event.at.toNumber());
             notes.push(note);
         }
     }

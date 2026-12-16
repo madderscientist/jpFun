@@ -2,93 +2,79 @@ import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { Extent, Track } from "../lowering/track.js";
 import type { LoweringResult } from "../lowering/types.js";
 import { isLayoutAttachment } from "./types.js";
-import type { HostPainter, LayoutAttachment } from "./types.js";
+import type { AttachmentLayoutContext, HostPainter, LayoutAttachment, LayoutContext } from "./types.js";
 
-/** 附件的画法；附件自身就是默认实现 */
-export type AttachmentPainter = Pick<LayoutAttachment, "prepareHorizontal" | "createGeometry">;
+/**
+ * 附件的画法；附件自身就是默认实现
+ *
+ * 画法整体替换默认画法：附件自己的 reserve、prepareHorizontal 与 reads（如连音线在端点上方的留白、连谱号发布的 system.left）都不再生效，
+ * 要沿用就显式绑定方法；不生成几何的画法（如 {}）即不画这个附件，也不占框架
+ */
+export type AttachmentPainter = Partial<Pick<LayoutAttachment, "reserve" | "prepareHorizontal" | "reads" | "createGeometry">>;
 
 /**
  * 记谱法：一次排版对默认画法的覆盖
  *
  * 节点与附件自身就是默认画法（简谱），未覆盖的部分沿用默认；主体不画的装饰由它的画法从 host.addon 中去掉。
  * 语义（端点、平移、测量顺序、身份）始终留在 lowering 结果上，记谱法只决定怎么画。
- * 工厂每次排版调用一次，闭包就是本轮状态；同一份 lowering 结果可以按不同记谱法各排一次。
+ * 工厂每次排版调用一次，拿到 lowering 结果与本轮上下文（此时还没有主体），闭包就是本轮状态；同一份 lowering 结果可以按不同记谱法各排一次。
+ * 主体画法随排版结果存活，不应捕获本轮状态，它要用的本轮数据放进 context.scratch
  */
 export interface Notation {
     /** 主体画法，undefined 沿用节点；接管复合体时仍经 context.hostOf 为成员建主体，成员的画法同样由这里决定 */
     host?(node: TemporalNodeBase): HostPainter | undefined;
-    /** 附件画法，undefined 沿用附件，null 表示不画；依赖这个附件的查询读到新几何 */
-    relation?(attachment: LayoutAttachment): AttachmentPainter | null | undefined;
-    /** 记谱法自有的附件（谱线、连梁等），先于文档附件测量，后者因此能避让它们 */
+    /** 附件画法，undefined 沿用附件；依赖这个附件的查询读到新几何 */
+    relation?(attachment: LayoutAttachment): AttachmentPainter | undefined;
+    /** 记谱法自有的附件（谱线、连梁等），同一框架里先于文档附件测量，后者因此能避让它们 */
     readonly attachments?: readonly LayoutAttachment[];
-    /** 轨道谱表相对视觉轴的上下沿，供连谱号等跨谱表的附件对齐；undefined 时附件按简谱的单行估计 */
-    staffExtent?(track: Track): Readonly<Extent> | undefined;
+    /** 记谱法自有、叠在文档附件之上的附件（如简谱上方的五线谱），同一框架里在文档附件之后测量 */
+    readonly overlays?: readonly LayoutAttachment[];
+    /**
+     * 声部在谱面行 context.line 上的谱身上下沿（与主体 box 同一坐标系）：连谱号贴齐它，行首小节号落在它之上；本行不为它画谱表时为 undefined，按简谱的单行字身估计
+     * 在附件测量这一行时调用：谱身由记谱法附件定位时（如叠在简谱上方的五线谱），读谱身的附件（读整行的小节号、连谱号）在它之后测量，按它已定的高度给出
+     */
+    staffExtent?(track: Track, context: AttachmentLayoutContext): Readonly<Extent> | undefined;
+    /**
+     * 分组成员是否并入宿主所在的行，缺省各轨各成一行。并入的成员与宿主共用视觉轴，
+     * 每列的左右占用与纵向占用合在一起互相避让；成员自己的分组仍以它为锚由分组排列。
+     * 例如五线谱把同一分部（Track.part）的声部画进一套五线
+     */
+    sameRow?(member: Track): boolean;
 }
 
-export type NotationFactory = (lowering: LoweringResult) => Notation;
+export type NotationFactory = (lowering: LoweringResult, context: LayoutContext) => Notation;
 
-type HookKey = "prepareLayout" | "prepareHorizontal" | "finalizeLayout";
-interface Hook {
-    key: HookKey;
-    run: (...args: any[]) => void;
-    owner?: LayoutAttachment;
-}
-const HOOKS = Symbol("layout.hooks");
-type HookedNode = TemporalNodeBase & { [HOOKS]?: Hook[] };
-
-/**
- * lowering 时给节点的主体追加行为，例如 tie 在端点上方留白
- *
- * 不论本轮由哪种画法负责，钩子都在画法的同名方法之后按登记顺序执行。
- * owner 是登记钩子的附件：钩子属于它的默认画法，记谱法改画或丢弃它时随之失效。
- */
-export function hookHost<K extends HookKey>(node: TemporalNodeBase, key: K, run: NonNullable<HostPainter[K]>, owner?: LayoutAttachment) {
-    ((node as HookedNode)[HOOKS] ??= []).push({ key, run, owner });
-}
+/** 本轮解析好的记谱法 */
+export type BoundNotation = ReturnType<typeof bindNotation>;
 
 /** 解析本轮记谱法；不传工厂时各项都是默认画法 */
-export function bindNotation(lowering: LoweringResult, factory?: NotationFactory) {
-    const notation = factory?.(lowering) ?? {};
-    const declared = lowering.attachments.filter(isLayoutAttachment);
-    const painters = new Map<LayoutAttachment, AttachmentPainter | null>();
-    if (notation.relation) {
-        for (const attachment of declared) {
-            const painter = notation.relation(attachment);
-            if (painter !== undefined && painter !== attachment) painters.set(attachment, painter);
+export function bindNotation(lowering: LoweringResult, context: LayoutContext, factory?: NotationFactory) {
+    const notation = factory?.(lowering, context) ?? {};
+    const rows = new Map<Track, Track>();
+    const rowOf = (track: Track): Track => {
+        let row = rows.get(track);
+        if (!row) {
+            const { parent } = track;
+            // 只有分组成员会并入，倚音私有轨这类不在分组里的子轨是子域的根
+            const merged = parent?.groups.some(group => group.members.includes(track)) && notation.sameRow!(track);
+            rows.set(track, row = merged ? rowOf(parent!) : track);
         }
-    }
-    const drawn = painters.size ? declared.filter(attachment => painters.get(attachment) !== null) : declared;
+        return row;
+    };
 
     return {
-        staffExtent: (track: Track) => notation.staffExtent?.(track),
-        /** 本轮要测量的附件：记谱法自有的在前，丢弃的不在其中 */
-        attachments: notation.attachments ? [...notation.attachments, ...drawn] : drawn,
-        attachmentPainter: (attachment: LayoutAttachment): AttachmentPainter => painters.get(attachment) ?? attachment,
-        hostPainter(node: TemporalNodeBase): HostPainter {
-            // 只为可见节点建主体，它们都实现了 prepareLayout
-            const painter = notation.host?.(node) ?? node as HostPainter;
-            let hooks = (node as HookedNode)[HOOKS];
-            if (hooks && painters.size) hooks = hooks.filter(hook => !hook.owner || !painters.has(hook.owner));
-            return hooks?.length ? withHooks(painter, hooks) : painter;
+        staffExtent: (track: Track, context: AttachmentLayoutContext) => notation.staffExtent?.(track, context),
+        /** 轨道所在的行，以行首轨代表，见 Notation.sameRow */
+        rowOf: notation.sameRow ? rowOf : (track: Track) => track,
+        /** 依登记顺序给出本轮要测量的附件与画法：记谱法自有的、文档的、叠在上方的 */
+        eachAttachment(visit: (attachment: LayoutAttachment, painter: AttachmentPainter) => void) {
+            for (const attachment of notation.attachments ?? []) visit(attachment, attachment);
+            for (const attachment of lowering.attachments) {
+                if (isLayoutAttachment(attachment)) visit(attachment, notation.relation?.(attachment) ?? attachment);
+            }
+            for (const attachment of notation.overlays ?? []) visit(attachment, attachment);
         },
-    };
-}
-
-/** 方法始终在原画法上调用，节点方法里的 this 仍是节点 */
-function withHooks(painter: HostPainter, hooks: readonly Hook[]): HostPainter {
-    const chain = (key: HookKey) => {
-        const method = painter[key] as ((...args: unknown[]) => void) | undefined;
-        const runs = hooks.filter(hook => hook.key === key);
-        return runs.length === 0 ? method?.bind(painter) : (...args: unknown[]) => {
-            method?.apply(painter, args);
-            for (const hook of runs) hook.run(...args);
-        };
-    };
-    return {
-        prepareLayout: chain("prepareLayout")!,
-        finalizeLayout: chain("finalizeLayout"),
-        prepareHorizontal: chain("prepareHorizontal"),
-        onPlaced: painter.onPlaced?.bind(painter),
-        paint: painter.paint?.bind(painter),
+        /** 只为可见节点建主体，它们都实现了 prepareLayout */
+        hostPainter: (node: TemporalNodeBase): HostPainter => notation.host?.(node) ?? node as HostPainter,
     };
 }

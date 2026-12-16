@@ -1,4 +1,5 @@
 import type { PathCommand } from "../../render/types.js";
+import { deepFreeze } from "../../freeze.js";
 
 /** 已按字号固化的四分音符字形 */
 export interface PreparedQuarterNote {
@@ -17,7 +18,7 @@ const WIDTH = 3.864;
 const HEIGHT = 10.88;
 const STEM_LEFT = 3.304;
 
-const QUARTER_NOTE_COMMANDS: readonly PathCommand[] = [
+const QUARTER_NOTE_COMMANDS: readonly PathCommand[] = deepFreeze([
     { op: "M", x: 3.864, y: 8.5 },
     { op: "Q", cx: 3.864, cy: 9.228, x: 3.5, y: 9.76 },
     { op: "Q", cx: 3.136, cy: 10.292, x: 2.555, y: 10.586 },
@@ -31,7 +32,7 @@ const QUARTER_NOTE_COMMANDS: readonly PathCommand[] = [
     { op: "L", x: 3.304, y: 0 },
     { op: "L", x: 3.864, y: 0 },
     { op: "Z" },
-];
+]);
 
 export function prepareQuarterNote(size: number): PreparedQuarterNote {
     const scale = size / GLYPH_EM;

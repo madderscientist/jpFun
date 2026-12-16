@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
 import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../src/functions/temporal.js";
+import type { HorizontalSolver } from "../src/layout/types.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { renderLayoutPagesToSvg } from "../src/render/svg.js";
 import {
@@ -172,4 +173,39 @@ test("labeled rests preserve volta layout and composite wrappers propagate timin
     const secondary = lower("@meter(4,4) @up(1, @rest(2)) -");
     assert(secondary.columns.flat().find(node => named(node, "up"))!.T.equals(1) && secondary.duration.equals(2),
         "a non-host rest must not take over the fold's rhythm");
+});
+
+test("紧排的休止被休止上的长房子撑开，短标签不改变间距", () => {
+    const bars = (source: string) => layoutOf(source).hosts.filter(host => host.node.mergeKey === MERGE_KEY_ANCHOR).map(host => host.box.x);
+    deepStrictEqual(bars("@meter(4,4) | @rest(1)@a | @volta(a,a,1) 1 2 3 4"), bars("@meter(4,4) | @rest(1) | 1 2 3 4"));
+    for (const source of [
+        "@meter(4,4) @box({| @rest(1)@a | @volta(a,a,1,2,3,4,5,6)},padding=5px) 1 2 3 4",
+        "@meter(4,4) | @rest(1)@a | @rest(1)@b | @volta(a,b,1,2,3,4,5,6,7,8,9,10,11) 1 2 3 4",
+    ]) {
+        const layout = layoutOf(source);
+        const house = layout.attachments.find(item => item.kind === "volta")!.regions[0];
+        const [frame] = layout.attachments.find(item => item.kind === "box")?.regions ?? [];
+        const after = layout.hosts.find(host => host.node.kind === "note")!.box;
+        assert(house.x + house.w <= after.x + 1e-6, `${source}: ${house.x + house.w} ${after.x}`);
+        if (frame) assert(frame.x + frame.w <= after.x + 1e-6, `${source}: ${frame.x + frame.w} ${after.x}`);
+    }
+});
+
+test("紧排的间距由框架按自然物理距离锁定，求解算法只决定自由列", () => {
+    // 按时值等比排列的算法：若把紧排段交给它，二十小节的休止会被拉开
+    const proportional: HorizontalSolver = (columns, rows, X) => {
+        for (let c = 0; c < columns.length; c++) {
+            let x = c > 0 ? X[c - 1] + (columns[c][0].time.t.toNumber() - columns[c - 1][0].time.t.toNumber()) * 24 : 0;
+            for (let r = 0; r < rows; r++) x = Math.max(x, c > 0 ? X[c - 1] + columns[c - 1][r].WR + columns[c][r].WL : columns[c][r].WL);
+            X[c] = x;
+        }
+        return true;
+    };
+    const span = (solver?: HorizontalSolver) => {
+        const bars = compileValid("@meter(2,4) | @rest(20,width=80px) |", { solver }).layout.hosts
+            .filter(host => host.node.mergeKey === MERGE_KEY_ANCHOR).map(host => host.box.x);
+        return bars[bars.length - 1] - bars[bars.length - 2];
+    };
+    assert(nearly(span(proportional), span()), `${span(proportional)} ${span()}`);
+    compileValid("@meter(2,4) @box({1 | @rest(20,width=80px) | 2},padding=0px,stroke=0px,width=300px) 3", { solver: proportional });
 });

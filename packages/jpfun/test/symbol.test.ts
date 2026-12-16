@@ -4,8 +4,8 @@ import { deepStrictEqual, strictEqual, throws } from "node:assert/strict";
 import { DEFAULT_VELOCITY, TemporalNodeBase } from "../src/functions/temporal.js";
 import { symbolBounds, type SymbolShape } from "../src/functions/symbol/shape.js";
 import { trSymbol } from "../src/functions/symbol/symbols/tr.js";
-import { symbols, type SymbolDefinition } from "../src/index.js";
-import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
+import { defaultFunctions, SymbolNode, symbols, type SymbolDefinition } from "../src/index.js";
+import { analyzeScoreSyntax, compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { assert, compileValid, expectDiagnostic, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
 
@@ -265,13 +265,7 @@ test("$tocoda 只在回跳之后跳向后方最近的 $coda，且正常绕过回
         "写在回跳点之后的 $tocoda 永远不生效");
 });
 
-test("symbols 支持分包注册、同名覆盖、清空与回退到 core", (t) => {
-    const { register, clear, reset } = symbols;
-    t.after(reset);
-
-    const table = symbols.table;
-    deepStrictEqual([...table.values()], symbols.core);
-
+test("SymbolNode.with 派生自带符号表的函数类：同名覆盖、正则变体、拒绝 g/y，且各次编译互不影响", () => {
     const textSymbol = (name: string, description: string, content = name): SymbolDefinition =>
         ({ name, description, text: { content, fontFamily: "serif" } });
     const diziDieyin: SymbolDefinition = {
@@ -279,48 +273,51 @@ test("symbols 支持分包注册、同名覆盖、清空与回退到 core", (t) 
         emitPlayback: emitter => emitter.affectFollowing(symbols.ornament({ body: [1, 0] })),
     };
     const guitarP = textSymbol("p", "吉他右手拇指");
-    const customTr = textSymbol("tr", "无尾巴颤音覆盖");
     const customFF = textSymbol("ff", "自定义 ff");
+    const guitarFret: SymbolDefinition = {
+        ...textSymbol("guitar.fret", "吉他品位"),
+        pattern: { regex: /^Guitar\.Fret(\d+)$/, resolve: match => textSymbol(`guitar.fret${match[1]}`, "吉他品位", match[1]) },
+    };
 
-    // 非法正则（含 g/y）应在整批写入前拦截，不破坏既有符号表或 pattern
+    const Guitar = SymbolNode.with([...symbols.core, diziDieyin, guitarP, customFF, guitarFret]);
+    const Dizi = SymbolNode.with([diziDieyin]);
+    const functionsOf = (Symbol: typeof SymbolNode) => [...defaultFunctions.filter(f => f !== SymbolNode), Symbol];
+    const guitar = functionsOf(Guitar), dizi = functionsOf(Dizi);
+    const nodeWith = (source: string, functions = defaultFunctions) => lowerScore(source, { functions }).ast.content[0];
+    const notesWith = (source: string, functions = defaultFunctions) =>
+        playedNotes(compilePlayback(lowerScore(source, { functions }).lowering));
+    const strictWith = (source: string, functions = defaultFunctions) =>
+        expectDiagnostic(() => lowerScore(`@set(strict=true) ${source}`, { functions }), "E_UNKNOWN_SYMBOL");
+
+    strictEqual(Object.keys(Guitar.table).length, symbols.core.length + 3, "同名定义覆盖而不追加，ff 原本只由正则生成");
+    strictEqual(Guitar.table.p, guitarP);
+    deepStrictEqual(Object.keys(Dizi.table), ["dizi.dy"], "符号表恰由给定定义构成");
+    deepStrictEqual(Object.values(SymbolNode.table), symbols.core);
+    assert(Object.isFrozen(SymbolNode.table) && Object.isFrozen(SymbolNode.table.tr) && Object.isFrozen(symbols.core[0].shapes),
+        "内置符号表与定义不能原地修改，只能派生");
+    assert(Guitar.def.details.includes("`$dizi.dy`") && !SymbolNode.def.details.includes("`$dizi.dy`"),
+        "函数文档列出各自的符号表");
+
+    for (let round = 0; round < 2; round++) {
+        deepStrictEqual(notesWith("1 ^ $FF 2 ^ $fff", guitar).map(note => note.velocity), [DEFAULT_VELOCITY, 126],
+            "精确名称优先于正则，且只覆盖这一档");
+        strictEqual(notesWith("$p 1", guitar)[0].velocity, DEFAULT_VELOCITY, "被覆盖后的 $p 不再有内置力度语义");
+        strictEqual(notesWith("1 ^ $dizi.dy", guitar).map(note => note.midi).join(" "), "62 60");
+        const fret = nodeWith("$GUITAR.FRET12", guitar);
+        assert(fret instanceof Guitar && fret.definition?.name === "guitar.fret12", "正则忽略大小写并由 resolve 构造变体");
+        strictEqual(nodeWith("$tr+++", guitar).toString("$tr+++"), "@symbol(tr+++)", "保留的内置正则继续生效");
+
+        strictEqual(notesWith("1 ^ $dizi.dy", dizi).map(note => note.midi).join(" "), "62 60");
+        for (const name of ["p", "tr", "tr+++", "ff"]) strictWith(`$${name}`, dizi);
+
+        strictWith("$dizi.dy");
+        strictWith("$guitar.fret12");
+        assert(notesWith("$p 1")[0].velocity < DEFAULT_VELOCITY, "默认函数列表仍使用内置 $p");
+        strictEqual(notesWith("1 ^ $ff")[0].velocity, 112, "默认函数列表仍使用内置力度正则");
+    }
+
     for (const regex of [/^tr(\++)/g, /^tr(\++)/y]) {
-        throws(() => register(diziDieyin, {
-            name: "tr",
-            description: "非法正则",
-            pattern: { regex, resolve: () => customTr },
-        }), Error);
-        expectDiagnostic(() => parse("@set(strict=true) $dizi.dy"), "E_UNKNOWN_SYMBOL");
-        strictEqual(parse("$tr").content[0].toString("$tr"), "@symbol(tr)");
-        strictEqual(parse("$tr+++").content[0].toString("$tr+++"), "@symbol(tr+++)", "批次失败不应破坏原有 tr pattern");
+        throws(() => SymbolNode.with([diziDieyin, { name: "tr", description: "非法正则", pattern: { regex, resolve: () => trSymbol } }]),
+            /must not use g or y flags: tr/);
     }
-
-    register(diziDieyin, guitarP, customTr, customFF);
-    strictEqual(symbols.table, table);
-    strictEqual(table.get("dizi.dy"), diziDieyin);
-    strictEqual(table.get("p"), guitarP);
-    strictEqual(table.size, symbols.core.length + 2);
-    deepStrictEqual(playedNotes(compilePlayback(compileValid("1 ^ $FF 2 ^ $fff").lowering)).map(note => note.velocity),
-        [DEFAULT_VELOCITY, 126], "精确注册优先于正则，且只覆盖这一档");
-    strictEqual(midisOf("1 ^ $dizi.dy"), "62 60", "新注册符号应支持 symbols.ornament 播放展开");
-
-    const pNode = parse("$p").content[0];
-    assert("definition" in pNode && pNode.definition === guitarP, "同名注册应覆盖内置 $p");
-    strictEqual(notesOf("$p 1")[0].velocity, DEFAULT_VELOCITY, "被覆盖后的 $p 不再触发内置弱记号力度");
-
-    for (const name of ["pp", "ppp", "pppp", "tr+++"]) {
-        expectDiagnostic(() => parse(`@set(strict=true) $${name}`), "E_UNKNOWN_SYMBOL");
-    }
-
-    clear();
-    strictEqual(table.size, 0);
-    expectDiagnostic(() => parse("@set(strict=true) $p"), "E_UNKNOWN_SYMBOL");
-    expectDiagnostic(() => parse("@set(strict=true) $dizi.dy"), "E_UNKNOWN_SYMBOL");
-
-    reset();
-    deepStrictEqual([...table.values()], symbols.core);
-    expectDiagnostic(() => parse("@set(strict=true) $dizi.dy"), "E_UNKNOWN_SYMBOL");
-    strictEqual(parse("$tr+++").content[0].toString("$tr+++"), "@symbol(tr+++)", "reset 后内置正则变体应恢复");
-    compileValid("@set(strict=true) 1 ^ $wheel 2 ^ $harmonic $tenuto $marcato $staccato $turn $iturn");
-    assert(notesOf("$p 1")[0].velocity < DEFAULT_VELOCITY, "reset 后内置 $p 力度语义应恢复");
-    strictEqual(notesOf("1 ^ $ff")[0].velocity, 112, "reset 应恢复正则力度");
 });

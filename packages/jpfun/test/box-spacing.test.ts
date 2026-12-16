@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
+import { sizeOf } from "../src/functions/temporal.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { assert, compileValid, expectLayoutError, layoutContext, nearly } from "./helpers.js";
 
@@ -21,7 +22,7 @@ test("box 的上下留白在 up 和 down 内参与成员间距", () => {
             assert(host, source);
             const frame = frames(result.layout).at(-1);
             assert(frame, source);
-            const gap = host.size * 0.12;
+            const gap = sizeOf(node) * 0.12;
             assert(side === "up"
                 ? frame.y + frame.h <= host.box.y - gap + 1e-6
                 : frame.y >= host.box.y + host.box.h + gap - 1e-6, source);
@@ -105,20 +106,20 @@ test("box 的后置平移不被占用重排抵消，也不移动邻轨", () => {
     }
 });
 
-test("多个内层框共用最低轨占用，各原始轨的多行歌词只排列一次", () => {
+test("各轨的多行歌词排在本轨内容与框之下，下方的轨让出空间", () => {
     const { layout } = compileValid(
         '@voice(@stack(@box({1 2},padding=4px),@box({3 4},padding=15px)),Lead,"la la la la",Row="ho ho ho ho")',
     );
-    const notes = layout.hosts.filter(node => node.box.h > 0);
-    const lowest = notes.reduce((left, right) =>
-        left.box.y + left.box.visualAxis > right.box.y + right.box.visualAxis ? left : right);
-    const lyrics = layout.attachments.find(item => item.layer === "foreground" && item.regions.length);
-    assert(lyrics, "lyrics must be measured");
-    assert(lyrics.regions.every(region => region.track === lowest.track), "the lowest track owns the lyric occupancy");
-    const [first, second, third, fourth, fifth, , seventh] = lyrics.regions;
-    assert(nearly(first.y, second.y) && nearly(third.y, fourth.y), "notes on the same track share a baseline");
-    assert(fifth.y > first.y && seventh.y > third.y, "each original track keeps its lyric row order");
-    assert(first.y >= seventh.y + seventh.h || third.y >= fifth.y + fifth.h, "the complete lyric blocks do not overlap");
+    const [lower, upper] = frames(layout);
+    const [above, below] = layout.attachments.filter(item => item.kind === "lyrics")
+        .sort((left, right) => left.regions[0].y - right.regions[0].y).map(item => item.regions);
+    assert(above.length === 4 && below.length === 5, "each track draws its own words; the row name follows the voice name");
+    for (const [first, second, third, fourth] of [above, below]) {
+        assert(nearly(first.y, second.y) && nearly(third.y, fourth.y), "words of a row share a baseline");
+        assert(third.y > first.y, "lyric rows keep their order");
+    }
+    assert(above.every(region => region.y >= upper.y + upper.h && region.y + region.h <= lower.y), "upper lyrics sit between the rows");
+    assert(below.every(region => region.y >= lower.y + lower.h), "lower lyrics sit below their frame");
 });
 
 test("歌词不把 voice 作用域外的框当成自己的避让对象", () => {

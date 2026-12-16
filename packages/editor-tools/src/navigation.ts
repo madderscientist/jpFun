@@ -120,7 +120,7 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         for (let index = first; index < last; index++) {
             for (const node of columns[index]) {
                 const host = layout.hostOf(node);
-                if (!host || host.T.isZero() || (host.box.w <= 0 && host.box.h <= 0)) continue;
+                if (!host || host.node.T.isZero() || (host.box.w <= 0 && host.box.h <= 0)) continue;
                 left = Math.min(left, host.box.x);
                 right = Math.max(right, host.box.x + host.box.w);
                 layoutLine = layout.lineOf(node);

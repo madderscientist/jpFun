@@ -4,6 +4,7 @@ import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js"
 import type { LayoutDecorationHandler } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
+import { sizeOf } from "../temporal.js";
 
 const DOT_FUNC_NAME = "dot";
 const DOT_ADDON_KEY = functionAddonKey(DOT_FUNC_NAME);
@@ -91,8 +92,9 @@ export class DotNode extends ASTFunctionNode {
         const count = Math.max(0, Math.floor(Number(value) || 0));
         if (count === 0) return null;
 
-        const radius = host.size * 0.075;
-        const gap = host.size * 0.12;
+        const size = sizeOf(host.node);
+        const radius = size * 0.075;
+        const gap = size * 0.12;
         const anchor = host.ports["dot"] ?? {
             x: host.box.w,
             y: host.box.visualAxis,

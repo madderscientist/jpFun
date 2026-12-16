@@ -3,7 +3,6 @@ import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "./noteName.js";
 import type { GrammarCallNodeTyped, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecoration, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
-import { getLayoutBounds } from "../../layout/host.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "./accidentals.js";
 import type { LoweringResult } from "../../lowering/types.js";
@@ -336,13 +335,13 @@ class NoteTemporalNode extends TemporalNodeBase {
         this.name = ast.name;
         this.acc = ast.acc;
         this.octave = ast.octave + ast.jeOctaveOffset;
-        this.numberStyle = {
+        this.numberStyle = Object.freeze({
             fontSize: ast.size,
             fontFamily: ast.font,
             fontWeight: ast.weight,
             textAlign: "center",
             fill: ast.color,
-        };
+        });
     }
 
     override prepareLayout(host: LayoutHost<NoteLayout>, context: LayoutPrepareContext) {
@@ -373,6 +372,10 @@ class NoteTemporalNode extends TemporalNodeBase {
             y: mainMetrics.h * 0.64,
         };
 
+        ports["lyric"] = { x: box.anchor, y: box.h };
+        // 连音线接在数字上方，有高八度点时由点的位置改写
+        ports["tie.top"] = { x: box.anchor, y: -size * 0.1 };
+
         const dotCount = Math.abs(this.octave);
         if (dotCount === 0) return;
         const above = this.octave > 0;
@@ -389,7 +392,10 @@ class NoteTemporalNode extends TemporalNodeBase {
                 order: 100,
                 gap: dotGap,
                 height,
-                place: (y: number) => { dotY = y; },
+                place: (y: number) => {
+                    dotY = y;
+                    if (above) ports["tie.top"] = { x: box.anchor, y: y - size * 0.1 };
+                },
             },
             paint: painter => {
                 // 每列八度点共用一个装饰，上方从靠近数字的位置向外绘制
@@ -405,12 +411,6 @@ class NoteTemporalNode extends TemporalNodeBase {
             },
         };
         host.decorations.push(dots);
-    }
-
-    override finalizeLayout(host: LayoutHost) {
-        const { box, ports } = host;
-        ports["lyric"] = { x: box.anchor, y: box.h };
-        ports["tie.top"] = { x: box.anchor, y: getLayoutBounds(host, true).y - box.y - this.ast.size * 0.1 };
     }
 
     override paint({ box, data }: LayoutHost<NoteLayout>, painter: Painter) {

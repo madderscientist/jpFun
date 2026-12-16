@@ -2,7 +2,7 @@ import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan,
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
-import type { HorizontalLineView, LayoutHost } from "../../layout/types.js";
+import type { LineView, LayoutHost } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 
 export class BarNode extends ASTFunctionNode {
@@ -102,7 +102,7 @@ class BarTemporalNode extends TemporalNodeBase {
     /**
      * 给 bar 两侧的相邻元素增加 mu，避免被压缩到一起
      */
-    override prepareHorizontal(_host: LayoutHost, line: HorizontalLineView) {
+    override prepareHorizontal(_host: LayoutHost, line: LineView) {
         // 被包装时由外层主体代表本小节线
         const root = this.rootHost;
         const run = line.trackRuns.get(root.track);
@@ -125,7 +125,7 @@ class BarTemporalNode extends TemporalNodeBase {
 
     override prepareLayout(host: LayoutHost<BarLayout>) {
         // 由于有最小时长，因此设置alpha依然有效
-        host.springConfig = { alpha_L: 128, alpha_R: 128 };
+        host.springConfig.alpha_L = host.springConfig.alpha_R = 128;
         const { type, size } = this.ast;
         const { box } = host;
         const lines: BarLayout["lines"] = [];

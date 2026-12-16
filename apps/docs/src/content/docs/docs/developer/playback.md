@@ -17,7 +17,7 @@ Playback 从 `LoweringResult` 编译播放计划。它与 Layout 使用相同的
 
 记谱时间与演奏时间均使用精确的 `Fraction` 表示。反复使同一记谱位置对应多次演奏访问；Tempo 决定 QN 到秒的换算，不改变事件的 QN 位置。
 
-`scoreMap` 记录演奏时间到记谱时间的分段映射，供播放进度关联原谱。`secondsToScoreTime(plan, seconds)` 先按速度换算，再映射回记谱位置；输入限制在计划时长内，不向谱面之外外推。
+`scoreMap` 记录演奏时间到记谱时间的分段映射，供播放进度关联原谱。`tempoMap` 是沿最终 Tempo 事件积分得到的分段速度表，每点记录演奏位置（QN）、对应秒数和此后的 BPM；`performanceTimeToSeconds(tempoMap, qn)` 与 `secondsToPerformanceTime(tempoMap, seconds)` 据此互换，负值按 0 处理，超出计划终点时按最后速度外推，空表按默认 120 BPM 换算。`secondsToScoreTime(plan, seconds)` 先按速度换算，再映射回记谱位置；输入限制在计划时长内，不向谱面之外外推。
 
 ## 计划与设备的边界
 
@@ -38,6 +38,7 @@ compilePlayback(lowering, options?): PlaybackPlan
 | --- | --- |
 | `events` | 按演奏时间排序的定时事件 |
 | `scoreMap` | 演奏位置到原谱位置的映射 |
+| `tempoMap` | 演奏位置与秒数互换的分段速度表 |
 | `tracks` | 最终实际发声的轨道 |
 | `performanceDuration` | 展开后的总演奏时值，单位 QN |
 | `durationSeconds` | 结合 Tempo 后的总秒数 |

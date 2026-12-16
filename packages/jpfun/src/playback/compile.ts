@@ -14,7 +14,7 @@ import { performanceTimeToSeconds } from "./time.js";
 import type {
     PlaybackControl,
     PlaybackColumnOf,
-    PlaybackCursor, PlaybackFlow,
+    PlaybackCursor, PlaybackEvent, PlaybackFlow,
     PlaybackFlowHook,
     PlaybackHook,
     PlaybackHookContext,
@@ -27,6 +27,7 @@ import type {
     PlaybackSpanInput,
     PlaybackSystemSnapshot,
     PlaybackSystemState,
+    PlaybackTempoPoint,
     PlaybackTransform,
     PlaybackTransformContext,
 } from "./types.js";
@@ -182,6 +183,20 @@ function linearizeColumns(lowering: LoweringResult, diagnostics: Diagnostic[], m
         previousMissing = missing;
     }
     return order;
+}
+
+/** 沿最终 tempo 事件积分出分段速度表，供 QN 与秒互换；同一演奏时刻以最后一个速度为准 */
+function buildTempoMap(events: readonly PlaybackEvent[]): PlaybackTempoPoint[] {
+    const tempoMap: PlaybackTempoPoint[] = [{ performance: 0, seconds: 0, bpm: DEFAULT_BPM }];
+    for (const event of events) {
+        if (event.kind !== "tempo") continue;
+        const last = tempoMap[tempoMap.length - 1];
+        const performance = Math.max(last.performance, event.at.toNumber());
+        const point = { performance, seconds: last.seconds + (performance - last.performance) * 60 / last.bpm, bpm: event.bpm };
+        if (performance === last.performance) tempoMap[tempoMap.length - 1] = point;
+        else tempoMap.push(point);
+    }
+    return tempoMap;
 }
 
 /**
@@ -649,12 +664,14 @@ function buildPlaybackPlan(lowering: LoweringResult, maxFlowSteps: number, diagn
     const eventEnd = finalEvents.at(-1)?.at;
     if (eventEnd && eventEnd.compare(performanceEnd) > 0) performanceEnd.copyFrom(eventEnd);
     // 秒数是最终 Tempo 事件对 performance QN 的积分，绝不反向改写事件时间
+    const tempoMap = buildTempoMap(output.events);
     return {
         events: output.events,
         scoreMap,
+        tempoMap,
         tracks: output.tracks,
         performanceDuration: performanceEnd,
-        durationSeconds: performanceTimeToSeconds(output.events, performanceEnd.toNumber()),
+        durationSeconds: performanceTimeToSeconds(tempoMap, performanceEnd.toNumber()),
         diagnostics,
     };
 }

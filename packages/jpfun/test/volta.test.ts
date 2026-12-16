@@ -4,7 +4,7 @@ import { deepStrictEqual } from "node:assert/strict";
 import { getLayoutBounds } from "../src/layout/host.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { secondsToScoreTime, scoreTimeToSeconds } from "../src/playback/time.js";
-import { assert, attachmentCommands, layoutOf, lower, nearly, playedNotes } from "./helpers.js";
+import { assert, attachmentCommands, expectLayoutError, layoutContext, layoutOf, lower, nearly, playedNotes } from "./helpers.js";
 /** 用相对 C4 的半音数（C4 记作 1）表示演奏序列，断言失败时比 MIDI 号好读 */
 function played(source: string) {
     return playedNotes(compilePlayback(lower(source)))
@@ -207,7 +207,7 @@ test("跨谱面行时逐行补满，只有真正的首尾下折", () => {
     const lines = attachmentCommands(house).filter(command => command.kind === "line");
     const horizontal = lines.filter(command => nearly(command.y1, command.y2));
     const hostsOn = (line: number) => layout.hosts.filter(host => layout.lineOf(host.node) === line);
-    const firstTimedOn = (line: number) => hostsOn(line).find(host => !host.T.isZero())!;
+    const firstTimedOn = (line: number) => hostsOn(line).find(host => !host.node.T.isZero())!;
     const visualRightOn = (line: number) => Math.max(...hostsOn(line).map(host => host.box.x + host.box.w));
     assert(nearly(horizontal[0].x2, visualRightOn(0)) && nearly(horizontal[1].x2, visualRightOn(1)),
         "跨行首段和中间段应止于各自系统的视觉最右边");
@@ -226,6 +226,12 @@ test("跨谱面行时逐行补满，只有真正的首尾下折", () => {
         "空白中间行仍应回退到完整内容区宽度");
     assert(outer.regions[1].y + outer.regions[1].h <= inner.regions[1].y + 1e-6,
         "the later house must clear the earlier house on a line without hosts");
+
+    // 跨轨的连音线在中间行只挂在一行上，先写的它在这一行与房子按书写顺序避让
+    const crossing = layoutOf(`1@a @br() 3@x 4@y @br() @stack(5,6@b) @tie(a,b,height=18px) @volta(x,y,1)`).attachments;
+    const tie = crossing.find(item => item.kind === "tie")!.regions.find(region => region.line === 1)!;
+    const [roof] = crossing.find(item => item.kind === "volta")!.regions;
+    assert(roof.y + roof.h <= tie.y + 1e-6, "the house must clear the tie continuing through its line");
 });
 
 test("房子端点横移越过另一端时仍产生有效边界", () => {
@@ -255,8 +261,7 @@ N: 45
         .map(host => host.box.y));
     const lastLineTop = horizontalsOf(house).at(-1)!;
     assert(lastLineTop.y1 < lineTop, "跨行房子应画在 voices 全部主体的上方");
-    const firstTimedHost = layout.hosts.find(host => layout.lineOf(host.node) === lastRegion.line
-        && host.track === lastRegion.track && !host.T.isZero())!;
+    const firstTimedHost = layout.hosts.find(host => host.node.ast.sourceSpan.start === source.indexOf("2@y"))!;
     assert(nearly(lastLineTop.x1, firstTimedHost.box.x),
         "跨行房子的续行入口应跳过声部名，从本轨首个正时值主体起笔");
 
@@ -343,4 +348,68 @@ test("房子画出上方括线、两端下折和遍数标签", () => {
     deepStrictEqual(labelsOf(layout.attachments[1]).map(command => command.text), ["2."]);
     const shared = layoutOf(`|: 1 2@a :| :| 3@b || @volta(a, a, 1, 2) @volta(b, b, 3)`);
     deepStrictEqual(labelsOf(shared.attachments[0]).map(command => command.text), ["1.2."], "共用房子的标签应把遍数依次写出");
+});
+
+test("范围占用计入主体留白，括线越过加宽的框", () => {
+    const layout = layoutOf("1@a @box(@adjust(2,dl=18px,dt=20px)) 3@b @volta(a,b,1,2,3)");
+    const frame = layout.attachments.find(item => item.kind === "box")!.regions[0];
+    const house = layout.attachments.find(item => item.kind === "volta")!.regions[0];
+    assert(house.x + house.w > frame.x, "样例须让括线与框横向重叠");
+    assert(house.y + house.h <= frame.y + 1e-6, "括线必须位于框之上");
+});
+test("跨节点的房子容下自己的标签，单节点的标签报给主体：包住它的框都不划过邻音", () => {
+    for (const source of [
+        "0 @box({1@a @volta(a,a,1,2)}) 3",
+        "0/// @box({1///@a @volta(a,a,1,2,3,4)}, padding=10px) 3///",
+        "0/// @box({1///@a @ottava(a,a,15)}, padding=10px) 3///",
+        "0 @box({@stack(1@a,2@b) @volta(a,b,1,2)}) 3",
+        "0 @box({1@a 2@b @volta(a,b,1,2,3,4)}) 3",
+        "0 @box({1@a 2@b | @volta(a,b,1,2,3,4,5,6)}) 3",
+        "0 @box({@voices(@voice(1@a), @voice(2 3@b)) @volta(a, b, 1)}, width=60px, stroke=0px) 4",
+        // 单节点的标签在准备时就报给单主体框；右端按真实端点的元素让出
+        "0 @box({1@a @volta(a,a,1,2)}, width=33px, stroke=0px) 3",
+        "0 @box({1@a @ottava(a,a,2)}, padding=12px) 3",
+        "0 @box({@stack(1,{2@a 3@b}) @volta(a,b,1)}, width=95px, stroke=0px) 3",
+    ]) {
+        const layout = layoutOf(source);
+        const frames = layout.attachments.filter(item => item.kind === "box").map(item => item.regions[0]);
+        const [mark] = layout.attachments.find(item => item.kind === "volta" || item.kind === "ottava")!.regions;
+        const next = layout.hosts[layout.hosts.length - 1].box;
+        for (const frame of frames) {
+            assert(mark.x >= frame.x - 1e-6 && mark.x + mark.w <= frame.x + frame.w + 1e-6 && frame.x + frame.w <= next.x + 1e-6,
+                `${source}: ${mark.x} ${mark.x + mark.w} ${frame.x} ${frame.x + frame.w} ${next.x}`);
+        }
+    }
+    // 套框：内框连同它报出的标签都在外框之内
+    const nested = layoutOf("0 @box({1@a @box({2@b @volta(b,b,1,2)}, padding=5px)}, width=95px, stroke=0px) 3");
+    const [inner, outer] = nested.attachments.filter(item => item.kind === "box").map(item => item.regions[0]);
+    assert(inner.x + inner.w <= outer.x + outer.w + 1e-6, `${inner.x + inner.w} ${outer.x + outer.w}`);
+    expectLayoutError("0 @box({1@a @volta(a,a,1,2,3,4)}, width=30px, stroke=0px) 3", "E_BOX_WIDTH_TOO_SMALL");
+    // 不画的标号（复合体自己排列的成员不占列）不撑开框，也不撑开复合体
+    for (const mark of ["@volta(a,a,1,2)", "@ottava(a,a,2)"]) {
+        const box = (source: string) => layoutOf(source).attachments.find(item => item.kind === "box")!.regions[0];
+        const plain = box("@up(@box({1@a}, padding=5px), 4)");
+        assert(nearly(box(`@up(@box({1@a ${mark}}, padding=5px), 4)`).w, plain.w), mark);
+    }
+});
+test("跨列括线的标号落在两端钩的内沿之间", () => {
+    for (const source of [
+        "1@a 2@b @volta(a,b,1,2,3,4)", "1@a 2@b | @volta(b,a,1,2,3,4,5,6)", "@set(fontsize=3.2px) 1@a 2@b @volta(a,b,1,2)",
+        "@tuplet({1 2//////////},2)", "1@a 2@b @set(fontsize=48px) @ottava(a,b,2)",
+    ]) {
+        const commands = attachmentCommands(layoutOf(source).attachments.find(item => ["volta", "tuplet", "ottava"].includes(item.kind!))!);
+        const text = commands.find(command => command.kind === "text")!;
+        const hooks = commands.flatMap(command => command.kind === "line" && command.x1 === command.x2 ? [{ x: command.x1, half: (command.style?.strokeWidth ?? 1) / 2 }] : []);
+        if (text.kind !== "text") continue;
+        const w = layoutContext.textMeasurer.measureText(text.text, text.style).w;
+        const left = text.style.textAlign === "center" ? text.x - w / 2 : text.x;
+        const end = hooks.reduce((a, b) => a.x > b.x ? a : b);
+        assert(left + w <= end.x - end.half + 1e-6, `${source}: ${left + w} ${end.x - end.half}`);
+        const start = hooks.reduce((a, b) => a.x < b.x ? a : b);
+        if (hooks.length > 1) assert(left >= start.x + start.half - 1e-6, `${source}: ${left} ${start.x + start.half}`);
+    }
+});
+test("倚音块里的反复房子照常绘制", () => {
+    const houses = layoutOf(`@grace(1, {2@a 3@b @volta(a,b,1)})`).attachments.filter(item => item.kind === "volta").flatMap(item => item.regions);
+    assert(houses.length === 1 && houses[0].w > 0, "块内的房子必须画出");
 });

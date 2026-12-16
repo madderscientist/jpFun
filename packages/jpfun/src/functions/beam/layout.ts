@@ -3,12 +3,12 @@ import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { SourceSpan } from "../../parser/types.js";
 import type { Painter } from "../../render/types.js";
 import type {
-    HorizontalLineView,
     LayoutAttachment,
     LayoutHost,
     LayoutRegion,
-    LayoutPrepareContext,
+    LayoutContext,
     AttachmentLayoutContext,
+    LineView,
 } from "../../layout/types.js";
 import type { LoweringAttachment } from "../../lowering/types.js";
 import {
@@ -52,27 +52,24 @@ export class BeamLayoutAttachment implements LayoutAttachment {
         this.strokeWidth = divLineWidth(this.fontSize);
     }
 
-    /**
-     * 显式连梁只连同轨、同行的相邻主体（可跨小节线）；div 生成的连梁不能跨行。
-     * 同一 beam 组内直接相邻的元素使用更短的自然弹簧间距
-     */
-    prepareHorizontal(lines: HorizontalLineView[], { lineOf }: LayoutPrepareContext) {
+    /** 显式连梁只连同轨、同行的相邻主体（可跨小节线），div 生成的连梁不能跨行；直接相邻的元素使用更短的自然弹簧间距 */
+    prepareHorizontal(lines: readonly LineView[], { lineOf }: LayoutContext) {
         let left: TemporalNodeBase | undefined;
         for (const node of this.endPoints) {
             if (!node.visual) continue;
             if (left) {
-                const line = lineOf(left);
-                const index = lines[line].trackIndexOf(left);
-                const run = lines[line].trackRuns.get(left.track);
+                const line = lines[lineOf(left)];
+                const index = line.trackIndexOf(left);
+                const run = line.trackRuns.get(left.track);
                 if (this.explicit) {
                     let next = index + 1;
-                    while (run?.[next]?.node.mergeKey === MERGE_KEY_ANCHOR && run[next].T.isZero()) next++;
+                    while (run?.[next]?.node.mergeKey === MERGE_KEY_ANCHOR && run[next].node.T.isZero()) next++;
                     if (index < 0 || (left.mergeKey === MERGE_KEY_ANCHOR && left.T.isZero()) || run?.[next]?.node !== node) throw new ErrorDiagnostic(
                         "E_NON_ADJACENT_BEAM",
                         "@beam 的端点必须按时间顺序连接同一轨道、同一谱面行中的相邻可见元素（可跨小节线）",
                         this.sourceSpan,
                     );
-                } else if (lineOf(node) !== line) throw new ErrorDiagnostic(
+                } else if (lineOf(node) !== line.index) throw new ErrorDiagnostic(
                     "E_DIV_CROSS_LINE",
                     "@div 内连成一组的减时线不能跨越谱面行",
                     this.sourceSpan,
@@ -86,10 +83,10 @@ export class BeamLayoutAttachment implements LayoutAttachment {
         }
     }
 
-    createGeometry({ lineOf, hostOf }: AttachmentLayoutContext) {
+    createGeometry({ hostOf }: AttachmentLayoutContext) {
         const available = this.endPoints.filter(node => node.visual).map(hostOf);
         const regions: LayoutRegion[] = [];
-        if (available.length >= 2) this.collectRegions(available, lineOf(available[0].node), regions);
+        if (available.length >= 2) this.collectRegions(available, regions);
         return {
             regions,
             paint(painter: Painter) {
@@ -100,7 +97,7 @@ export class BeamLayoutAttachment implements LayoutAttachment {
         };
     }
 
-    private collectRegions(available: LayoutHost[], line: number, regions: LayoutRegion[]) {
+    private collectRegions(available: LayoutHost[], regions: LayoutRegion[]) {
         // 后置平移可能改变视觉顺序；同 x 时保留第一个起点、最后一个终点。
         const connect = (from: number, to: number, level?: number) => {
             const port = level === undefined ? undefined : divLinePortName(level, "left");
@@ -122,7 +119,6 @@ export class BeamLayoutAttachment implements LayoutAttachment {
             regions.push({
                 x: Math.min(startX, endX), y: y - this.strokeWidth / 2,
                 w: Math.abs(endX - startX), h: this.strokeWidth,
-                line, track: first.track,
             });
         };
         for (const { level, from, to } of divLineRuns(available)) connect(from, to, level);

@@ -1,24 +1,14 @@
 import { Diagnostic } from "../diagnostic.js";
-import type { Extent, Track } from "../lowering/track.js";
-import type { TemporalNodeBase } from "../functions/temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../functions/temporal.js";
 import type { LoweringResult } from "../lowering/types.js";
-import { createHost, getLayoutBounds, prepareLayoutHost, unionLayoutBoxes } from "./host.js";
+import { createHost, isSettled, localBounds, movesOf, placeHost } from "./host.js";
 import { alignHorizontalBars, prepareHorizontalLine } from "./horizontal.js";
-import {
-    attachmentContext,
-    collectDisplaced,
-    isDisplaced,
-    placeAndMeasure,
-    type AttachmentDomain,
-    type BaseAttachmentContext,
-    type Overhangs,
-} from "./measure.js";
+import { createMeasurement } from "./measure.js";
 import { bindNotation, type NotationFactory } from "./notation.js";
-import { paginateLayoutLines, PageLayoutError, splitLayoutLines, type DocumentLayoutPage } from "./page.js";
-import { liftInto } from "./range.js";
+import { paginateLayoutLines, PageLayoutError, placePageNumbers, splitLayoutLines, type DocumentLayoutPage } from "./page.js";
 import { createSubdomains } from "./subdomain.js";
-import type { HorizontalSolver, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
-import { measureHostExtents, solveVerticalAxes } from "./vertical.js";
+import type { HorizontalSolver, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, LineView, PlacedAttachment, Rect, Scratch } from "./types.js";
+import type { VerticalSolution } from "./vertical.js";
 
 export interface DocumentLayoutOptions {
     horizontalOnly?: boolean | "natural"; // 只做横排，natural 不施加页宽约束
@@ -48,78 +38,106 @@ export function layoutDocument(
     resources: LayoutResources,
     options: DocumentLayoutOptions = {},
 ): DocumentLayoutResult {
-    const { hostPainter, attachmentPainter, staffExtent, attachments: layoutAttachments } = bindNotation(result, options.notation);
+    const { lines, lineOf } = splitLayoutLines(result);
     const hosts = new Map<TemporalNodeBase, LayoutHost>();
-    let prepared = false;
-    const hostOf = (node: TemporalNodeBase) => {
-        let host = hosts.get(node);
-        if (!host) {
-            // 准备阶段之后的新主体没有尺寸，几何会静默落在原点
-            if (prepared) throw new Error(`Layout host requested for unprepared node "${node.kind}"`);
-            hosts.set(node, host = createHost(node, hostPainter(node)));
-        }
-        return host;
-    };
     const diagnostics = [...result.diagnostics];
     const scratches = new Map<object, unknown>();
     const scratch: Scratch = <T>(owner: object, init: () => T) => {
         if (!scratches.has(owner)) scratches.set(owner, init());
         return scratches.get(owner) as T;
     };
-    const { lines, lineOf } = splitLayoutLines(result, hostOf);
-    const lift = liftInto(result.rootTrack);
-    const displaced = collectDisplaced(result);
-    // 子域在主体准备时就排版完毕；它认领的附件保留块内几何，随块平移
-    const subdomains = createSubdomains(layoutAttachments, displaced, attachmentPainter);
-    const context: LayoutPrepareContext = {
-        ...resources,
+    // 准备主体之外的一切只读本轮：主体只由画法在准备时新建，几何不会静默落在原点
+    const query: LayoutContext = {
+        textMeasurer: resources.textMeasurer,
+        decorationHandlers: resources.decorationHandlers,
         lineOf,
-        hostOf,
+        hostOf(node) {
+            const host = hosts.get(node);
+            if (!host || !isSettled(host)) throw new Error(`Layout host requested for unprepared node "${node.kind}"`);
+            return host;
+        },
         scratch,
-        staffExtent,
-        solver: options.solver,
-        layoutSubdomain: (owner, columns, root, attachments) => subdomains.layout(context, owner, columns, root, attachments),
     };
+    const notation = bindNotation(result, query, options.notation);
+    const { hostPainter, rowOf } = notation;
+    /** 声明了后置平移的主体 */
+    const displaced: LayoutHost[] = [];
+    const create = (node: TemporalNodeBase) => {
+        const host = createHost(node, hostPainter(node));
+        hosts.set(node, host);
+        if (movesOf(node).length) displaced.push(host);
+        return host;
+    };
+    /** 画法为成员新建的主体：只为本份 lowering 的可见节点，别份文档的节点在 lineOf 处报错 */
+    const adopted: LayoutHost[] = [];
+    const adopt = (node: TemporalNodeBase) => {
+        if (!node.visual) throw new Error(`Layout host requested for invisible node "${node.kind}"`);
+        lineOf(node);
+        const host = create(node);
+        adopted.push(host);
+        return host;
+    };
+    /** 准备画法交来的主体；line 是它占列的谱面行（子域），复合体自己排列的成员没有 */
+    const prepare = (host: LayoutHost, line?: LineView) => {
+        if (hosts.get(host.node) !== host) throw new Error("Layout host is not created by this layout");
+        return measurement.prepareHost(host, context, line);
+    };
+    // 子域在主体准备时定尺寸，排好的块随复合体放置；它认领的附件与正文的一起平移、绘制
+    const context: LayoutPrepareContext = {
+        ...query,
+        hostOf: node => hosts.get(node) ?? adopt(node),
+        prepareHost: host => prepare(host),
+        layoutSubdomain: (owner, columns, root, attachments) => subdomain(context, owner, columns, root, attachments),
+    };
+    const measurement = createMeasurement(query, notation, displaced);
+    const subdomain = createSubdomains(notation, measurement, prepare, options.solver);
 
-    // 1. 准备可见主体的固有尺寸与装饰尺寸
+    // 1. 列拓扑在准备之前就已确定；准备可见主体的固有尺寸与装饰尺寸
+    const lineColumns = lines.map(line => line.columns.map(column => column.map(create)));
+    const horizontal = lineColumns.map((columns, index) => prepareHorizontalLine(columns, index, rowOf));
+    const views = horizontal.map(line => line.view);
     const lineHosts: LayoutHost[][] = [];
     const visible: LayoutHost[] = [];
-    for (const line of lines) {
+    for (const view of views) {
         const hosts: LayoutHost[] = [];
-        for (const column of line.columns) {
+        for (const column of view.columns) {
             for (const host of column) {
-                prepareLayoutHost(host, context);
+                measurement.prepareHost(host, context, view);
                 hosts.push(host);
                 visible.push(host);
             }
         }
         lineHosts.push(hosts);
     }
-    prepared = true;
-    const documentAttachments = layoutAttachments.filter(attachment => !subdomains.claimed(attachment));
+    // 画法建了却既没准备也没被摆放的主体没有几何，不算参与排版
+    for (const host of adopted) if (!isSettled(host)) hosts.delete(host.node);
 
     // 2. 横向弹簧布局，得到 box.x；两个显式页首之间的行共用版心宽度并对齐小节线
-    const horizontal = lines.map((line, index) => prepareHorizontalLine(line.columns, index, context));
-    const views = horizontal.map(line => line.view);
-    for (const attachment of documentAttachments) attachmentPainter(attachment).prepareHorizontal?.(views, context);
+    // 子域已认领的附件之外都归正文
+    const size = measurement.prepareDomain({ lines: views, root: result.rootTrack, pageOfLine: i => lines[i].config });
+    const finish: (() => void)[] = [];
     if (options.horizontalOnly === "natural") {
-        for (const line of horizontal) line.layout(Infinity);
+        for (const line of horizontal) finish.push(...line.layout(Infinity, options.solver).finish);
     } else {
         for (let start = 0, end; start < lines.length; start = end) {
             for (end = start + 1; end < lines.length && !lines[end].pageStart; end++);
             const page = lines[start].config;
             const width = page.width - page.marginLeft - page.marginRight;
-            const regions = horizontal.slice(start, end).map(line => line.layout(width, page.fillRatio));
+            const regions = horizontal.slice(start, end).map(line => line.layout(width, options.solver, page.fillRatio));
             alignHorizontalBars(views.slice(start, end), regions, width);
             for (let i = start; i < end; i++) {
                 for (const host of lineHosts[i]) host.box.x += page.marginLeft;
             }
+            for (const region of regions) finish.push(...region.finish);
         }
     }
+    for (const then of finish) then();
+    // 主体先落在各自的行轴上
+    for (const host of visible) placeHost(host, 0);
     if (options.horizontalOnly) {
         return {
             diagnostics,
-            hostOf: node => hosts.get(node),
+            hostOf: hosts.get.bind(hosts),
             hosts: visible,
             attachments: [],
             bounds: { x: 0, y: 0, w: 0, h: 0 },
@@ -129,82 +147,58 @@ export function layoutDocument(
         };
     }
 
-    // 3. 纵向：主体占用在重排间不变，附件越出的部分由 reserved 逐行追加
-    const hostExtents = lineHosts.map(hosts => measureHostExtents(hosts));
-    const domain: AttachmentDomain = { hostExtents: i => hostExtents[i], views, lift, painterOf: attachmentPainter };
-    let pages: DocumentLayoutPage[] = [];
-    const measureLine = (i: number, extra?: Map<Track, Extent>) => {
-        const line = lines[i];
-        const solved = solveVerticalAxes(hostExtents[i], result.rootTrack, scratch, extra);
-        // 行顶高出主旋律上沿（基线 - 半字高）的外扩先借用行距，再保留 minGap
+    // 3. 纵向：逐行沿 Track 树由内向外排轨并给附件定尺寸，再分页、放置（子域块随复合体）、施加后置平移、按定尺寸的顺序绘制
+    /** 行顶高出主旋律上沿（基线 - 半字高）的外扩先借用行距，再保留 minGap */
+    const gapOf = (i: number, { axes }: VerticalSolution) => {
         let top = Infinity;
-        for (const host of lineHosts[i]) {
-            top = Math.min(top, (solved.axes.get(host.track) ?? 0) - host.size / 2);
+        for (const [track, run] of views[i].trackRuns) {
+            const axis = axes.get(track) ?? 0;
+            for (const { node } of run) top = Math.min(top, axis - sizeOf(node) / 2);
         }
-        const { gap = 0, minGap = 0 } = line.breakBefore ?? {};
-        return { ...solved, gap: Math.max(gap - (top < Infinity ? Math.max(0, top) : 0), Math.min(gap, minGap)) };
+        const { gap = 0, minGap = 0 } = lines[i].breakBefore ?? {};
+        return Math.max(gap - (top < Infinity ? Math.max(0, top) : 0), Math.min(gap, minGap));
     };
-    const rows = lines.map((_, i) => measureLine(i));
-    const placeVertically = (reserved: Overhangs): BaseAttachmentContext => {
-        // reserved 是稀疏数组，forEach 只重算有附件预留的行
-        reserved.forEach((extra, i) => { rows[i] = measureLine(i, extra); });
-        let lineTops: number[];
-        try {
-            ({ pages, lineTops } = paginateLayoutLines(lines, i => rows[i]));
-        } catch (error) {
-            if (!(error instanceof PageLayoutError)) throw error;
-            // 用溢出的元素的 span 构成 Error
-            let start = Infinity;
-            let end = -Infinity;
-            for (const { node } of lineHosts[error.line] ?? []) {
-                start = Math.min(start, node.ast.sourceSpan.start);
-                end = Math.max(end, node.ast.sourceSpan.end);
-            }
-            if (Number.isFinite(start)) {
-                throw Diagnostic.error.PageOverflow(
-                    error.requiredHeight,
-                    error.availableHeight,
-                    { start, end },
-                );
-            }
-            throw error;
+    const { solutions, place } = size();
+    let paginated: ReturnType<typeof paginateLayoutLines>;
+    try {
+        paginated = paginateLayoutLines(lines, i => ({ height: solutions[i].height, gap: gapOf(i, solutions[i]) }));
+    } catch (error) {
+        if (!(error instanceof PageLayoutError)) throw error;
+        // 用溢出的元素的 span 构成 Error
+        let start = Infinity;
+        let end = -Infinity;
+        for (const { node } of lineHosts[error.line] ?? []) {
+            start = Math.min(start, node.ast.sourceSpan.start);
+            end = Math.max(end, node.ast.sourceSpan.end);
         }
-        const visualAxisOf = (line: number, track: Track) => lineTops[line] + (rows[line].axes.get(track) ?? 0);
-        lineHosts.forEach((hosts, i) => {
-            for (const host of hosts) {
-                host.box.y = visualAxisOf(i, host.track) - host.box.visualAxis;
-                host.painter.onPlaced?.(host);
-            }
-        });
-        return attachmentContext(context, domain, { pageOfLine: i => lines[i].config, pages }, visualAxisOf);
-    };
-
-    // 4. 放置并测量正文 attachment，有新增占用才重排，最后施加后置平移
-    // 正文的作用域是全文：子域认领的附件有平移时，正文依赖它也只能读布局快照
-    const displacement = { hosts: displaced.map(hostOf), layoutOnly: displaced.length > 0 || layoutAttachments.some(isDisplaced) };
-    const { items } = placeAndMeasure(domain, placeVertically, documentAttachments, subdomains.lookup, displacement);
-    let next = 0;
-    const attachments = layoutAttachments.map<PlacedAttachment>(attachment => {
-        const { geometry } = subdomains.lookup(attachment) ?? items[next++];
-        return {
-            kind: attachment.kind,
-            regions: geometry.regions,
-            layer: attachment.layer,
-            sourceSpan: attachment.sourceSpan,
-            paint(painter) { geometry.paint(painter); },
-        };
-    });
+        if (Number.isFinite(start)) throw Diagnostic.error.PageOverflow(error.requiredHeight, error.availableHeight, { start, end });
+        throw error;
+    }
+    const { pages, lineTops } = paginated;
+    place(lineTops);
+    const attachments = measurement.finish();
+    const pageNumbers = placePageNumbers(lines, pages, resources.textMeasurer);
+    if (pageNumbers) attachments.push(pageNumbers);
 
     // 最终画布只使用排版盒，不追踪盒外悬挂图形
-    const boxes = pages.map(page => page.bounds);
-    for (const host of visible) boxes.push(getLayoutBounds(host));
-    for (const attachment of attachments) for (const region of attachment.regions) boxes.push(region);
-    const bounds: Rect = { x: 0, y: 0, w: 0, h: 0 };
-    unionLayoutBoxes(bounds, boxes);
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    const include = (x: number, y: number, w: number, h: number) => {
+        if (x < left) left = x;
+        if (y < top) top = y;
+        if (x + w > right) right = x + w;
+        if (y + h > bottom) bottom = y + h;
+    };
+    for (const { bounds: { x, y, w, h } } of pages) include(x, y, w, h);
+    for (const host of visible) {
+        const { x, y, w, h } = localBounds(host);
+        include(host.box.x + x, host.box.y + y, w, h);
+    }
+    for (const attachment of attachments) for (const { x, y, w, h } of attachment.regions) include(x, y, w, h);
+    const bounds: Rect = left < Infinity ? { x: left, y: top, w: right - left, h: bottom - top } : { x: 0, y: 0, w: 0, h: 0 };
 
     return {
         diagnostics,
-        hostOf: node => hosts.get(node),
+        hostOf: hosts.get.bind(hosts),
         hosts: visible,
         attachments,
         bounds,

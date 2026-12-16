@@ -488,15 +488,13 @@ export function applyScoreEditAction(
         }
 
         case "reflow-lines": {
-            const edits = reflowLineBreaks(source, compiled, {
-                barsPerLine: action.barsPerLine,
-                textMeasurer: action.textMeasurer,
-            });
+            const { type, barsPerLine, ...compileOptions } = action;
+            const edits = reflowLineBreaks(source, compiled, { ...compileOptions, barsPerLine });
             let nextSpan: SourceSpan | null = target ? target.span : null;
             let next: ScoreEditResult["next"];
             if (target && edits.length > 0) {
                 const nextSource = applySourceEditsToText(source, edits);
-                const nextCompiled = compileScore(nextSource, { textMeasurer: action.textMeasurer });
+                const nextCompiled = compileScore(nextSource, compileOptions);
                 const nextIndex = createScoreEditIndex(nextSource, nextCompiled);
                 next = { compiled: nextCompiled, index: nextIndex };
                 const findNth = <T>(oldList: readonly T[], newList: readonly T[], pred: (item: T) => boolean) => {

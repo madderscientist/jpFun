@@ -2,8 +2,9 @@ import { test } from "node:test";
 import { deepStrictEqual } from "node:assert/strict";
 import { DIV_ADDON_KEY, divLineWidth } from "../src/functions/div/index.js";
 import { GraceTemporal } from "../src/functions/grace/index.js";
+import { sizeOf } from "../src/functions/temporal.js";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
-import { getLayoutBounds } from "../src/layout/host.js";
+import { getLayoutBounds, reserveHost } from "../src/layout/host.js";
 import type { LayoutHost } from "../src/layout/types.js";
 import { assert, compileValid, layoutContext, lower, nearly, recordCommands } from "./helpers.js";
 
@@ -38,17 +39,17 @@ test("above 和 below 由内向外排列，纯留白不进入内容边界", () =
         host.decorations.push(
             { above: { order: 100, gap: 1, height: 4, place: y => positions.push(y) }, paint() {} },
             { above: { order: 0, gap: 2, height: 3, place: y => positions.push(y) }, paint() {} },
-            { above: { order: Infinity, height: 8 } },
             { below: { order: 0, gap: 1, height: 3, place: y => positions.push(y) }, paint() {} },
-            { below: { order: Infinity, height: 5 } },
         );
+        reserveHost(host, { top: 30, bottom: 40 });
     });
     const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
     deepStrictEqual(positions, [-5, -10, 23]);
     const content = getLayoutBounds(host, true);
     const occupied = getLayoutBounds(host);
+    const axis = host.box.y + host.box.visualAxis;
     assert(nearly(content.y, host.box.y - 10) && nearly(content.h, 36), "only painted slots extend content");
-    assert(nearly(occupied.y, host.box.y - 18) && nearly(occupied.h, 49), "both sides include pure spacing");
+    assert(nearly(occupied.y, axis - 30) && nearly(occupied.y + occupied.h, axis + 40), "both sides reach the reserved distance from the axis");
     positions.length = 0;
     const again = layoutDocument(lowered, layoutContext).hostOf(node)!;
     deepStrictEqual(positions, [-5, -10, 23]);
@@ -83,7 +84,6 @@ test("无减时线的下八度点贴近数字，有减时线时保留避让间�
                 }
                 const lastDot = dots.at(-1)!;
                 assert(nearly(host.box.y + host.box.h, lastDot.cy + lastDot.r), "the note box must end at its last dot");
-                assert(nearly(host.ports["lyric"].y, host.box.h), "lyrics must follow the updated note height");
             }
             assert(nearly(firstDotTops[1] - firstDotTops[0], size * 0.08 + divLineWidth(size)),
                 "the first div line must visibly move lower-octave dots away from the number");
@@ -135,25 +135,26 @@ test("宿主可以提供下方装饰起点，上方排列与主体绘制位置�
         const commands = recordCommands(layout);
         deepStrictEqual(positions, [-3, 20]);
         const number = commands.find(command => command.kind === "text");
-        assert(number?.kind === "text" && nearly(number.y - host.box.y, host.size * 0.8),
+        assert(number?.kind === "text" && nearly(number.y - host.box.y, sizeOf(node) * 0.8),
             "the decoration origin must not shift the number baseline");
     }
 });
 
-test("下方装饰起点不吞掉纯留白，留白始终包围完整内容", () => {
+test("纯留白是到视觉轴的最小距离：始终包围完整内容，不受下方装饰起点影响", () => {
     for (const source of ["1", "1,", "1/", "1,/"]) {
-        let padded = false;
+        let reach = 0;
         const { lowered, node } = decorate(source, host => {
-            if (padded) host.decorations.push({ below: { order: Infinity, height: 5 } });
+            if (reach) reserveHost(host, { bottom: reach });
         });
         const plain = layoutDocument(lowered, layoutContext).hostOf(node)!;
-        const contentHeight = getLayoutBounds(plain, true).h;
-        const occupiedHeight = getLayoutBounds(plain).h;
-        padded = true;
-        for (let pass = 0; pass < 2; pass++) {
+        const content = getLayoutBounds(plain, true);
+        const occupied = getLayoutBounds(plain);
+        for (reach of [1, 60]) for (let pass = 0; pass < 2; pass++) {
             const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
-            assert(nearly(getLayoutBounds(host, true).h, contentHeight), "pure spacing must not change content height");
-            assert(nearly(getLayoutBounds(host).h, occupiedHeight + 5), `${source}: the full padding must be reserved`);
+            const bottom = Math.max(occupied.y + occupied.h, host.box.y + host.box.visualAxis + reach);
+            deepStrictEqual(getLayoutBounds(host, true), content, "pure spacing must not change content");
+            const bounds = getLayoutBounds(host);
+            assert(nearly(bounds.y, occupied.y) && nearly(bounds.y + bounds.h, bottom), `${source}: reserve ${reach} reaches max(content, axis + reach)`);
         }
     }
 });
@@ -164,6 +165,18 @@ test("下方装饰保留负 gap 的既有占高，不能额外补回正文高度
     });
     const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
     assert(nearly(host.box.h, 21) && nearly(getLayoutBounds(host).h, 21), "negative gaps preserve legacy height");
+    // 负 gap 退回的游标不能吞掉前一个装饰的下沿
+    const positions: number[] = [];
+    const stacked = decorate(TEXT_HOST, host => {
+        host.decorations.push(
+            { below: { order: 0, gap: 0, height: 10, place: y => positions.push(y) }, paint() {} },
+            { below: { order: 1, gap: -8, height: 1, place: y => positions.push(y) }, paint() {} },
+        );
+    });
+    deepStrictEqual(positions, []);
+    const overlapped = layoutDocument(stacked.lowered, layoutContext).hostOf(stacked.node)!;
+    deepStrictEqual(positions, [22, 24]);
+    assert(nearly(overlapped.box.h, 32), "the box must keep the lowest placed decoration");
 });
 
 test("上下装饰独立排序，但绘制仍保留注册顺序", () => {
@@ -191,29 +204,20 @@ test("上下装饰独立排序，但绘制仍保留注册顺序", () => {
 });
 
 test("上方负间距越过正文时，两侧仍独立排列并保留各自边界", () => {
-    for (const [paintAbove, gap, height, contentHeight] of [
-        [true, 0, 3, 30],
-        [true, -20, 1, 30],
-        [false, -20, 1, 3],
-    ] as const) {
+    for (const [gap, height] of [[0, 3], [-20, 1]] as const) {
         const positions: number[] = [];
         const { lowered, node } = decorate(TEXT_HOST, host => {
             host.decorations.push(
-                {
-                    above: { order: 0, gap: -30, height: 4, place: y => positions.push(y) },
-                    ...(paintAbove && { paint() {} }),
-                },
+                { above: { order: 0, gap: -30, height: 4, place: y => positions.push(y) }, paint() {} },
                 { below: { order: 0, gap, height, place: y => positions.push(y) }, paint() {} },
             );
         });
         const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
         deepStrictEqual(positions, [26, 22 + gap]);
         assert(nearly(getLayoutBounds(host).h, 30), "occupied bounds contain both sides");
-        assert(nearly(getLayoutBounds(host, true).h, contentHeight), "pure above spacing is excluded from content");
-        assert(nearly(host.box.h, contentHeight), "negative below gaps retain cursor height unless above content extends it");
+        assert(nearly(host.box.h, 30), "negative below gaps retain cursor height unless above content extends it");
     }
 });
-
 test("倚音钩线使用内容下沿，不包含下方纯留白", () => {
     for (const source of ["2>1", "1<2"]) {
         const lowered = lower(source);
@@ -225,8 +229,8 @@ test("倚音钩线使用内容下沿，不包含下方纯留白", () => {
             prepare.call(grace, host, context);
             host.decorations.push(
                 { above: { order: 0, height: 8 }, paint() {} },
-                { below: { order: Infinity, height: 15 } },
             );
+            reserveHost(host, { bottom: 40 });
         };
         const result = layoutDocument(lowered, layoutContext);
         const host = result.hostOf(grace)!;
@@ -238,6 +242,6 @@ test("倚音钩线使用内容下沿，不包含下方纯留白", () => {
         assert(start.op === "M", "the hook starts with a move");
         assert(nearly(content.y + content.h, host.box.y + host.box.h), "content bottom is the box bottom");
         assert(nearly(start.y, content.y + content.h), "the hook uses the content bottom");
-        assert(nearly(occupied.y + occupied.h - start.y, 15), "pure spacing stays outside the hook");
+        assert(nearly(occupied.y + occupied.h, host.box.y + host.box.visualAxis + 40) && start.y < occupied.y + occupied.h - 1, "pure spacing stays outside the hook");
     }
 });

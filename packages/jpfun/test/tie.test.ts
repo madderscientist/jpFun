@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
-import type { TemporalNodeBase } from "../src/functions/temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
 import type { PlacedAttachment } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import type { PathCommand } from "../src/render/types.js";
@@ -205,7 +205,7 @@ test("短行跨行连音线的首尾段最短时只有起落弧", () => {
     const firstLineRight = Math.max(...layout.hosts
         .filter(object => layout.lineOf(object.node) === 0)
         .map(object => object.box.x + object.box.w));
-    const curveWidth = layout.hosts[0].size * 0.45 * 1.2;
+    const curveWidth = sizeOf(layout.hosts[0].node) * 0.45 * 1.2;
     const [opening, closing] = [0, 1].map(line => layout.attachments[0].regions.find(region => region.line === line));
     assert(opening && opening.x + opening.w >= firstLineRight,
         "a short opening tie segment must cover its system's actual content edge");
@@ -258,10 +258,14 @@ test("连音线可以跨行与跨轨，首尾弧从端点固定抬高", () => {
     const compactTieBox = compactCrossTrackTie.attachments[0].regions[0];
     assert(compactCrossTrackTie.pages.length === 1 && compactTieBox.y >= 10 - 1e-6 && compactTieBox.y + compactTieBox.h <= 140 + 1e-6,
         "a cross-track tie must not duplicate its height across tracks and must stay inside the page content area");
+
+    // 逆序端点的弧途经另一端点所在的行，那一行同时有别的轨上的落弧与途经的水平段
+    const reversed = layoutOf("1@a @br() @stack(2,3@b) @br() 4@c @tie(a,c,b)").attachments[0].regions;
+    assert(reversed.filter(region => region.line === 1).length === 2, "途经行同时画出水平段与落弧");
 });
 
-test("跨轨连音线只占用主体上方，不撑开两条轨之间的间距", () => {
-    // 弧的下半截属于另一条轨；若整段都记给较高的那条轨，两支之间的空档会被重复计入
+test("跨轨连音线在两轨的公共框架里测量，不撑开两条轨之间的间距", () => {
+    // 弧的下半截经过另一条轨；在公共框架里测量时两轨的相对位置已定，弧只撑开整体外沿
     const measure = (source: string) => {
         const [lower, upper] = layoutOf(source).hosts;
         return { gap: lower.box.y - upper.box.y, top: upper.box.y };
@@ -280,6 +284,12 @@ test("跨越空谱面行的连音线只占自己的带宽", () => {
         .sort((left, right) => left.y - right.y);
     assert(middle.length === 2 && nearly(middle[1].y - middle[0].y, middle[0].h),
         "a tie crossing empty systems must draw one band per system and reserve only that band");
+
+    // 起点轨在中间行没有内容时，水平段挂到有内容的上级轨之上
+    const absent = layoutOf(`@stack(1,2@a) @br(gap=0px) 3 @br() 4@b @tie(a,b)`);
+    const band = absent.attachments[0].regions.find(region => region.line === 1)!;
+    const note = absent.hosts.find(host => absent.lineOf(host.node) === 1)!;
+    assert(band.y + band.h <= note.box.y + 1e-6, "the continuation must hang above the middle system's content");
 });
 
 test("跨页连音线每个逻辑系统一段，几何保持有限", () => {
@@ -299,7 +309,7 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
     const plain = layoutOf(`1 2 3 4 @br() 1 2 3 4`);
     const line0Bottom = plain.hosts[0].box.y + plain.hosts[0].box.h;
     const line1Axis = (layout: typeof plain) => {
-        const node = layout.hosts.find(item => layout.lineOf(item.node) === 1 && !item.T.isZero())!;
+        const node = layout.hosts.find(item => layout.lineOf(item.node) === 1 && !item.node.T.isZero())!;
         return node.box.y + node.box.visualAxis;
     };
     for (const source of [
@@ -316,7 +326,7 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
         [`@set(br.gap=1em, br.minGap=0.8em)\nN: 1 2 3\n\nN: 1 2 3^4`, 18 * 0.8],
     ] as const) {
         const layout = layoutOf(source);
-        const top = Math.min(...layout.hosts.filter(n => layout.lineOf(n.node) === 1 && !n.T.isZero()).map(n => n.box.y));
+        const top = Math.min(...layout.hosts.filter(n => layout.lineOf(n.node) === 1 && !n.node.T.isZero()).map(n => n.box.y));
         assert(nearly(top - line0Bottom, minGap), `${source} must keep ${minGap}px minGap`);
     }
     assert(nearly(layoutOf(`1 2 3 4 @br() 1@a 2@b 3 4 @tie(a,b,height=30px)`).attachments[0].regions[0].y - line0Bottom, 7.2),

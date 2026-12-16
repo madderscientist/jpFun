@@ -70,7 +70,7 @@ class DashTemporalNode extends TemporalNodeBase {
         this.mergeKey = MERGE_KEY_DEFAULT;
     }
 
-    override prepareLayout({ box }: LayoutHost, context: LayoutPrepareContext) {
+    override prepareLayout({ box, ports }: LayoutHost, context: LayoutPrepareContext) {
         const { size, font, weight } = this.ast;
         // dash 与数字音符共享盒宽、视觉中心和完整字号高度，线在盒内居中
         // 线本身位于数字视觉中心，不使用极小的 glyph 高度作为轨道高度
@@ -83,9 +83,6 @@ class DashTemporalNode extends TemporalNodeBase {
         box.h = size;
         box.anchor = box.w / 2;
         box.visualAxis = size * 0.5;
-    }
-
-    override finalizeLayout({ box, ports }: LayoutHost) {
         ports["lyric"] = { x: box.anchor, y: box.h };
     }
 

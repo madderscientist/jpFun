@@ -207,6 +207,15 @@ export interface PlaybackScorePoint {
     readonly score: Fraction;
 }
 
+/** 分段速度积分表的一点：从该演奏位置起按 bpm 匀速前进，直到下一点 */
+export interface PlaybackTempoPoint {
+    /** 速度生效的演奏位置，单位 QN */
+    readonly performance: number;
+    /** 该演奏位置对应的播放秒数 */
+    readonly seconds: number;
+    readonly bpm: number;
+}
+
 /**
  * 完整且可查询的演奏计划
  *
@@ -218,6 +227,8 @@ export interface PlaybackPlan {
     /** 按演奏时间升序；同刻依次为 tempo、time-signature、program-change、note-off、note-on */
     readonly events: readonly PlaybackEvent[];
     readonly scoreMap: readonly PlaybackScorePoint[];
+    /** 由最终 tempo 事件积分得到，按演奏位置与秒数同时升序；首点位于演奏位置 0 */
+    readonly tempoMap: readonly PlaybackTempoPoint[];
     /** 最终至少含一个 NoteOn 的原始 Track；事件 track 是此数组的索引 */
     readonly tracks: readonly Track[];
     readonly performanceDuration: Fraction;

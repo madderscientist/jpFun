@@ -1,6 +1,6 @@
 import { ASTBraceNode, type BuiltinFunction } from "./functions/ASTtypes.js";
 import { defaultFunctions } from "./functions/default.js";
-import { createLayoutPrepareContext } from "./layout/default.js";
+import { createLayoutResources } from "./layout/default.js";
 import {
     layoutDocument,
     type DocumentLayoutOptions,
@@ -15,7 +15,7 @@ import { collectSyntax } from "./parser/syntax.js";
 import type { TextMeasurer } from "./render/types.js";
 
 export interface LowerScoreOptions {
-    functions?: BuiltinFunction[];    // 替换默认函数注册表
+    functions?: readonly BuiltinFunction[];    // 替换默认函数注册表
     variables?: Record<string, any>;
 }
 
@@ -62,7 +62,7 @@ export function compileScore(
     { functions = defaultFunctions, variables, textMeasurer, ...layoutOptions }: CompileScoreOptions = {},
 ): CompileScoreResult {
     const result = lowerScore(source, { functions, variables });
-    const context = createLayoutPrepareContext(functions, { textMeasurer });
+    const context = createLayoutResources(functions, { textMeasurer });
     return {
         ...result,
         layout: Diagnostic.capture(result.diagnostics,

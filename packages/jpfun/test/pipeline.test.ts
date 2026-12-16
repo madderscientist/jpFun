@@ -55,7 +55,7 @@ test("compileScore forwards root variables without mutating the input", () => {
 test("desugaring preserves wrappers, typed defaults and tie endpoints", () => {
     for (const source of [
         "N: @box({1 2}, padding=2px, stroke=2px, width=80px)",
-        "N: @adjust({1 2}, dx=2px, dy=-1px, dw=3px, dh=4px)",
+        "N: @adjust({1 2}, dx=2px, dy=-1px, dl=1px, dr=2px, dt=1px, db=4px)",
         "N: @set(fontsize=30, text.size=0.5em) 1 2",
         "N: 1@a 1@b @tie(a,b,height=12px)",
         "N: 1 1 @tie(height=12px)",
@@ -88,11 +88,11 @@ test("多声部跨行乐谱的轨道、歌词与连音线", () => {
 @tie(a,b)`);
     assert(compiled.layout.lineCount === 2, "the integration score must contain two systems");
     assert(
-        new Set(compiled.layout.hosts.map(host => host.track)).size === 4,
+        new Set(compiled.layout.hosts.map(host => host.node.track)).size === 4,
         "the integration score must contain three voice lanes plus one temporary stack lane",
     );
     assert(
-        !compiled.layout.hosts.some(host => host.track === compiled.lowering.rootTrack),
+        !compiled.layout.hosts.some(host => host.node.track === compiled.lowering.rootTrack),
         "no voice may reuse the empty host track of a voices block",
     );
     const commands = recordCommands(compiled.layout);

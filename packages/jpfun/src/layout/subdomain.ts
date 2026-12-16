@@ -1,149 +1,73 @@
-import type { Track } from "../lowering/track.js";
 import type { TemporalNodeBase } from "../functions/temporal.js";
+import type { Track } from "../lowering/track.js";
 import type { LoweringAttachment } from "../lowering/types.js";
-import { placeLocalLine, prepareLocalLine } from "./horizontal.js";
-import {
-    attachmentContext,
-    isDisplaced,
-    placeAndMeasure,
-    translateGeometry,
-    type AttachmentDomain,
-    type AttachmentItem,
-    type AttachmentLookup,
-} from "./measure.js";
-import { DEFAULT_PAGE_CONFIG } from "./page.js";
-import { liftInto } from "./range.js";
-import { isLayoutAttachment } from "./types.js";
-import type {
-    AttachmentGeometry,
-    HorizontalLineView,
-    LayoutAttachment,
-    LayoutHost,
-    LayoutPoint,
-    LayoutPrepareContext,
-    SubdomainLayout,
-} from "./types.js";
-import { measureHostExtents, solveVerticalAxes, type VerticalSolution } from "./vertical.js";
+import { createHost, placeHost } from "./host.js";
+import { prepareHorizontalLine } from "./horizontal.js";
+import type { createMeasurement } from "./measure.js";
+import type { BoundNotation } from "./notation.js";
+import { DEFAULT_PAGE_CONFIG, type PageConfig } from "./page.js";
+import type { HorizontalSolver, HostPainter, LayoutHost, LayoutPrepareContext, LineView } from "./types.js";
 
-/** 块内测得的几何及当时参照成员的位置 */
-interface BlockSnapshot {
-    geometry: AttachmentGeometry;
-    position: LayoutPoint;
-}
-
-/** 子域附件随块平移，块的位移由参照成员的当前位置与快照之差给出 */
-interface SubdomainItem {
-    reference: LayoutHost;
-    paint: BlockSnapshot;
-    /** 占用测量使用布局位置下的快照；没有后置平移时与 paint 相同 */
-    layout: BlockSnapshot;
-}
+/** 块只排列成员，成员由复合体绘制 */
+const BLOCK: HostPainter = Object.freeze({ prepareLayout() {} });
 
 /**
  * 本轮的子域调度：复合体准备主体时调用 layout 排好内部块
  *
  * 内容附件跟随声明位置，关系附件跟随端点；内层子域先准备，因此先认领。
- * 认领的附件保留块内几何，外层经 lookup 取得随块平移后的结果。
+ * 认领的附件在块内定尺寸，之后与正文一起放置、平移与绘制。
  */
 export function createSubdomains(
-    attachments: readonly LayoutAttachment[],
-    displaced: readonly TemporalNodeBase[],
-    painterOf: AttachmentDomain["painterOf"],
+    notation: BoundNotation,
+    measurement: ReturnType<typeof createMeasurement>,
+    prepare: (host: LayoutHost, line: LineView) => number,
+    solver?: HorizontalSolver,
 ) {
-    const order = new Map(attachments.map((attachment, index) => [attachment, index]));
-    const relations = groupRelations(attachments);
-    const items = new Map<LayoutAttachment, SubdomainItem>();
-    // 块内（含内层块）有平移的复合体：外层可能依赖它的附件，也要分开测量布局与绘制
-    const displacedBlocks: TemporalNodeBase[] = [];
-    const lookup: AttachmentLookup = (attachment, layoutOnly = false) => {
-        const item = items.get(attachment);
-        return item && moveSubdomainItem(item, layoutOnly);
-    };
+    const { rowOf } = notation;
 
-    function layout(
+    return function layout(
         context: LayoutPrepareContext,
         owner: TemporalNodeBase,
         columns: readonly (readonly LayoutHost[])[],
         root: Track,
         declared: readonly LoweringAttachment[],
-    ): SubdomainLayout {
-        const line = prepareLocalLine(columns, context);
+    ): LayoutHost {
         const members = columns.flat();
-        const memberSet = new Set(members.map(member => member.node));
-        const within = (node: TemporalNodeBase) => {
-            for (let host: TemporalNodeBase | undefined = node; host && host !== owner; host = host.foldedInto) {
-                if (memberSet.has(host)) return true;
-            }
-            return false;
-        };
-        // 被记谱法丢弃的附件不在 order 中
-        const own = declared.filter(isLayoutAttachment).filter(attachment => !attachment.endPoints?.length && order.has(attachment));
-        for (const relation of relations.get(owner) ?? []) {
-            if (!items.has(relation) && relation.endPoints!.every(within)) own.push(relation);
-        }
-        own.sort((left, right) => order.get(left)! - order.get(right)!);
-        const nodes = displaced.filter(within);
-        const layoutOnly = nodes.length > 0 || own.some(isDisplaced) || displacedBlocks.some(within);
-        if (layoutOnly) displacedBlocks.push(owner);
-
-        // 按正文规则排版：沿 root 的 Track 树求轴放置，按登记顺序测量附件，按需重排，最后施加块内的后置平移
+        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), rowOf, true);
         const { view } = line;
-        const views: HorizontalLineView[] = [];
-        views[view.index] = view;
-        for (const attachment of own) painterOf(attachment).prepareHorizontal?.(views, context);
-        const width = placeLocalLine(line);
-        const extents = measureHostExtents(members);
-        const domain: AttachmentDomain = { hostExtents: i => i === view.index ? extents : undefined, views, lift: liftInto(root), painterOf };
-        // 放置时写入的块内布局位置，不含后置平移
-        const positions = members.map(member => ({ x: member.box.x, y: 0 }));
-        let solved!: VerticalSolution;
-        const localPage = { ...DEFAULT_PAGE_CONFIG, width, marginLeft: 0, marginRight: 0 };
-        const blockContext = attachmentContext(context, domain, { pageOfLine: () => localPage, pages: [] },
-            (_line, track) => solved.axes.get(track) ?? 0);
-        const measured = placeAndMeasure(domain, reserved => {
-            solved = solveVerticalAxes(extents, root, context.scratch, reserved[view.index]);
-            members.forEach((member, index) => {
-                member.box.y = positions[index].y = solved.axes.get(member.track)! - member.box.visualAxis;
-                member.painter.onPlaced?.(member);
-            });
-            return blockContext;
-        }, own, lookup, { hosts: nodes.map(context.hostOf), layoutOnly }, true);
+        for (const member of members) prepare(member, view);
+        // 块是子域的版心，块内的布局位置就是成员的位置
+        const block = createHost(owner, BLOCK);
+        const page: Readonly<PageConfig> = {
+            ...DEFAULT_PAGE_CONFIG,
+            get width() { return block.box.x + block.box.w; },
+            get marginLeft() { return block.box.x; },
+            marginRight: 0,
+        };
+        // 候选是写在块内的附件与首端点在块内的关系
+        const size = measurement.prepareDomain({ lines: [view], root, block, pageOfLine: () => page }, declared);
 
-        // 以首个成员为参照：布局快照就是它的块内位置，绘制快照取平移后的位置
-        const reference = members[0];
-        const painted = { x: reference.box.x, y: reference.box.y };
-        own.forEach((attachment, index) => {
-            const paint = { geometry: measured.items[index].geometry, position: painted };
-            const layout = measured.layoutItems ? { geometry: measured.layoutItems[index].geometry, position: positions[0] } : paint;
-            items.set(attachment, { reference, paint, layout });
-        });
-        return { width, height: solved.height, positions };
-    }
-
-    return { layout, lookup, claimed: (attachment: LayoutAttachment) => items.has(attachment) };
-}
-
-/**
- * 关系附件按首端点所在的各层复合体建立候选索引，由内到外逐层登记
- *
- * 端点都在正文的附件不进索引；子域从这里取候选，再认领端点全部落在自己成员上的关系，不论它写在哪里
- */
-function groupRelations(attachments: readonly LayoutAttachment[]) {
-    const groups = new Map<TemporalNodeBase, LayoutAttachment[]>();
-    for (const attachment of attachments) {
-        for (let owner = attachment.endPoints?.[0]?.foldedInto; owner; owner = owner.foldedInto) {
-            const group = groups.get(owner);
-            if (group) group.push(attachment);
-            else groups.set(owner, [attachment]);
+        // 按正文规则排版：零间隙自然横排，块的左右沿取最外的占用连同与左右墙的间隔
+        const solved = line.layout(Infinity, solver);
+        let left = Infinity;
+        let right = -Infinity;
+        for (const column of solved) {
+            for (const { box, WL, WR } of column) {
+                left = Math.min(left, box.x + box.anchor - WL);
+                right = Math.max(right, box.x + box.anchor + WR);
+            }
         }
-    }
-    return groups;
-}
-
-/** 子域是刚性块：按参照成员的位移平移块内测得的几何 */
-function moveSubdomainItem({ reference, paint, layout }: SubdomainItem, layoutOnly = false): AttachmentItem {
-    const { geometry, position } = layoutOnly ? layout : paint;
-    const dx = reference.box.x - position.x;
-    const dy = reference.box.y - position.y;
-    return { geometry: dx === 0 && dy === 0 ? geometry : translateGeometry(geometry, dx, dy) };
+        left -= solved.walls.left;
+        right += solved.walls.right;
+        for (const member of members) member.box.x -= left;
+        for (const then of solved.finish) then();
+        // 成员先落在行轴上，再沿 root 的 Track 树求轴并给附件定尺寸
+        for (const member of members) placeHost(member, 0);
+        block.box.w = right - left;
+        const { axes, height } = size().solutions[view.index];
+        block.box.h = height;
+        block.box.visualAxis = axes.get(root)!;
+        block.members = members.map(host => ({ host, x: host.box.x, y: axes.get(host.node.track)! - host.box.visualAxis }));
+        return block;
+    };
 }

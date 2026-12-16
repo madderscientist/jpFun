@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { WarningDiagnostic } from "../src/diagnostic.js";
 import { ASTBraceNode, ASTFunctionNode } from "../src/functions/ASTtypes.js";
+import { sizeOf } from "../src/functions/temporal.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { LoweringContext } from "../src/lowering/loweringContext.js";
 import { compilePlayback } from "../src/playback/compile.js";
@@ -36,7 +37,7 @@ test("gliss draws upward, downward and unison arrows between explicit labels", (
         assert(end.x < to.box.x, "arrowhead must clear the target");
         strictEqual(Math.sign(end.y - start.y), direction);
         strictEqual(path.commands.map(command => command.op).join(","), "M,L,M,L,L");
-        assert(end.x - start.x >= from.size * 0.6, "reserve a readable horizontal shaft");
+        assert(end.x - start.x >= sizeOf(from.node) * 0.6, "reserve a readable horizontal shaft");
     }
 });
 
@@ -73,8 +74,8 @@ test("gliss crosses tracks in either vertical direction on the same score line, 
     ] as const) {
         const { layout, start, end, attachment } = gliss(source, noPitch);
         const [from, to] = layout.hosts.filter(({ node }) => node.ast instanceof ASTFunctionNode
-            && (node.ast.label === "a" || node.ast.label === "b")).sort((a, b) => a.t.compare(b.t));
-        assert(from.track !== to.track, "fixture must cross tracks");
+            && (node.ast.label === "a" || node.ast.label === "b")).sort((a, b) => a.node.t.compare(b.node.t));
+        assert(from.node.track !== to.node.track, "fixture must cross tracks");
         assert(nearly(start.y, from.box.y + from.box.visualAxis) && nearly(end.y, to.box.y + to.box.visualAxis),
             "cross-track endpoints use their actual axes");
         assert(attachment.regions[0].w > 0 && attachment.regions[0].h > 0, "cross-track bounds must be finite");
@@ -200,7 +201,7 @@ test("gliss leaves readable space on compact pages without stacking duplicate re
         const source = `@page(width=${width}px,left=5px,right=5px,fillRatio=2) 1@a 5@b @gliss(a,b)`;
         const single = gliss(source);
         const repeated = gliss(`${source} @gliss(a,b)`);
-        assert(single.end.x - single.start.x >= single.layout.hosts[0].size * 0.6,
+        assert(single.end.x - single.start.x >= sizeOf(single.layout.hosts[0].node) * 0.6,
             "the shaft remains readable on a narrow page");
         deepStrictEqual(repeated.start, single.start);
         deepStrictEqual(repeated.end, single.end);
@@ -225,7 +226,7 @@ test("gliss distributes reservation across staggered multi-voice columns", () =>
     const plainTight = compileValid("N: 1/ 2/ 3//\nN: 4// 5/ 6/").layout.hosts;
     const tight = gliss("N: 1/ 2/ 3//\nN: 4// 5/@a 6/@b @gliss(a,b)").layout.hosts;
     const anchorOf = (objs: typeof tight, time: string) => {
-        const obj = objs.find(item => item.box.w > 0 && item.t.toString() === time)!;
+        const obj = objs.find(item => item.box.w > 0 && item.node.t.toString() === time)!;
         return obj.box.x + obj.box.anchor;
     };
     const ratioOf = (objs: typeof tight) =>
@@ -234,16 +235,18 @@ test("gliss distributes reservation across staggered multi-voice columns", () =>
         "when stretching across intermediate columns, both sides must preserve the multi-voice gap ratio");
 
     const compressed = gliss("@page(width=130px,left=5px,right=5px,fillRatio=2)\nN: 1 2 3/\nN: 4/ 5@a 6@b @gliss(a,b)");
-    assert(compressed.end.x - compressed.start.x >= compressed.layout.hosts[0].size * 0.6,
+    assert(compressed.end.x - compressed.start.x >= sizeOf(compressed.layout.hosts[0].node) * 0.6,
         "multi-voice gliss keeps a readable rigid lower bound under compression");
 });
 
 test("gliss splits across lines into two segments with matching slope and final arrowhead", () => {
     for (const source of ["1@a @br() 5@b @gliss(a,b)", "1@a 2 @br() 3 5@b @gliss(a,b)"]) {
-        const { layout, attachment, path } = gliss(source);
+        const { layout, attachment } = gliss(source);
         strictEqual(attachment.regions.length, 2);
-        strictEqual(path.commands.map(command => command.op).join(","), "M,L,M,L,M,L,L");
-        const [start0, end0, start1, end1] = path.commands as { op: "M" | "L"; x: number; y: number }[];
+        // 每行一段，箭头画在末段
+        const paths = attachmentCommands(attachment).filter(command => command.kind === "path");
+        deepStrictEqual(paths.map(path => path.kind === "path" && path.commands.map(command => command.op).join(",")), ["M,L", "M,L,M,L,L"]);
+        const [start0, end0, start1, end1] = paths.flatMap(path => path.kind === "path" ? path.commands : []) as { op: "M" | "L"; x: number; y: number }[];
         const slope0 = (end0.y - start0.y) / (end0.x - start0.x);
         const slope1 = (end1.y - start1.y) / (end1.x - start1.x);
         assert(slope0 < 0 && nearly(slope0, slope1), "both segments share the same slope");
@@ -255,7 +258,8 @@ test("gliss splits across lines into two segments with matching slope and final 
 
     const voices = gliss("1@a @br()\n@voices(@voice({5@b 6}, A), @voice({1 2}, B))\n@gliss(a,b)");
     const brace = voices.layout.attachments.find(item => item.layer === "background")!.regions[0];
-    assert(voices.path.commands[2].op === "M" && voices.path.commands[2].x >= brace.x + brace.w,
+    const closing = attachmentCommands(voices.attachment).filter(command => command.kind === "path").at(-1)!;
+    assert(closing.kind === "path" && closing.commands[0].op === "M" && closing.commands[0].x >= brace.x + brace.w,
         "closing gliss segment starts after the voices brace");
 });
 

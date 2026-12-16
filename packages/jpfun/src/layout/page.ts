@@ -3,7 +3,8 @@ import { Fraction } from "../fraction.js";
 import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { LoweringResult } from "../lowering/types.js";
 import type { SourceSpan } from "../parser/types.js";
-import type { LayoutHost, LineOf, Rect } from "./types.js";
+import type { TextMeasurer, TextStyle } from "../render/types.js";
+import type { LineOf, PlacedAttachment, Rect } from "./types.js";
 
 /** 一页实际使用的纸张、版心和编号设置；尺寸均为 px。 */
 export interface PageConfig {
@@ -141,19 +142,60 @@ export function paginateLayoutLines(
     return { pages, lineTops };
 }
 
+/** 页码字号，同时也是放得下页码所需的最小下边距 */
+export const PAGE_NUMBER_FONT_SIZE = 16;
+const PAGE_NUMBER_STYLE: TextStyle = { fontSize: PAGE_NUMBER_FONT_SIZE, textAlign: "center", fill: "#606060" };
+
+/** 单个 1 取当前页；多个 1 中最后一个取总页数，其余取当前页 */
+function formatPageNumber(pattern: string, current: number, total: number): string {
+    const last = pattern.lastIndexOf("1");
+    const hasTotal = pattern.indexOf("1") !== last;
+    return pattern.replace(/1/g, (_, index: number) => String(hasTotal && index === last ? total : current));
+}
+
+/**
+ * 页码是页面的设置：分页之后浮在每页下边距带的中央，不占位；源码位置取首个启用页码的页首
+ */
+export function placePageNumbers(
+    lines: readonly LayoutLine[],
+    pages: readonly DocumentLayoutPage[],
+    textMeasurer: TextMeasurer,
+): PlacedAttachment | undefined {
+    const start = lines.find(line => line.pageStart?.config.numbering)?.pageStart;
+    if (!start) return undefined;
+    const marks = pages.flatMap(({ bounds: page, config }, index) => {
+        if (!config.numbering) return [];
+        const style = { ...PAGE_NUMBER_STYLE, fontFamily: config.numberingFont };
+        const text = formatPageNumber(config.numbering, index + 1, pages.length);
+        const { w, h, baseline } = textMeasurer.measureText(text, style);
+        const center = page.y + page.h - config.marginBottom / 2;
+        return [{ text, x: page.x + page.w / 2, y: center - h / 2 + baseline, w, h, baseline, style }];
+    });
+    return {
+        kind: "page-number",
+        layer: "foreground",
+        sourceSpan: start.sourceSpan,
+        regions: marks.map(({ x, y, w, h, baseline }) => ({ x: x - w / 2, y: y - baseline, w, h })),
+        paint(painter) {
+            for (const mark of marks) painter.drawText(mark.text, mark.x, mark.y, mark.style);
+        },
+    };
+}
+
 /** breakBefore 为本行与上一行的间距，同列多个换行已逐项取较大值 */
 export interface LayoutLine {
     config: Readonly<PageConfig>;
     breakBefore?: LineGap;
     pageStart?: PageStart;
     /** lowering 的结果只保留看得见的列 */
-    columns: LayoutHost[][];
+    columns: TemporalNodeBase[][];
 }
 
 /**
  * 同列边界只切一次。控制事件也获得行号，但不进入可见列；自动分页不改变谱面行。
+ * 只依赖 lowering，记谱法因此能按本轮的行划分投影
  */
-export function splitLayoutLines(result: LoweringResult, hostOf: (node: TemporalNodeBase) => LayoutHost) {
+export function splitLayoutLines(result: LoweringResult) {
     const lines: LayoutLine[] = [];
     const indices = new WeakMap<TemporalNodeBase, number>();
     let currentLine: LayoutLine = { config: DEFAULT_PAGE_CONFIG, columns: [] };
@@ -174,11 +216,11 @@ export function splitLayoutLines(result: LoweringResult, hostOf: (node: Temporal
                 currentLine.config = boundary.config;
             } else currentLine.breakBefore = boundary;
         }
-        const visibleColumn: LayoutHost[] = [];
+        const visibleColumn: TemporalNodeBase[] = [];
         for (let i = 0; i < column.length; i++) {
             const node = column[i];
             indices.set(node, lines.length);
-            if (node.visual) visibleColumn.push(hostOf(node));
+            if (node.visual) visibleColumn.push(node);
             if (!node.T.isZero() && end.copyFrom(node.t).add(node.T).compare(latestEnd) > 0) {
                 latestEnd.copyFrom(end);
                 sustained = node;

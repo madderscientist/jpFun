@@ -8,6 +8,7 @@ import { parseConnections } from "../src/functions/voice/connections.js";
 import type { VoiceNode } from "../src/functions/voice/voice.js";
 import { parseString, quoteSourceString } from "../src/parser/parse-utils/string-utils.js";
 import { assert, attachmentCommands, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, layoutContext, layoutOf, nearly, parse, recordCommands } from "./helpers.js";
+import { sizeOf } from "../src/functions/temporal.js";
 
 const axisOf = (object: { box: { y: number; visualAxis: number } }) => object.box.y + object.box.visualAxis;
 /** 无名声部的名称占位盒只为括线预留横向空间，高度为 0；纵向断言只关心真正可见的对象 */
@@ -168,7 +169,7 @@ test("声部的名称不推进时间，歌词行归一个附件并计入文档�
     const voiceResult = layoutOf(`@voice({1 2 3}, 主, 男="你 好 啊", 女="我 也 是")`);
 
     assert(voiceResult.hosts.length === 4, "voice name and three notes must create four visible objects");
-    assert(voiceResult.hosts[0].T.isZero(), "voice name must not advance musical time");
+    assert(voiceResult.hosts[0].node.T.isZero(), "voice name must not advance musical time");
     assert(voiceResult.attachments.length === 1, "all lyric rows must belong to one voice attachment");
 
     const regions = voiceResult.attachments[0].regions;
@@ -176,7 +177,7 @@ test("声部的名称不推进时间，歌词行归一个附件并计入文档�
     const top = Math.min(...regions.map(region => region.y));
     const bottom = Math.max(...regions.map(region => region.y + region.h));
     assert(top > lastVoiceNote.box.y, "lyrics must be placed below the note row");
-    assert(bottom - top > voiceResult.hosts[0].size * 1.5, "two lyric rows must reserve more than one text line");
+    assert(bottom - top > sizeOf(voiceResult.hosts[0].node) * 1.5, "two lyric rows must reserve more than one text line");
     assert(voiceResult.bounds.y + voiceResult.bounds.h >= bottom, "document bounds must include all lyrics");
 });
 
@@ -254,6 +255,28 @@ test("跨行歌词在每个含词的系统各用一条基线", () => {
     const lastRegion = crossLineLyrics.regions.at(-1)!;
     assert(lastRegion.y + lastRegion.h > crossLineVoiceResult.hosts[3].box.y + crossLineVoiceResult.hosts[3].box.h,
         "lyric bounds must include the final system tokens");
+
+    // 只在首页有词的声部，歌词不被后页的内容拉走
+    const paged = layoutOf(`@voice({1 @page() @voices(@voice(2),@voice(3))}, , la)`);
+    const [word] = paged.attachments.find(attachment => attachment.kind === "lyrics")!.regions;
+    assert(word.line === 0 && word.y < paged.hosts[0].box.y + 40, "the lyric stays under its own system");
+});
+
+test("和弦各轨的歌词排在本轨之下，下方的轨让出空间", () => {
+    const { attachments, hosts } = layoutOf(`@voice({1&2}, , a b)`);
+    const [upper, lower] = [...hosts].sort((left, right) => left.box.y - right.box.y);
+    const [word] = attachments.filter(attachment => attachment.kind === "lyrics")
+        .map(attachment => attachment.regions[0]).filter(region => region.y < lower.box.y + lower.box.h);
+    assert(word && word.y >= upper.box.y + upper.box.h && word.y + word.h <= lower.box.y, "the upper word sits between the rows");
+
+    // 包住整个和弦的框只在它那一行把两轨的歌词推到框外，其他行照常各排在本轨之下
+    const framed = layoutOf(`@voice({@box(@stack(1,2),padding=20px) @br() @stack(3,4)}, , a b c d)`);
+    const [frame] = framed.attachments.find(attachment => attachment.kind === "box")!.regions;
+    const words = framed.attachments.filter(attachment => attachment.kind === "lyrics").flatMap(attachment => attachment.regions);
+    assert(words.filter(region => region.line === 0).every(region => region.y >= frame.y + frame.h), "lyrics clear the chord frame");
+    const [high, low] = framed.hosts.filter(host => framed.lineOf(host.node) === 1).sort((left, right) => left.box.y - right.box.y);
+    assert(words.some(region => region.line === 1 && region.y >= high.box.y + high.box.h && region.y + region.h <= low.box.y),
+        "on the next system the upper word still sits between the rows");
 });
 
 /** 各歌词词元基线减去所配音符顶部；要求每行歌词的词元数与音符数相同 */
@@ -332,8 +355,8 @@ test("stack 的分支各自占轨，同时刻音符共享横向对齐点", () =>
     const stacked = compileScore(`@stack({1 2}, {3 4})`);
     const [firstUpper, firstLower] = stacked.layout.hosts;
     assert(stacked.layout.hosts.length === 4, "two stack branches with two notes must create four visible objects");
-    assert(firstUpper.track === stacked.lowering.rootTrack, "the first stack member must stay on the host track");
-    assert(firstUpper.track !== firstLower.track, "later stack branches must use their own tracks");
+    assert(firstUpper.node.track === stacked.lowering.rootTrack, "the first stack member must stay on the host track");
+    assert(firstUpper.node.track !== firstLower.node.track, "later stack branches must use their own tracks");
     assert(nearly(firstUpper.box.x + firstUpper.box.anchor, firstLower.box.x + firstLower.box.anchor),
         "simultaneous stack notes must share one horizontal anchor");
     assert(firstLower.box.y < firstUpper.box.y, "later stack branches must be placed above the host track");
@@ -354,7 +377,7 @@ test("voices 块把首末声部基线的中点对齐到宿主轴", () => {
     const twoVoices = drawn(`1 @voices(@voice({2}), @voice({3})) 4`);
     assert(nearly((axisOf(twoVoices[1]) + axisOf(twoVoices[2])) / 2, axisOf(twoVoices[0])),
         "a voices block must center the first and last voice baselines on the host axis");
-    assert(twoVoices[1].track !== twoVoices[0].track && twoVoices[2].track !== twoVoices[0].track,
+    assert(twoVoices[1].node.track !== twoVoices[0].node.track && twoVoices[2].node.track !== twoVoices[0].node.track,
         "no voice may reuse the host track");
 
     const threeVoices = drawn(`1 @voices(@voice({2}), @voice({3}), @voice({4})) 5`);
@@ -410,7 +433,7 @@ test("声部内的普通连音线借用声部间距，超高外扩与 gap/minGap
         const sameLine = compileScore(pair);
         assert(sameLine.diagnostics.some(item => item.code === "W_VOICES_GAP_CONFLICT"), pair);
         const [u1, l1, u2, l2] = sameLine.layout.hosts.filter(object => object.box.h > 0);
-        assert(u1.track === u2.track && l1.track === l2.track
+        assert(u1.node.track === u2.node.track && l1.node.track === l2.node.track
             && nearly(u1.box.y, u2.box.y) && nearly(l1.box.y, l2.box.y)
             && nearly(l1.box.y - (u1.box.y + u1.box.h), 360), pair);
     }
@@ -418,7 +441,7 @@ test("声部内的普通连音线借用声部间距，超高外扩与 gap/minGap
 
 test("空声部保留一个默认高度的槽位并参与居中", () => {
     const emptyVoice = drawn(`1 @voices(@voice({}), @voice({3})) 4`);
-    const namedEmpty = drawn(`1 @voices(@voice({}, A), @voice({3}, B)) 4`).filter(node => !node.T.isZero());
+    const namedEmpty = drawn(`1 @voices(@voice({}, A), @voice({3}, B)) 4`).filter(node => !node.node.T.isZero());
     assert(axisOf(emptyVoice[1]) > axisOf(emptyVoice[0])
         && nearly(axisOf(namedEmpty[1]), axisOf(emptyVoice[1])),
         "an empty first voice (with or without a name) must occupy a full default slot");
@@ -431,25 +454,25 @@ test("成员数相同的块共用音轨，不同的各自占轨", () => {
     assert(nearly((axisOf(mixedArity[1]) + axisOf(mixedArity[2])) / 2, axisOf(mixedArity[0]))
         && nearly((axisOf(mixedArity[4]) + axisOf(mixedArity[6])) / 2, axisOf(mixedArity[0])),
         "voices blocks with different arities must each center on the host axis");
-    assert(mixedArity[1].track !== mixedArity[4].track,
+    assert(mixedArity[1].node.track !== mixedArity[4].node.track,
         "voices blocks with different arities must not share lanes");
 
     const sameArity = drawn(
         `1 @voices(@voice({2}), @voice({3})) 4 @voices(@voice({5}), @voice({6})) 7`,
     );
-    assert(sameArity[1].track === sameArity[4].track && sameArity[2].track === sameArity[5].track,
+    assert(sameArity[1].node.track === sameArity[4].node.track && sameArity[2].node.track === sameArity[5].node.track,
         "voices blocks with the same arity must reuse the same lanes");
     assert(nearly(axisOf(sameArity[1]), axisOf(sameArity[4])), "reused lanes must keep one baseline per line");
 
     const twoStacks = drawn(`@stack({1},{2}) 3 @stack({4},{5})`);
-    assert(twoStacks[1].track === twoStacks[4].track, "stacks on one host must reuse their branch lanes");
+    assert(twoStacks[1].node.track === twoStacks[4].node.track, "stacks on one host must reuse their branch lanes");
     assert(nearly(axisOf(twoStacks[1]), axisOf(twoStacks[4])), "reused stack lanes must share one baseline");
 });
 
 test("stack 与 voices 不串轨，分支始终在宿主整块之上", () => {
     const mixedTopology = compileScore(`@voices(@voice({1}), @voice({@stack({2},{3})}))`);
     const mixedTracks = new Set(
-        mixedTopology.layout.hosts.filter(object => object.box.h > 0).map(object => object.track),
+        mixedTopology.layout.hosts.filter(object => object.box.h > 0).map(object => object.node.track),
     );
     assert(mixedTracks.size === 3 && !mixedTracks.has(mixedTopology.lowering.rootTrack),
         "voices(A, stack(B, C)) must create three content tracks plus an empty host track");
@@ -476,10 +499,10 @@ test("多声部括线画在声部名与音符之间，纵向跨足首末声部",
     const bracketed = layoutOf(`@voices(@voice({1}, 上), @voice({2}, 中), @voice({3}, 下))`);
     const bracket = bracketed.attachments.find(item => item.layer === "background")?.regions[0];
     assert(bracket !== undefined && bracket.h > 0, "a multi-voice block must draw one bracket");
-    const bracketVoices = bracketed.hosts.filter(object => !object.T.isZero());
+    const bracketVoices = bracketed.hosts.filter(object => !object.node.T.isZero());
     assert(bracket.y < axisOf(bracketVoices[0]) && bracket.y + bracket.h > axisOf(bracketVoices[2]),
         "the bracket must span from the first voice to the last voice");
-    const bracketName = bracketed.hosts.find(object => object.T.isZero());
+    const bracketName = bracketed.hosts.find(object => object.node.T.isZero());
     assert(bracketName !== undefined
         && bracket.x > bracketName.box.x + bracketName.box.anchor
         && bracket.x + bracket.w < bracketVoices[0].box.x,
@@ -517,7 +540,7 @@ test("voice connections parse, validate, serialize and render partial braces", (
     const partial = layoutOf(`@voices(${members}, connect="{2-4}")`, 22);
     const partialCmds = attachmentCommands(partial.attachments.find(a => a.layer === "background")!);
     const curves = partialCmds.filter(c => c.kind === "path");
-    const notes = partial.hosts.filter(o => !o.T.isZero());
+    const notes = partial.hosts.filter(o => !o.node.T.isZero());
     const curveBounds = pathBounds(curves[0].commands);
     assert(nearly(curveBounds.y, axisOf(notes[1]) - 11) && nearly(curveBounds.y + curveBounds.h, axisOf(notes[3]) + 11),
         "partial brace must span voices 2..4");
@@ -591,8 +614,8 @@ test("connector group names center on their own connector and offset left of inn
     deepStrictEqual(connectorTexts.map(command => command.text), ["钢琴", "伴奏", "总谱"]);
     assert(connectorTexts.every(command => command.style.fontFamily === "Group Font"), "group names must use frozen voices font");
 
-    const nameHosts = mixed.layout.hosts.filter(object => object.T.isZero());
-    const notes = mixed.layout.hosts.filter(object => !object.T.isZero());
+    const nameHosts = mixed.layout.hosts.filter(object => object.node.T.isZero());
+    const notes = mixed.layout.hosts.filter(object => !object.node.T.isZero());
     const anchorX = nameHosts[0].box.x + nameHosts[0].box.anchor;
     const innerRight = Math.max(
         layoutContext.textMeasurer.measureText("右手", connectorTexts[0].style).w,
@@ -721,3 +744,28 @@ test("歌词词元的源码区间：字面量逐字定位，表达式求值的�
     deepStrictEqual(spansOf('@voice({1 2}, , "1 "+"3")', 2), ['"1 "+"3"', '"1 "+"3"']);
 });
 
+
+test("单主体框也申报所在的行与轨，歌词排版收敛，其他行的歌词不被它压低", () => {
+    for (const source of [`@voice({1 @br() @box(2)}, , "la la")`, `@voice(@stack(@box(1),2), , "la la")`]) {
+        const layout = compileScore(`@page(height=500px) ${source}`).layout;
+        deepStrictEqual(layout.diagnostics, [], source);
+        const [frame] = layout.attachments.find(item => item.kind === "box")!.regions;
+        const lyrics = layout.attachments.filter(item => item.kind === "lyrics").flatMap(item => item.regions);
+        assert(lyrics.every(region => region.y >= frame.y + frame.h || region.y + region.h <= frame.y), `${source}: 歌词不能压在框上`);
+        assert(!source.includes("@br()") || lyrics.some(region => region.y + region.h <= frame.y), `${source}: 上一行的歌词应排在框之上`);
+    }
+});
+test("歌词逐行排版：别行的框不牵连本行，匿名倚音块里的歌词排在块内", () => {
+    const source = (volta: string) => `@voice({@box(@stack(1,2),padding=20px) @br() @stack(3@a,4) 5@b ${volta}}, , "a b c d e")`;
+    const offsets = (layout: ReturnType<typeof layoutOf>) => {
+        const top = Math.min(...layout.hosts.filter(host => layout.lineOf(host.node) === 1).map(host => host.box.y));
+        return layout.attachments.filter(item => item.kind === "lyrics").flatMap(item => item.regions)
+            .filter(region => region.line === 1).map(region => Math.round((region.y - top) * 1e3));
+    };
+    deepStrictEqual(offsets(layoutOf(source("@volta(a,b,1)"))), offsets(layoutOf(source(""))), "第二行歌词相对本行主体的位置不受第一行的框影响");
+
+    const layout = layoutOf(`@grace(1, {@voice({2}, , "啊")})`);
+    const [word] = layout.attachments.filter(item => item.kind === "lyrics").flatMap(item => item.regions);
+    const { box } = layout.hosts.find(host => host.box.w > 0)!;
+    assert(word && word.y + word.h <= box.y + box.h + 1e-6, "匿名倚音块里的歌词必须排在块内");
+});

@@ -3,16 +3,14 @@ import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import { pathBounds } from "../../layout/path.js";
-import { getLayoutBounds } from "../../layout/host.js";
-import { hookHost } from "../../layout/notation.js";
-import { lineEntryX, lineRightX } from "../../layout/range.js";
+import { getLayoutBounds, reserveHost } from "../../layout/host.js";
 import type {
     AttachmentLayoutContext,
     LayoutAttachment,
-    LayoutDecorationSpace,
     LayoutHost,
     LayoutPoint,
-    LayoutPrepareContext,
+    LayoutContext,
+    LineView,
     Rect,
 } from "../../layout/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -22,6 +20,25 @@ import type {
     PlaybackRelationContext,
 } from "../../playback/types.js";
 import type { Track } from "../../lowering/track.js";
+
+/** 轨所在的行在本行的主体上沿，没有主体时为 undefined：连音线只避让主体，彼此之间允许重叠 */
+function hostsTop(context: AttachmentLayoutContext, track: Track) {
+    const view = context.lines[context.line];
+    // 相对行轴的上沿不随放置与平移变化，本轮各行各算一次
+    const known = context.scratch(hostsTop, () => new Map<LineView, Map<Track, number>>());
+    let tops = known.get(view);
+    if (!tops) {
+        known.set(view, tops = new Map());
+        for (const [lane, run] of view.trackRuns) {
+            const key = context.rowOf(lane);
+            let top = tops.get(key) ?? Infinity;
+            for (const host of run) top = Math.min(top, getLayoutBounds(host).y - host.box.y - host.box.visualAxis);
+            tops.set(key, top);
+        }
+    }
+    const top = tops.get(context.rowOf(track));
+    return top === undefined ? undefined : context.getVisualAxis(track) + top;
+}
 
 /** lowering 时标记连音线端点，播放只索引它们 */
 const TIE_ENDPOINT = Symbol("tie.endpoint");
@@ -130,16 +147,15 @@ TieNode satisfies ASTFunctionClass;
 
 interface TieSegment extends Rect {
     commands: PathCommand[];
-    line: number;
-    track: Track;
 }
 
 /**
- * 端点上方的纯留白：没有 paint，以实现 tie 的避让效果，且 box 会忽略纯留白
+ * 端点上方的纯留白：实现 tie 的避让效果，且 box 会忽略纯留白
  * 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度；同一端点上的各条连音线共用一份，取最高
  */
-function reserveTieClearance(host: LayoutHost, peak: number, context: LayoutPrepareContext) {
-    const { box, ports, size } = host;
+function reserveTieClearance(host: LayoutHost, peak: number) {
+    const { box, ports } = host;
+    const size = sizeOf(host.node);
     const left = ports["body.left"]?.x ?? 0;
     const right = ports["body.right"]?.x ?? box.w;
     const halfWidth = Math.max(0, box.anchor - left, right - box.anchor);
@@ -147,14 +163,8 @@ function reserveTieClearance(host: LayoutHost, peak: number, context: LayoutPrep
     let t = Math.min(0.5, u / 0.75);
     for (let i = 0; i < 2; i++) t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
     const height = size * 0.1 + 4 * t * (1 - t) * peak;
-    const spaces = context.scratch(TieLayoutAttachment, () => new Map<LayoutHost, LayoutDecorationSpace>());
-    const shared = spaces.get(host);
-    if (shared) shared.height = Math.max(shared.height!, height);
-    else {
-        const above = { order: 200, height };
-        spaces.set(host, above);
-        host.decorations.push({ above });
-    }
+    const content = getLayoutBounds(host, true);
+    reserveHost(host, { top: box.y + box.visualAxis - content.y + height });
 }
 
 class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
@@ -163,6 +173,8 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private readonly size: number;
     /** 弧带中部厚度；两端收尖到 0。端点字号不随布局变化，可以一次算定 */
     private readonly thickness: number;
+    /** 端点留空的弧高；跨轨弧线必然穿过两轨之间，加高留空只会撑开轨距，因此只有同轨连音线按显式弧高留空 */
+    private readonly clearance: number;
 
     constructor(
         readonly endPoints: TemporalNodeBase[],
@@ -170,15 +182,31 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         private readonly level: number,
         readonly sourceSpan: SourceSpan,
     ) {
-        // 跨轨弧线必然穿过两轨之间，加高端点留空只会撑开轨距，因此只有同轨连音线按显式弧高留空
-        const fixed = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
-        for (const endpoint of endPoints as TieEndpoint[]) {
-            endpoint[TIE_ENDPOINT] = true;
-            const peak = fixed || sizeOf(endpoint) * AUTO_HEIGHT_RATIO;
-            hookHost(endpoint, "prepareLayout", (host, context) => reserveTieClearance(host, peak, context), this);
-        }
+        for (const endpoint of endPoints as TieEndpoint[]) endpoint[TIE_ENDPOINT] = true;
+        this.clearance = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
         this.size = Math.max(...endPoints.map(sizeOf));
         this.thickness = Math.max(1.2, this.size * THICKNESS_RATIO);
+    }
+
+    reserve(host: LayoutHost) {
+        reserveTieClearance(host, this.clearance || sizeOf(host.node) * AUTO_HEIGHT_RATIO);
+    }
+
+
+    /** 端点所在的谱面行，以及各行上经过的弧（i 表示第 i - 1 与第 i 个端点之间）；行划分之后不再变。缺省读集与各段所在的轨一致 */
+    private spansOf({ lineOf, scratch }: LayoutContext) {
+        return scratch(this, () => {
+            const lines = this.endPoints.map(lineOf);
+            const arcs = new Map<number, number[]>();
+            for (let i = 1; i < lines.length; i++) {
+                for (let line = Math.min(lines[i - 1], lines[i]); line <= Math.max(lines[i - 1], lines[i]); line++) {
+                    const list = arcs.get(line);
+                    if (list) list.push(i);
+                    else arcs.set(line, [i]);
+                }
+            }
+            return { lines, arcs };
+        });
     }
 
     /**
@@ -205,20 +233,12 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const segments = this.createSegments(context);
-        const regions = segments.map(({ commands, ...region }) => region);
-        const occupancy = regions.map(region => {
-            // 只申报主体上方那一段，下半截由主体自己占；本行没有主体时就只有弧带本身
-            // 用 getHostExtent 而不是 getRangeExtents：连音线只避让主体，彼此之间允许重叠
-            const hostExtent = context.getHostExtent(region.line, region.track);
-            const bottom = hostExtent
-                ? Math.max(region.y, context.getVisualAxis(region.line, region.track) + hostExtent.top)
-                : region.y + region.h;
-            return { ...region, h: bottom - region.y };
-        });
+        const { lines, arcs } = this.spansOf(context);
+        const ports = this.levelPorts(context, lines);
+        const segments = this.createSegments(context, arcs.get(context.line) ?? [], lines, ports);
         return {
-            regions,
-            occupancy,
+            // 跨轨的弧在两轨的公共框架里测量，此时内部的轨距已定，弧带只撑开整体外沿
+            regions: segments.map(({ commands, ...region }) => region),
             paint(painter: Painter) {
                 for (const segment of segments) {
                     // 弧带本身就是闭合轮廓，直接填充就能得到两端收尖、中部较粗的乐谱弧线
@@ -234,78 +254,55 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         return { x: host.box.x + host.box.anchor, y: getLayoutBounds(host, true).y };
     }
 
-    /** 同行同轨的连续端点整段比较，高差不超过 level 时统一抬到最高端点，共用端点在两侧弧线上因此同高 */
+    /**
+     * 本行端点的连音线端口，按端点下标稀疏索引
+     * 同行同轨的连续端点整段比较，高差不超过 level 时统一抬到最高端点，共用端点在两侧弧线上因此同高
+     */
     private levelPorts(context: AttachmentLayoutContext, lines: readonly number[]) {
-        const ports = this.endPoints.map(node => this.tiePort(context.hostOf(node)));
+        const ports: LayoutPoint[] = [];
+        for (let k = 0; k < lines.length; k++) if (lines[k] === context.line) ports[k] = this.tiePort(context.hostOf(this.endPoints[k]));
         if (this.level <= 0) return ports;
-        for (let start = 0, end = 1; start < ports.length; start = end++) {
+        for (let start = ports.findIndex(Boolean), end; start >= 0 && start < ports.length; start = end) {
             const { track } = this.endPoints[start];
-            while (end < ports.length && lines[end] === lines[start] && this.endPoints[end].track === track) end++;
+            for (end = start + 1; ports[end] && this.endPoints[end].track === track; end++);
             const ys = ports.slice(start, end).map(port => port.y);
             const top = Math.min(...ys);
             // 阈值常取恰等于一个八度点高差的 0.23em，比较时留浮点容差
-            if (Math.max(...ys) - top > this.level + 1e-6) continue;
-            for (let k = start; k < end; k++) ports[k] = { x: ports[k].x, y: top };
+            if (Math.max(...ys) - top <= this.level + 1e-6) for (let k = start; k < end; k++) ports[k] = { x: ports[k].x, y: top };
+            while (end < ports.length && !ports[end]) end++;
         }
         return ports;
     }
 
-    /** 根据端点固化后的行号选择同行弧线或跨行分段 */
-    private createSegments(context: AttachmentLayoutContext) {
+    /** 本行上的各段：同行弧线，或跨行的首段、中间行的水平段与末段 */
+    private createSegments(context: AttachmentLayoutContext, arcs: readonly number[], lines: readonly number[], ports: readonly LayoutPoint[]) {
+        const { line } = context;
         const segments: TieSegment[] = [];
-        const lines = this.endPoints.map(node => context.lineOf(node));
-        const ports = this.levelPorts(context, lines);
-
-        for (let i = 1; i < this.endPoints.length; i++) {
+        for (const i of arcs) {
             // 标签书写顺序不保证时间顺序，先按谱面行升序规范化
             const [a, b] = lines[i - 1] > lines[i] ? [i, i - 1] : [i - 1, i];
             const startNode = this.endPoints[a];
             const endNode = this.endPoints[b];
-            const start = ports[a];
-            const end = ports[b];
             const first = lines[a], last = lines[b];
 
             if (first === last) {
-                const startTop = this.hostTop(context, first, startNode.track);
-                const endTop = this.hostTop(context, last, endNode.track);
-                segments.push(this.arcSegment(
-                    start,
-                    end,
-                    first,
-                    startTop <= endTop ? startNode.track : endNode.track,
-                ));
+                segments.push(this.arcSegment(ports[a], ports[b]));
                 continue;
             }
 
             const height = this.height > 0 ? this.height : this.size * CROSS_LINE_HEIGHT_RATIO;
-            // 首行先起弧，再沿水平段延伸到当前谱面行最右侧
-            segments.push(this.openingSegment(
-                start,
-                lineRightX(context, first),
-                height,
-                first,
-                startNode.track,
-            ));
-
-            // 中间行可能没有任何可见对象，仍然需要逐行补一段水平线
-            for (let line = first + 1; line < last; line++) {
-                segments.push(this.horizontalSegment(
-                    lineEntryX(context, line, startNode.track),
-                    lineRightX(context, line),
-                    this.hostTop(context, line, startNode.track) - height,
-                    line,
-                    startNode.track,
-                ));
+            if (line === first) {
+                // 首行先起弧，再沿水平段延伸到当前谱面行最右侧
+                segments.push(this.openingSegment(ports[a], context.lineSpan(line, startNode.track).right, height));
+            } else if (line === last) {
+                // 跳过声部名、大括号等位于端点列之前的系统前缀，再落弧到终点
+                segments.push(this.closingSegment(context.lineSpan(line, endNode.track).left, ports[b], height));
+            } else {
+                // 中间行可能没有任何可见对象，仍然在起点轨的行上补一段水平线
+                const track = startNode.track;
+                const span = context.lineSpan(line, track);
+                segments.push(this.horizontalSegment(span.left, span.right, this.hostTop(context, track) - height));
             }
-
-            // 跳过声部名、大括号等位于端点列之前的系统前缀，再落弧到终点
-            segments.push(this.closingSegment(
-                lineEntryX(context, last, endNode.track),
-                end,
-                height,
-                last,
-                endNode.track,
-            ));
         }
         return segments;
     }
@@ -316,17 +313,12 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         return this.size * AUTO_HEIGHT_RATIO * ratio * (2 - ratio);
     }
 
-    private hostTop(context: AttachmentLayoutContext, line: number, track: Track) {
-        return context.getVisualAxis(line, track) + (context.getHostExtent(line, track)?.top ?? 0);
+    private hostTop(context: AttachmentLayoutContext, track: Track) {
+        return hostsTop(context, track) ?? context.getVisualAxis(track);
     }
 
     /** 一条三次贝塞尔的外缘配上反向内缘，得到两端收尖、中部最厚的乐谱弧线；弧高从较高端点量起 */
-    private arcSegment(
-        start: LayoutPoint,
-        end: LayoutPoint,
-        line: number,
-        track: Track,
-    ) {
+    private arcSegment(start: LayoutPoint, end: LayoutPoint) {
         if (start.x > end.x) [start, end] = [end, start];
 
         const run = (end.x - start.x) * 0.25;
@@ -344,17 +336,11 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             { op: "Z" },
         ];
 
-        return makeSegment(commands, line, track);
+        return makeSegment(commands);
     }
 
     /** 跨行首段：从端点起弧，随后水平延伸到右边界 */
-    private openingSegment(
-        start: LayoutPoint,
-        right: number,
-        height: number,
-        line: number,
-        track: Track,
-    ) {
+    private openingSegment(start: LayoutPoint, right: number, height: number) {
         const plateauY = start.y - height;
         const run = height * 1.2;
         right = Math.max(right, start.x + run);
@@ -370,17 +356,11 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             { op: "L", x: curveX, y: bottom },
             { op: "Q", cx: controlX, cy: bottom, x: start.x, y: start.y },
             { op: "Z" },
-        ], line, track);
+        ]);
     }
 
     /** 跨行末段：从左边界水平进入，最后落弧到端点 */
-    private closingSegment(
-        left: number,
-        end: LayoutPoint,
-        height: number,
-        line: number,
-        track: Track,
-    ) {
+    private closingSegment(left: number, end: LayoutPoint, height: number) {
         const plateauY = end.y - height;
         const run = height * 1.2;
         left = Math.min(left, end.x - run);
@@ -395,23 +375,17 @@ class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             { op: "Q", cx: controlX, cy: bottom, x: curveX, y: bottom },
             { op: "L", x: left, y: bottom },
             { op: "Z" },
-        ], line, track);
+        ]);
     }
 
-    private horizontalSegment(
-        left: number,
-        right: number,
-        y: number,
-        line: number,
-        track: Track,
-    ) {
+    private horizontalSegment(left: number, right: number, y: number) {
         return makeSegment([
             { op: "M", x: left, y },
             { op: "L", x: right, y },
             { op: "L", x: right, y: y + this.thickness },
             { op: "L", x: left, y: y + this.thickness },
             { op: "Z" },
-        ], line, track);
+        ]);
     }
 }
 
@@ -429,10 +403,6 @@ function cubicLift(height: number, drop: number) {
     return drop * (0.25 - v * v) / v;
 }
 
-function makeSegment(
-    commands: PathCommand[],
-    line: number,
-    track: Track,
-): TieSegment {
-    return { commands, line, track, ...pathBounds(commands) };
+function makeSegment(commands: PathCommand[]): TieSegment {
+    return { commands, ...pathBounds(commands) };
 }

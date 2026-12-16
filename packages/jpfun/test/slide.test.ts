@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
+import { sizeOf } from "../src/functions/temporal.js";
 import { renderLayoutPagesToSvg } from "../src/render/svg.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { compilePlayback } from "../src/playback/compile.js";
@@ -18,7 +19,7 @@ test("slide draws the four directions outside its host", () => {
             assert(end.x > start.x && nearly(Math.abs(end.y - start.y), end.x - start.x), "45-degree shaft follows time");
             assert(nearly(Math.max(start.y, end.y), host.box.y + host.box.visualAxis),
                 "lower endpoint lies on the digit centerline");
-            assert(nearly(Math.min(start.y, end.y), host.box.y + host.ports["shoulder"].y - host.size * 0.1),
+            assert(nearly(Math.min(start.y, end.y), host.box.y + host.ports["shoulder"].y - sizeOf(host.node) * 0.1),
                 "upper endpoint sits slightly above the digit top");
             assert(side === "pre"
                 ? end.x < host.box.x && start.x > layout.hosts[0].box.x + layout.hosts[0].box.w

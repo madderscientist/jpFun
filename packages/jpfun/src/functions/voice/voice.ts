@@ -10,7 +10,7 @@ import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { TemporalNodeBase } from "../temporal.js";
-import { lyricNameStyle, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
+import { lyricNameStyle, lyricsAttachments, type LyricSlot, parseLyric, serializeLyric } from "./lyrics.js";
 import { VoicesNode } from "./voices.js";
 
 /** 无大括号时标签右侧的空隙，相对声部字号 */
@@ -23,6 +23,29 @@ export function voiceNameStyle(size: number, fontFamily: string): TextStyle {
         fill: "#000",
         textAlign: "right",
     };
+}
+
+/**
+ * 歌词参数里每个 UTF-16 字符对应的源码位置（末位多一个终点），供词元逐字回指源码
+ * 表达式求值得到的歌词（如 @h、"1"+"3"）与原文不对应，无法逐字映射，改为返回整个参数区间
+ */
+function lyricSourceMap(source: string, lyric: string, span: SourceSpan): number[] | SourceSpan {
+    const { start, end } = trimRange(source, span.start, span.end);
+    const quoted = isQuotedString(source, start, end);
+    const base = start + (quoted ? 1 : 0), raw = source.slice(base, end - (quoted ? 1 : 0));
+    const literal = parseString(source.slice(start, end));
+    if (lyric !== (typeof literal === "string" ? literal : raw)) return { start, end };
+    const offsets: number[] = [];
+    let c = 0;
+    if (lyric !== raw || !raw.includes("\\u")) {
+        raw.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (m, _, i: number) => {
+            while (c <= i) offsets.push(base + c++);
+            c = i + m.length;
+            return "";
+        });
+    }
+    while (c <= raw.length) offsets.push(base + c++);
+    return offsets;
 }
 
 interface VoiceLyricsGroup extends LoweringGroup {
@@ -255,34 +278,12 @@ L: la la la
         name: string;
         tokens: LyricSlot[];   // 分词后的歌词内容
     }[];
-    private readonly lyricSources: { source: string; lyric: string; span: SourceSpan }[] = [];
-    private cachedLyricSpans?: (SourceSpan | undefined)[][];
+    /** 与 lyrics 逐行对应的词元源码区间，随歌词一并解析得出；没有源码的行为 undefined */
+    private readonly lyricSpans: (readonly (SourceSpan | undefined)[] | undefined)[] = [];
     override get children() { return [this.content]; }
 
-    /** 仅在导航定位读取时按需计算词元源码区间，正常编译渲染零开销 */
     lyricTokenSpan(row: number, index: number): SourceSpan | undefined {
-        this.cachedLyricSpans ??= this.lyricSources.map(({ source, lyric, span }) => {
-            const { start, end } = trimRange(source, span.start, span.end);
-            const quoted = isQuotedString(source, start, end);
-            const base = start + (quoted ? 1 : 0), raw = source.slice(base, end - (quoted ? 1 : 0));
-            // 表达式求值得到的歌词（如 @h、"1"+"3"）与原文不对应，无法逐字映射：每个词元都指向整个参数
-            const literal = parseString(source.slice(start, end));
-            if (lyric !== (typeof literal === "string" ? literal : raw)) return parseLyric(lyric).map(() => ({ start, end }));
-            const offsets: number[] = [];
-            let c = 0;
-            if (lyric !== raw || !raw.includes("\\u")) {
-                raw.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (m, _, i: number) => {
-                    while (c <= i) offsets.push(base + c++);
-                    c = i + m.length;
-                    return "";
-                });
-            }
-            while (c <= raw.length) offsets.push(base + c++);
-            const tokenSpans: (SourceSpan | undefined)[] = [];
-            parseLyric(lyric, offsets, tokenSpans);
-            return tokenSpans;
-        });
-        return this.cachedLyricSpans[row]?.[index];
+        return this.lyricSpans[row]?.[index];
     }
 
     /**
@@ -317,8 +318,7 @@ L: la la la
 
     override loweringExit(ctx: LoweringContext) {
         if (this.lyrics.length > 0) {
-            const { nodes, nameHost, frames } = ctx.endLoweringGroup<VoiceLyricsGroup>(this);
-            ctx.addAttachment(new VoiceLyricsAttachment(nodes, nameHost, frames));
+            for (const attachment of lyricsAttachments(ctx.endLoweringGroup<VoiceLyricsGroup>(this))) ctx.addAttachment(attachment);
         }
         return [];
     }
@@ -362,7 +362,9 @@ L: la la la
 
     addLyric(name: string | number, lyric: string, span: SourceSpan | null = null, ctx: ParserContext | null = null) {
         if (typeof name === "number") name = "";
-        const tokens = parseLyric(lyric);
+        const sourceMap = ctx && span ? lyricSourceMap(ctx.source, lyric, span) : undefined;
+        const spans: (SourceSpan | undefined)[] = [];
+        const tokens = parseLyric(lyric, Array.isArray(sourceMap) ? sourceMap : undefined, spans);
         if (tokens.length === 0 && ctx && span) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_EMPTY_LYRIC",
@@ -371,8 +373,8 @@ L: la la la
                 { name },
             ));
         }
-        this.cachedLyricSpans = undefined;
-        if (ctx && span) this.lyricSources[this.lyrics.length] = { source: ctx.source, lyric, span };
+        // 无法逐字映射时，每个词元（含占位槽）都指向整个参数
+        this.lyricSpans[this.lyrics.length] = sourceMap && (Array.isArray(sourceMap) ? spans : tokens.map(() => ({ ...sourceMap })));
         this.lyrics.push({ name, tokens });
         if (span) {
             // 歌词是成节点之后才补上来的，祖先的 span 得一起长，否则按源码位置查节点会漏掉歌词那几行
