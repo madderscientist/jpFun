@@ -54,8 +54,8 @@ function findLineEnd(source: string, start: number, end = source.length) {
  *
  * 先在本区间自然求解（宽度不限，因此更窄的 hook 已固化的布局原样保留），再移动边界：
  * 侧槽的两个边界重合成一个点，center 的两个边界贴住内容的几何左右沿。
- * 整段随即固化，最终求解合并成一根刚性列，而刚性列的宽度只取首末边界，
- * 中间列的相对布局原样保留。
+ * 整段随即固化，最终求解合并成一根刚性列，中间列的相对布局原样保留。
+ * 刚性列对外取各列占用的包络，所以随后清空中间列的占用（见 clearSlot），由边界代表整槽
  */
 function layoutHeadSlot(
     { columns, rows, start, end, X, solve }: HorizontalLayoutHookContext,
@@ -76,6 +76,13 @@ function layoutHeadSlot(
         X[start] = left;
         X[end] = right;
     } else X[end] = X[start];
+}
+
+/** 槽内各列不在弹簧链上占位：侧槽求解后另行排行，center 由贴住内容的边界代表 */
+function clearSlot({ columns, start, end }: HorizontalLayoutHookContext) {
+    for (let c = start + 1; c < end; c++) {
+        for (const element of columns[c]) element.WL = element.WR = element.margin_L = element.margin_R = 0;
+    }
 }
 
 /** 首边界横排时协调整块 Head 的工作表，只活到侧栏收尾 */
@@ -185,14 +192,15 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         this.slots.forEach((slot, index) => {
             line.registerHorizontalLayoutHook([slot.start, slot.end], hook => {
                 layoutHeadSlot(hook, index === 1);
-                if (index === 1) return;
-                for (let c = hook.start; c <= hook.end; c++) {
+                if (index !== 1) for (let c = hook.start; c <= hook.end; c++) {
                     for (const { box, WL, WR } of hook.columns[c]) data.reach.set(box, { WL, WR });
                 }
+                clearSlot(hook);
+                if (index === 1) return;
                 // 全局列求解之后侧栏各行从槽边界向内重排：不改 TimeColumn，只覆盖成员的 box.x；center 继续使用全局列坐标
                 const { start, end } = slots[index];
                 return () => this.packRows(this.ast.owner.slots[index], index === 0 ? start.box.x : end.box.x, data);
-            });
+            }, true);
         });
     }
 

@@ -1,7 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
 import { SNUG } from "../../layout/model.js";
-import type { LineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
+import type { HorizontalLayoutHook, LineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { TimeColumn, type LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Track } from "../../lowering/track.js";
@@ -206,21 +206,21 @@ class RestTemporal extends TemporalNodeBase {
         if (column < 0) return;
         const barAt = (index: number) => line.columns[index]?.find(
             host => host.node.track === node.track && host.node.mergeKey === MERGE_KEY_ANCHOR)?.node ?? node;
-        const first = barAt(column - 1);
-        const last = barAt(column + 1);
-        if (first === last) return;
-        line.registerHorizontalLayoutHook([first, last], ({ columns, rows, start, end, fixed, gaps }) => {
-            // 休止与相邻小节线紧排（见 SNUG）：各声部都不留弹性间隙，撑满行宽时也不拉开；之后的占用（如休止上的房子）照样撑开
-            for (let i = start; i < end; i++) {
-                if (fixed[i]) continue;
-                for (let row = 0; row < rows; row++) {
-                    // 右侧留隙已在休止盒内，左侧与前一列之间补同样的列间隔；缺损轨的占位元素不是节点，没有这个标记
-                    const rest = (columns[i + 1][row].time as RestHost)[REST_HOST];
-                    if (rest) gaps[i + 1] = Math.max(gaps[i + 1], rest.ast.size * 0.25);
-                }
-                fixed[i] = SNUG;
-            }
-        });
+        // 休止与相邻的小节线紧排（见 SNUG），两侧各是一条缝：各声部都不留弹性间隙，撑满行宽时也不拉开；之后的占用（如休止上的房子）照样撑开。
+        // 右侧留隙已在休止盒内，左侧与小节线之间补同样的列间隔，由只含休止一列的 hook 写入，跨过它的都看得见
+        const snug: HorizontalLayoutHook = ({ start, fixed }) => {
+            if (!fixed[start]) fixed[start] = SNUG;
+        };
+        const before = barAt(column - 1);
+        if (before !== node) {
+            const gap = this.ast.size * 0.25;
+            line.registerHorizontalLayoutHook([node, node], ({ start, gaps }) => {
+                gaps[start] = Math.max(gaps[start], gap);
+            });
+            line.registerHorizontalLayoutHook([before, node], snug);
+        }
+        const after = barAt(column + 1);
+        if (after !== node) line.registerHorizontalLayoutHook([node, after], snug);
     }
 
     override paint({ box, data: { metrics, lineWidth } }: LayoutHost<RestLayout>, painter: Painter) {

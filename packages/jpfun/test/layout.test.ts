@@ -7,7 +7,8 @@ import { layoutDocument } from "../src/layout/engine.js";
 import { getLayoutBounds, placeMembers } from "../src/layout/host.js";
 import { chooseLineBreaks } from "../src/layout/lineBreak.js";
 import { Fraction } from "../src/fraction.js";
-import { layoutElement, layoutHorizontal, solveSpring } from "../src/layout/model.js";
+import { SNUG, layoutElement, layoutHorizontal, layoutHorizontalRegion, solveSpring } from "../src/layout/model.js";
+import { widenSpan } from "../src/layout/horizontal.js";
 import { Track } from "../src/lowering/track.js";
 import { isLayoutAttachment, type AttachmentLayoutContext, type AttachmentRead, type HorizontalLayoutHook, type HorizontalSolver, type LayoutAttachment, type LayoutRegion, type LineView } from "../src/layout/types.js";
 import type { AttachmentPainter, NotationFactory } from "../src/layout/notation.js";
@@ -64,17 +65,20 @@ test("horizontalOnly 保留横向约束与子域尺寸，横排后同步复合�
     deepStrictEqual(horizontal.layout.diagnostics, complete.layout.diagnostics);
 });
 
-test("区间 hook 按跨度由小到大执行，单列 hook 写入它之前的间隔，跨过它的 hook 能读到，求解后不能再登记", () => {
-    const lowered = lower("1 2 3");
-    const [first, second, last] = lowered.columns.flat().filter(node => node.visual);
+test("区间 hook 按末列由内向外执行，跨入锁定区间的推迟到它之后，单列 hook 写入它之前的间隔，求解后不能再登记", () => {
+    const lowered = lower("1 2 3 4");
+    const [first, second, third, last] = lowered.columns.flat().filter(node => node.visual);
     const order: string[] = [];
-    let seen = NaN;
+    let seen: number[] = [];
     let late: unknown;
     const separate = (gap: number): HorizontalLayoutHook => ({ gaps, start }) => void (gaps[start] = Math.max(gaps[start], gap));
     const probe: LayoutAttachment = {
         layer: "foreground",
         prepareHorizontal([line]) {
-            line.registerHorizontalLayoutHook([first, last], ({ gaps }) => { order.push("whole"); seen = gaps[1]; });
+            line.registerHorizontalLayoutHook([first, third], ({ gaps, fixed }) => { order.push("cross"); seen = [gaps[1], ...fixed]; });
+            line.registerHorizontalLayoutHook([second, last], () => { order.push("same"); });
+            line.registerHorizontalLayoutHook([second, last], ({ solve }) => { order.push("lock"); solve(Infinity); }, true);
+            line.registerHorizontalLayoutHook([third, last], () => { order.push("inner"); });
             line.registerHorizontalLayoutHook([first, first], () => { order.push("single"); });
             line.registerHorizontalLayoutHook([first, first], separate(15));
             line.registerHorizontalLayoutHook([second, second], separate(40));
@@ -88,9 +92,9 @@ test("区间 hook 按跨度由小到大执行，单列 hook 写入它之前的�
     };
     lowered.attachments.push(probe);
     const layout = layoutDocument(lowered, layoutContext);
-    const base = layoutDocument(lower("1 2 3"), layoutContext);
-    deepStrictEqual(order, ["single", "whole"]);
-    deepStrictEqual(seen, 40);
+    const base = layoutDocument(lower("1 2 3 4"), layoutContext);
+    deepStrictEqual(order, ["single", "inner", "same", "lock", "cross"]);
+    deepStrictEqual(seen, [40, 0, 1, 1]);
     assert(late instanceof Error, "求解后登记的间隔不会生效，必须报错");
     const [a, b] = layout.hosts.filter(host => host.node.visual).map(host => getLayoutBounds(host));
     assert(nearly(a.x, getLayoutBounds(base.hosts.find(host => host.node.visual)!).x + 15), "左墙间隔把首列右移");
@@ -425,6 +429,63 @@ test("列间隔是硬间隔：挤压只压缩弹性部分，列序不反转", ()
             .filter(host => host.node.kind === "note").map(({ box }) => box.x + box.anchor);
         assert(anchors.every((x, i) => i === 0 || x >= anchors[i - 1] - 1e-6), `${width}: 列序不得反转 ${anchors}`);
     }
+});
+
+test("段距：紧排的段不分走弹性，切片求解时片首的段距不算墙宽，与已解区间部分交叉的求解报错", () => {
+    const track = new Track();
+    const cells = () => [0, 1, 2].map(t => [layoutElement({ alpha_L: 8, alpha_R: 8 }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track })]);
+    const anchors = (columns: ReturnType<typeof cells>) => columns.map(([{ box }]) => box.x + box.anchor);
+    // 有自由段时紧排段贴着占用，跨度的自然距离全由自由段承担
+    let columns = cells();
+    layoutHorizontal(columns, Infinity, { hooks: [{ start: 0, end: 2, hook: context => { context.fixed[0] = SNUG; widenSpan(context, 0, 2, 0, 100); } }] });
+    const [a, b, c] = anchors(columns);
+    assert(nearly(b - a, 10) && nearly(c - a, 100), `${b - a} ${c - a}`);
+    // 替代算法另解后两列：第一段的段距在片外，结果与两列单独排一样
+    let sliced: number[] = [];
+    const solver: HorizontalSolver = (columns, rows, X, limit) => {
+        const local = new Float64Array(2);
+        layoutHorizontalRegion(columns.slice(1), rows, local, new Uint8Array(1), Infinity, solveSpring);
+        sliced = [...local];
+        return solveSpring(columns, rows, X, limit);
+    };
+    layoutHorizontal(cells(), Infinity, { solver, hooks: [{ start: 0, end: 1, hook: ({ widen }) => widen(0, 100, 120) }] });
+    const alone = new Float64Array(2);
+    layoutHorizontalRegion(cells().slice(1), 1, alone, new Uint8Array(1), Infinity, solveSpring);
+    deepStrictEqual(sliced, [...alone]);
+    // 段距落在紧排合并的列上时，合并列照样标着段距，片首照样不算
+    const merged: HorizontalSolver = (columns, rows, X, limit) => {
+        const local = new Float64Array(1);
+        layoutHorizontalRegion(columns.slice(1), rows, local, new Uint8Array(0), Infinity, solveSpring);
+        sliced = [...local];
+        return solveSpring(columns, rows, X, limit);
+    };
+    layoutHorizontal(cells(), Infinity, { solver: merged, hooks: [
+        { start: 0, end: 1, hook: ({ widen }) => widen(0, 100, 120) },
+        { start: 1, end: 2, hook: ({ fixed, start }) => void (fixed[start] = SNUG) },
+    ] });
+    deepStrictEqual(sliced, [5]);
+    throws(() => layoutHorizontal(cells(), Infinity, { hooks: [
+        { start: 1, end: 2, hook: ({ solve }) => solve(Infinity), locks: true },
+        { start: 0, end: 1, hook: ({ solve }) => solve(120, 0), locks: true },
+    ] }), /nest or be disjoint/);
+    throws(() => layoutHorizontal(cells(), Infinity, { hooks: [{ start: 0, end: 1, hook: ({ solve }) => solve(Infinity) }] }), /Only locking/);
+    // 跨入内锁而推迟的约束仍先于同首列、包住它的外锁，与登记顺序无关
+    const four = () => [0, 1, 2, 3].map(t => [layoutElement({ alpha_L: 8, alpha_R: 8 }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track })]);
+    const nest: { start: number; end: number; hook: HorizontalLayoutHook; locks?: boolean }[] = [
+        { start: 0, end: 3, hook: ({ solve }) => solve(200, 0), locks: true },
+        { start: 2, end: 3, hook: ({ solve }) => solve(50, 0), locks: true },
+        { start: 0, end: 2, hook: ({ widen }) => widen(0, 105) },
+    ];
+    for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+        columns = four();
+        layoutHorizontal(columns, 400, { hooks: order.map(i => nest[i]) });
+        const [x0, x1, , x3] = anchors(columns);
+        assert(x1 - x0 >= 105 - 1e-6 && nearly(x3 - x0, 190), `${order}: ${anchors(columns)}`);
+    }
+    // 墙外没有弹性余量：自然布局恰好放得下的区间撑满时不被挤压，与不撑满时的间距相同
+    columns = [8, 20, 8].map((alpha_R, t) => [layoutElement({ alpha_L: 8, alpha_R }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track })]);
+    layoutHorizontal(columns, 74, { fillMinRatio: 0 });
+    deepStrictEqual(anchors(columns), [5, 31, 69]);
 });
 
 test("占位元素只继承同列内容的自然间隙，不继承关系或微调留出的空白", () => {
@@ -1157,6 +1218,20 @@ test("横向查询里横坐标相同的主体与附件同进同出，不随坐�
         const hit = results.find(Boolean);
         assert(results.every(result => !result || result === hit) && hit?.startsWith("-50 "), `${margin} ${JSON.stringify(results)}`);
     }
+});
+test("横排时已知在这一行没有段的附件不记墨迹：什么也不读的画法不撑框", () => {
+    const source = `@box(@voices(@voice(1),@voice(2),connect="{1-2:LongGroup}"),width=80px,stroke=0px)`;
+    throws(() => compileScore(source), { code: "E_BOX_WIDTH_TOO_SMALL" }, "画在框里的组名撑框");
+    const { layout } = compileScore(source, {
+        notation: () => ({
+            relation: attachment => attachment.kind !== "voices" ? undefined : {
+                prepareHorizontal: attachment.prepareHorizontal!.bind(attachment),
+                createGeometry: attachment.createGeometry.bind(attachment),
+                reads: () => [],
+            },
+        }),
+    });
+    assert(!layout.diagnostics.length, JSON.stringify(layout.diagnostics));
 });
 test("跨槽词与双音震音按整列的实际间距让位：别的声部已撑开的段不再给词尾留位，震音只为画它的声部让位", () => {
     const anchors = (source: string) => {

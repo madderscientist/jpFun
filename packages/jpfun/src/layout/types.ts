@@ -64,6 +64,11 @@ export interface LayoutElement {
     WR: number;     // 右物理宽度
     margin_L: number;   // 无约束弹簧长度 要求非负
     margin_R: number;
+    /**
+     * 段距元素：只交给求解算法的那条段距轨（见 HorizontalLayoutHookContext.widen）。WL 与 margin_L 是这一列与前一列锚点之间的距离，
+     * 不是这一列的宽度，右侧恒为 0。切片求解时首列的它属于片外的前一段（layoutHorizontalRegion 自动不计），取列自身的宽度时也不算
+     */
+    segment?: true;
 }
 
 /**
@@ -75,30 +80,42 @@ export type HorizontalSolver = (columns: LayoutElement[][], rows: number, X: Flo
 export interface HorizontalLayoutHookContext {
     readonly columns: LayoutElement[][]; // 完整归一化矩阵，用于查看区间外邻居
     readonly rows: number;               // fillPlaceholders 得到的 Track 行数
-    /** 同一行里互相避让的几组槽（各组至少两条轨）：求解时各列按组取包络：占用取最大，自然伸展见 separation */
-    readonly lanes: readonly (readonly number[])[];
     readonly start: number;
     readonly end: number;
     readonly X: Float64Array;            // 全行列坐标
     /**
-     * 各列与后一列之间：0 自由；1 已锁定，两列只能整体移动，X 给出它们的距离；
+     * 各列与后一列之间：0 自由；1 已锁定（只由 solve 写入），两列只能整体移动，X 给出它们的距离；
      * {@link SNUG} 紧排，求解时锁定为此刻的物理距离（两侧占用之和）加上列间隔，不留弹性间隙、不交给求解算法：此前写入的占用照样撑开它，之后不被撑满或跨行对齐拉开
      */
     readonly fixed: Uint8Array;
     /**
      * 各列与前一列（0 为左墙，末项为右墙）之间额外留出的硬间隔，挤压时不被压缩
      * 间隔不属于任何一列：跨过它的定宽框把它算进去，止于它或从它开始的不算。只含一列的 hook 可以写入这一列之前的间隔，
-     * 跨过它的 hook 都在其后执行，因此都能读到，例如五线谱的行首记号
+     * 跨过它的 hook 都在其后执行，因此都能读到；止于它之前的 hook 都已执行（跨入含这一列的锁定区间而推迟的除外，它们只会再撑开前面的段），
+     * 前面的距离可以按已解的读，例如五线谱的行首记号
      */
     readonly gaps: Float64Array;
     /**
+     * 列 c 与后一列的锚点此刻至少相距多远：已锁定的是已解的距离；其余是两侧占用之和（同一行的几条轨按包络）加上间隔，与段距（widen）的较大者；
+     * natural 时取自然距离（紧排的段没有弹性余量，仍取实宽）
+     */
+    distance(c: number, natural?: boolean): number;
+    /**
+     * 段距：让列 c 与后一列的锚点至少相距 hard、自然距离至少为 natural（缺省等于 hard），与 distance 同一把尺子（含间隔），写入取最大、与先后无关。
+     * 这是两列之间的距离而不是哪一列的占用：不随刚性区间转记；已锁定的段不再改变，紧排的段只兑现实宽。
+     * 例如跨几列的括线标号、长词按比例分到各段的宽度（hard），定宽框让内列的墨迹留在框里（只加自然距离，压缩时先于占用让步）。
+     * 已够的段自然距离不变，但受挤时与占用一同受力
+     */
+    widen(c: number, hard: number, natural?: number): void;
+    /**
      * 就地求解本区间 [start, end]，宽度 width 为首末列外沿之间的可用宽度（Infinity 为自然布局），fillMinRatio 见 layoutHorizontalRegion；
-     * 用本行的求解算法，含同一行的避让、区间内的间隔与锁定。之后本区间全部锁定，在外层只以首末列的占用参与求解
+     * 用本行的求解算法，含同一行的避让、区间内的间隔与锁定。之后本区间全部锁定，成为刚体：每个 hook 之后框架把区间里越出首（末）列的占用投影到首（末）列，
+     * 外层只读首末列；一侧没有占用的列不投影。只有登记为锁定的 hook 可以调用
      */
     solve(width: number, fillMinRatio?: number): void;
     /**
      * 登记这个 hook 的附件画到了元素一侧距锚点 extent 处（可以越过相邻的列），不影响求解，只供包住它的框按作用域容下；
-     * 占用另写在元素上。附件身份取 lowering 里登记的那一个（画法被替换时也是），本轮不画的附件与主体登记的 hook 不记
+     * 占用另写在元素上。附件身份取 lowering 里登记的那一个（画法被替换时也是）；本轮不画的附件、已知在这一行没有段的附件与主体登记的 hook 不记
      */
     ink(element: LayoutElement, side: "L" | "R", extent: number): void;
 }
@@ -171,7 +188,8 @@ export type LayoutRange = readonly [from: TemporalNodeBase, to: TemporalNodeBase
  * attachment 在谱面行 line 上生成一段几何时的上下文，纵向查询都在这一行
  *
  * 纵向只看得见自己在这一行的框架（见 LayoutAttachment.reads）：按轨查询框架之外的行会抛错，整行查询只含框架之内的行。
- * 查询给出的纵向位置与主体的 box 同一坐标系；横向拓扑与主体的 x（lines、hostOf）各行都可读，按行号的查询（pageOfLine、rowOf、lineSpan）只接受本域有视图的行。
+ * 查询给出的纵向位置与主体的 box 同一坐标系；横向拓扑与主体的 x（lines、hostOf）各行都可读，主体的 y 只对 reads 里的节点有意义（这一段随它们平移），其余的纵向用查询；
+ * 按行号的查询（pageOfLine、rowOf、lineSpan）只接受本域有视图的行。
  * 测量至多两次：定尺寸时以框架的视觉轴为 0，坐标只在框架内部有意义；锚的后置平移彼此不一致时在最终坐标里重测，主体已施加平移
  */
 export interface AttachmentLayoutContext extends LayoutContext {
@@ -296,9 +314,12 @@ export interface LineView {
     trackIndexOf(node: TemporalNodeBase): number;
     /**
      * 注册在 LayoutElement 归一化后、求解前执行的横向布局 hook，只能在本域的横向准备（主体与附件的 prepareHorizontal）中调用，其余时候抛错
-     * range 两端不在本行时忽略；hook 按跨度从小到大执行，同跨度按登记顺序
+     * range 两端不在本行时忽略。locks 为真时 hook 定下区间内的间距（solve），锁定的区间只能嵌套或分离。
+     * 不锁定的 hook 跨入锁定的区间（首列在它之前、末列在它之内）时推迟到它之后、以它的末列计。hook 按末列从左到右执行，末列相同时内层先：
+     * 首列靠右的先，首列相同时原区间短的先，原区间相同按登记顺序（作用域内的附件先登记）。因此嵌套的由内向外，锁定的区间先看到其中的约束，
+     * 跨入它的约束按它定下的距离分配到它之外的段；止于某列之前的约束都先于只含这一列的执行，后者读得到它们解出的距离（推迟的除外）
      */
-    registerHorizontalLayoutHook(range: LayoutRange, hook: HorizontalLayoutHook): void;
+    registerHorizontalLayoutHook(range: LayoutRange, hook: HorizontalLayoutHook, locks?: boolean): void;
 }
 
 /**
@@ -400,12 +421,13 @@ export interface LayoutAttachment extends LoweringAttachment {
      * 用 reserveHost 要求端点的排版范围至少伸到多远，超出内容的部分是纯留白，例如连音线在端点上方留白、滑音让出横向空间
      * 在端点的尺寸、装饰与微调确定后按登记顺序对每个端点调用，不论本轮由哪种记谱法负责这个节点；
      * 复合体内的端点同样经过这里，因此和弦成员上的框也能撑开成员。
-     * line 是端点占列的谱面行，复合体自己排列的成员不占列、没有它：此时只有列拓扑可用，同行别的主体可能还没准备，只按身份比较；横向约束仍在 prepareHorizontal 登记。
-     * 可以返回这个附件画在这个端点上、此时已能确定的墨迹（相对墨迹盒左上角），如滑音线高出数字的尖端、单主体框的上下框线、两端都落在这个主体上的括线标号
-     * （只知道横向范围时记成内容框里零高的矩形）：它不推开邻居，只让随后预留、作用域包含这个附件的框容下它（框把它并入成员的排版范围）；
-     * 横排时才知道的墨迹由 hook 记下（见 HorizontalLayoutHookContext.ink）；画法不生成几何时不计
+     * inColumn 表示端点占列、横排时还会经过 hook；复合体自己排列的成员不占列，横向此时就要定下。同行别的主体可能还没准备，只按身份比较；横向约束在 prepareHorizontal 登记。
+     * 可以返回这个附件画在这个端点上、此时已能确定的墨迹（相对墨迹盒左上角），如滑音线高出数字的尖端、单主体框的上下框线：
+     * 它不推开邻居，只让随后预留、作用域包含这个附件的框容下它（框把它并入成员的排版范围）；
+     * 横排时才知道的墨迹由 hook 记下（见 HorizontalLayoutHookContext.ink）；画法不生成几何时不计。
+     * 返回的墨迹是此时作出的承诺，之后不因附件在这一行没有段而撤销，拿不准的横向范围应留给 hook
      */
-    reserve?(host: LayoutHost, context: LayoutContext, line?: LineView): void | Readonly<Rect>;
+    reserve?(host: LayoutHost, context: LayoutContext, inColumn: boolean): void | Readonly<Rect>;
     /** 相对于 Temporal 主体的绘制层；background 比内容先绘制 */
     readonly layer: "background" | "foreground";
     /**
@@ -417,7 +439,7 @@ export interface LayoutAttachment extends LoweringAttachment {
     /**
      * 几何读到的节点、行与附件（见 AttachmentRead）；缺省为 endPoints，相邻两个端点跨行时再加上所跨各行的行结构 { line, track }：
      * 较晚一行依托较晚端点的轨，其余依托较早端点的轨。
-     * 每个测量域在行划分确定之后、横向准备之前调用一次，只依赖行结构；lines 同 prepareHorizontal 按行号索引，宜返回小而具体的读项。子域据此认领附件：读到的一切都在块内才归它，否则交给外层测量；
+     * 每个测量域在行划分确定之后、横向准备之前调用一次，只依赖行结构与宿主准备时定下的测量（如 lyric 端口、文字宽度；不含横排前才发布的 system.left），不读位置；lines 同 prepareHorizontal 按行号索引，宜返回小而具体的读项。子域据此认领附件：读到的一切都在块内才归它，否则交给外层测量；
      * 横向约束（prepareHorizontal）则在包含全部端点的最内层域执行。记谱法不画的附件不是读项
      *
      * 附件在它读到的每个谱面行上各测一段（createGeometry），各段的框架只由这一行读到的决定：都在同一行时是这一行，否则是它们最近的公共轨连同其全部分组。

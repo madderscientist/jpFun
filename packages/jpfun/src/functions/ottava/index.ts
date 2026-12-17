@@ -1,5 +1,5 @@
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
-import { localBounds, unionLayoutBoxes } from "../../layout/host.js";
+import { unionLayoutBoxes } from "../../layout/host.js";
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LayoutHost, LayoutRegion, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -161,15 +161,7 @@ class OttavaAttachment implements LayoutAttachment {
         };
     }
 
-    /** 只挂在一个占列主体上的八度号只画在它上面：标号与末端钩作为墨迹报出（只知道横向范围，记成内容框顶上零高的矩形），让包住它的框容下；让位仍由 prepareHorizontal 声明 */
-    reserve(host: LayoutHost, { textMeasurer }: LayoutContext, line?: LineView) {
-        const [head, tail] = this.endPoints;
-        if (head !== tail || !line || line.columnOf(head) < 0) return;
-        const { left, right, width } = this.extent(host, host, textMeasurer);
-        return { x: host.box.anchor - left, y: localBounds(host, true).y, w: Math.max(width, left + right), h: 0 };
-    }
-
-    /** 首末端点在同一行时，八度号容下自己的标号：不足时撑开两端之间的距离，同列时向右让出 */
+    /** 首末端点在同一行时，八度号容下自己的标号：不足时撑开两端之间的距离，同列时向右让出；两端的墨迹记在端点上，包住它的框因此容下 */
     prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf, textMeasurer }: LayoutContext) {
         const [head, tail] = this.endPoints;
         const view = lines[lineOf(head)];

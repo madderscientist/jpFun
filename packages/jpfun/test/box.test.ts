@@ -116,10 +116,9 @@ test("同一 lowering 改为自适应宽度后重排，不沿用上一轮的定�
         `relayout must match a fresh adaptive box, got w=${relaid.w}, expected ${fresh.w}`);
 });
 
-test("矛盾、交叉与过窄的 box 各自报告到它的声明处", () => {
+test("交叉与过窄的 box 各自报告到它的声明处", () => {
     // 交叉约束只要求指向引入交叉的那个 box，其余都指向整个外层声明
     for (const [source, code, whole] of [
-        [`@box(@box({1 2},padding=0px,stroke=0px,width=60px),padding=0px,stroke=0px,width=80px)`, "E_BOX_CONSTRAINT_CONFLICT", true],
         [`@stack({@box({1 2 3},width=80px)}, {4 @box({5 6 7},width=80px)})`, "E_BOX_CONSTRAINT_CROSSING", false],
         [`@box({1 2},width=1px)`, "E_BOX_WIDTH_TOO_SMALL", true],
     ] as const) {
@@ -427,6 +426,25 @@ test("跨越定宽框的长词按框锁住的实际距离分配，不越过下�
         assert(word.x + word.w <= next.x + 1e-6, `${source}: ${word.x + word.w} ${next.x}`);
     }
 });
+test("从框前跨入定宽框的括线与长词在框定下距离之后只撑开框前的段：框保持定宽，框内不重叠", () => {
+    for (const source of [
+        `1@a @box({2 3@b 4},width=70px,stroke=0px) @volta(a,b,1,2,3,4,5,6,7,8,9,10,11)`,
+        `1@a @box({2 3@b 4 5},width=90px,stroke=0px) @volta(a,b,1,2,3,4,5,6,7,8,9,10,11)`,
+        `@voice({1 @box({2 3 4},width=70px,stroke=0px)},,"{communication@@} y")`,
+        `@voice({1 @box({2 3 4 5},width=90px,stroke=0px)},,"{communication@@} y")`,
+        `@voice({1 1 @box({2 3 4},width=70px,stroke=0px)},,"{internationalization@@@} y")`,
+        `@voice({1 @box({2 3 4},width=70px,stroke=0px)},,"{internationalization@@} y")`,
+    ]) {
+        const layout = layoutOf(source);
+        const frame = layout.attachments.find(item => item.kind === "box")!.regions[0];
+        assert(nearly(frame.w, Number(/width=(\d+)px/.exec(source)![1])), `${source}: 框宽 ${frame.w}`);
+        const notes = layout.hosts.filter(host => host.node.visual).map(host => getLayoutBounds(host)).sort((p, q) => p.x - q.x);
+        notes.slice(1).forEach((note, i) => assert(note.x >= notes[i].x + notes[i].w - 1e-6, `${source}: 音符重叠于 ${note.x}`));
+        const words = layout.attachments.filter(item => item.kind === "lyrics").flatMap(item => item.regions).sort((p, q) => p.x - q.x);
+        strictEqual(words.length, source.startsWith("@voice") ? 2 : 0);
+        words.slice(1).forEach((word, i) => assert(words[i].x + words[i].w <= word.x + 1e-6, `${source}: ${words[i].x + words[i].w} ${word.x}`));
+    }
+});
 test("单主体定宽框的左右沿由横排一次定下：晚到的悬挂标点只让内容偏心，同宽套框重合，两侧照常只隔自然间隙", () => {
     const nested = layoutOf(`@box(@box(@voice(1,,"“ha"),width=100px,stroke=0px),width=100px,stroke=0px)`);
     const [inner, outer] = nested.attachments.filter(item => item.kind === "box").map(item => item.regions[0]);
@@ -472,9 +490,146 @@ test("定宽框压得比内容窄时越出框线的歌词照样推开框外的�
     expectLayoutError("@meter(2,4) @box({| @rest(4) | 1},width=40px,padding=0px,stroke=0px)", "E_BOX_WIDTH_TOO_SMALL");
 });
 
+test("定宽框里内列越出的内容只是段距：不在框外虚占，压缩时先于音符让步，不误报过窄", () => {
+    const parts = (source: string) => {
+        const layout = layoutOf(source);
+        const notes = layout.hosts.filter(host => host.node.kind === "note").map(host => getLayoutBounds(host));
+        const words = layout.attachments.filter(item => item.kind === "lyrics").flatMap(item => item.regions);
+        return { frame: layout.attachments.find(item => item.kind === "box")!.regions[0], notes, words, diagnostics: layout.diagnostics };
+    };
+    // 首音上的长词越出窄框：框外的邻音只让开框与词尾
+    const plain = parts("0 @box({1 2},width=45px,padding=0px,stroke=0px) 4");
+    const gap = plain.notes[3].x - (plain.frame.x + plain.frame.w);
+    const long = parts(`0 @box(@voice({1 2},,"{SuperLongWord@}"),width=45px,padding=0px,stroke=0px) 4`);
+    const [word] = long.words;
+    assert(long.notes[3].x <= Math.max(long.frame.x + long.frame.w, word.x + word.w) + gap + 1e-6, `${long.notes[3].x} ${word.x + word.w}`);
+    // 内列的长前缀让它留在框里，压到比它窄时音符照样排开
+    for (const width of [80, 75]) {
+        const { notes, diagnostics } = parts(`0 @box(@voice({1 2 3},,"x ““““““一 z"),width=${width}px,padding=0px,stroke=0px) 4`);
+        assert(diagnostics.length === 0 && [1, 2].every(i => notes[i + 1].x >= notes[i].x + notes[i].w - 1e-6), `${width}: ${JSON.stringify(notes)}`);
+    }
+});
+
+test("越出定宽框的内容推开框外的一切：内层自适应框的框线按实际间距投影，跨轨框的外溢让开每条轨", () => {
+    for (const padding of [13, 20]) {
+        const source = `@box(@box(@voice({1 2},,"{SuperLongWord@}"),padding=${padding}px),width=100px,padding=0px,stroke=0px) 4`;
+        const layout = layoutOf(source);
+        const right = Math.max(...layout.attachments.filter(item => item.kind === "box").map(({ regions: [frame] }) => frame.x + frame.w));
+        const next = getLayoutBounds(layout.hosts.find(host => host.node.ast.sourceSpan.start === source.lastIndexOf("4"))!);
+        assert(next.x >= right - 1e-6, `padding=${padding}px: ${right} ${next.x}`);
+    }
+    const layout = layoutOf(`@box(@stack(@voice({1 2},,"{SuperLongWord@}"),{4 5 6 7}),width=80px,padding=0px,stroke=0px) @box(1,padding=16px)`);
+    const word = layout.attachments.find(item => item.kind === "lyrics")!.regions[0];
+    const [, after] = layout.attachments.filter(item => item.kind === "box").map(item => item.regions[0]).sort((p, q) => p.x - q.x);
+    assert(after.x >= word.x + word.w - 1e-6, `${word.x + word.w} ${after.x}`);
+});
+
+test("确定画不出的框不占横向空间：内层框与不画的关系不算内容，真正画出的关系照样撑框", () => {
+    const empty = "@adjust(1,dl=-99px,dr=-99px,dt=-99px,db=-99px)";
+    const hide = { notation: () => ({ relation: (attachment: { kind?: string }) => attachment.kind === "slide" ? {} : undefined }) };
+    const layouts = [
+        `@box(${empty},width=80px,stroke=0px)`,
+        `@box(@box(${empty}),width=80px,stroke=0px)`,
+        `@box(@box(@box(${empty}),width=100px),width=80px,stroke=0px)`,
+        `@box(@slide(${empty}),width=80px,stroke=0px)`,
+    ].map(box => compileScore(`0 ${box} 2`, hide).layout);
+    const x = layouts.map(layout => layout.hosts.at(-1)!.box.x);
+    assert(layouts.every(layout => !layout.diagnostics.length && !layout.attachments.some(item => item.kind === "box" && item.regions.length)) && x.every(v => nearly(v, x[0])), x.join(" "));
+    const tied = layoutOf(`0 @box({${empty}@a ${empty}@b @tie(a,b)},width=80px,padding=10px,stroke=0px) 2`);
+    assert(tied.attachments.some(item => item.kind === "box" && item.regions.length) && tied.hosts.at(-1)!.box.x > x[0] + 80, "缩空的音符之间画出的连音线撑框");
+});
+
+test("休止两侧的小节线各是一条紧缝：框外多一根小节线不改变框内的最小宽度", () => {
+    const required = (source: string) => Number(expectLayoutError(source, "E_BOX_WIDTH_TOO_SMALL").params?.required);
+    const left = required("@meter(2,4) @box({| @rest(4)},width=55px,stroke=0px)");
+    assert(nearly(required("@meter(2,4) @box({| @rest(4)},width=55px,stroke=0px) |"), left), "框外的右栏不算框内");
+    // 左栏与休止之间的列间隔在框外，框内只算休止与右栏的紧缝
+    const right = required("@meter(2,4) | @box({@rest(4) |},width=55px,stroke=0px)");
+    assert(right > 55 && right < left, `${right} ${left}`);
+});
+
 test("嵌套定宽框逐层投影内层的内容，层数多时照样精确定宽", () => {
     let source = "@box(1,width=50px,padding=0px,stroke=0px)";
     for (let i = 2; i <= 16; i++) source = i % 2 ? `@box({2 ${source}},width=${50 * i}px,padding=0px,stroke=0px)` : `@box({${source} 2},width=${50 * i}px,padding=0px,stroke=0px)`;
     const widths = layoutOf(source).attachments.filter(item => item.kind === "box").map(item => item.regions[0].w);
     deepStrictEqual(widths.map(Math.round), Array.from({ length: 16 }, (_, i) => 50 * (i + 1)));
+});
+
+test("内层定宽框锁定了整段时，外层定宽框与单列时一样在两侧均分余量", () => {
+    for (const content of ["1", "{1 2}"]) {
+        const source = `@box(@box(${content},padding=0px,stroke=0px,width=60px),padding=0px,stroke=0px,width=80px)`;
+        const [inner, outer] = layoutOf(source).attachments.filter(item => item.kind === "box").map(item => item.regions[0]);
+        assert(nearly(inner.w, 60) && nearly(outer.w, 80) && nearly(inner.x - outer.x, 10), source);
+    }
+});
+test("锁定之后写进定宽区间内侧的占用照样推开区间外的邻居：推迟的跨入者与之后的框", () => {
+    const span = (source: string) => {
+        const layout = layoutOf(source);
+        const frames = layout.attachments.filter(item => item.kind === "box").map(item => item.regions[0]);
+        const notes = new Map(layout.hosts.map(host => [source.slice(host.node.ast.sourceSpan.start, host.node.ast.sourceSpan.end), host.box]));
+        return { frames, notes };
+    };
+    // 自适应框跨入同列另一轨的定宽框，推迟到它之后才留出右边距：框外的 7 仍在框线之外
+    const deferred = span("@stack({@box({1 2},padding=50px) 3 7},{4 @box({5 6},width=30px,padding=0px) 8})");
+    assert(deferred.notes.get("7")!.x >= deferred.frames[0].x + deferred.frames[0].w - 1e-6, "deferred");
+    // 从锁定末列起的框之后才留出左边距：框外的 4 让开，框不越出左页边
+    const later = span("@stack({0 @box({1 2},width=30px,padding=0px) 3},{4 5 @box({6 7},padding=50px)})");
+    const frame = later.frames.find(item => item.w > 100)!;
+    const four = later.notes.get("4")!;
+    assert(four.x + four.w <= frame.x + 1e-6 && frame.x >= 40 - 1e-6, "later");
+});
+test("定宽框的内容一次换算成自由段的段距：镜像对称，紧排的休止不被拉开，放得下时不越出框线", () => {
+    const parts = (source: string) => {
+        const layout = layoutOf(source);
+        const anchors = (kind: string) => layout.hosts.filter(host => host.node.kind === kind).map(host => host.box.x + host.box.anchor);
+        const [frame] = layout.attachments.filter(item => item.kind === "box").map(item => item.regions[0]).sort((p, q) => q.w - p.w);
+        const words = layout.attachments.filter(item => item.kind === "lyrics").flatMap(item => item.regions);
+        const inside = words.length > 0 && words.every(word => word.x >= frame.x - 1e-6 && word.x + word.w <= frame.x + frame.w + 1e-6);
+        return { anchors, inside, layout };
+    };
+    // 墙外的余量不挤压框内：比内容的自然宽度宽时词都在框里
+    assert(parts(`0 @box(@voice({1 2 3},,"x ““““““一 z"),width=140px,padding=0px,stroke=0px) 4`).inside, "wide box");
+    // 后缀与前缀互为镜像时间距也互为镜像，不随先处理哪一侧多收空间
+    const gaps = (source: string) => {
+        const [a, b, c] = parts(source).anchors("note");
+        return [b - a, c - b];
+    };
+    const [p, q] = gaps(`@box(@voice({1 2 3},,"一。。。。。。 一。。。。 一"),width=132px,padding=0px,stroke=0px)`);
+    const [r, s] = gaps(`@box(@voice({1 2 3},,"一 ““““一 ““““““一"),width=132px,padding=0px,stroke=0px)`);
+    assert(nearly(p, s) && nearly(q, r), `${p} ${q} / ${r} ${s}`);
+    // 有自由段时休止与小节线照旧紧排，悬挂的标点由自由段容下
+    const rest = (lyric: string) => {
+        const { anchors, inside } = parts(`@meter(2,4) 0 @box({| @rest(4) | @voice({1 2},,"${lyric}")},width=190px,padding=0px,stroke=0px) 3`);
+        const [bar] = anchors("bar"), [at] = anchors("rest");
+        return { inside, seam: at - bar };
+    };
+    const plain = rest("x y"), hanging = rest("““““““““一 y");
+    assert(hanging.inside && nearly(hanging.seam, plain.seam), `${hanging.seam} ${plain.seam}`);
+    // 首末的内层定宽框随首末列整体移动，其中非首末列的内容也由框线包住，包不下时报过窄
+    const late = (width: number) => `0 @box(@voice({1 @box({2 3},width=60px,padding=0px,stroke=0px)},,"x {SuperLongWord@}"),width=${width}px,padding=0px,stroke=0px) 4`;
+    const early = `0 @box(@voice({@box({1 2},width=60px,padding=0px,stroke=0px) 3},,"x ““““““““一 y"),width=200px,padding=0px,stroke=0px) 4`;
+    const tail = `0 @box(@voice({1 @box({2 3},width=60px,padding=0px,stroke=0px)},,"x 一。。。。。。。。 y"),width=200px,padding=0px,stroke=0px) 4`;
+    assert([late(150), early, tail].every(source => parts(source).inside), "end groups");
+    expectLayoutError(late(110), "E_BOX_WIDTH_TOO_SMALL");
+    // 只有紧排时紧排的段让给定宽：交错伸出的词靠拉开它们容下，不按紧排时的位置报过窄
+    const crossed = `@set(strict=true) @meter(1,4) @box(@voice({@box({1 |},width=60px,padding=0px,stroke=0px) @rest(4) @box({| 2},width=60px,padding=0px,stroke=0px)},,"一。。。。。。。。。。。。。。。。。。。。 ““““““““““““““““““““二"),width=350px,padding=0px,stroke=0px)`;
+    assert(parts(crossed).inside, "crossed");
+});
+
+test("画不出东西的歌词不占空间，没有墨迹的成员不撑开自适应框", () => {
+    const empty = "@adjust(1,dl=-99px,dr=-99px,dt=-99px,db=-99px)";
+    const last = (source: string) => layoutOf(source).hosts.at(-1)!.box.x;
+    for (const lyric of ["", "@"]) {
+        assert(nearly(last(`2 @box(@voice(${empty},,"${lyric}"),width=130px,padding=0px,stroke=0px) 3`), last(`2 @box(${empty},width=130px,padding=0px,stroke=0px) 3`)), JSON.stringify(lyric));
+        assert(nearly(last(`0 @box(@voice(${empty},,"${lyric}"),padding=10px) 2`), last(`0 @box(${empty},padding=10px) 2`)), JSON.stringify(lyric));
+    }
+    // 歌词行名称只画在有本轨目标的那一行上
+    const named = `@adjust(@voice(|,,verse="@"),dl=-99px,dr=-99px,dt=-99px,db=-99px)`;
+    assert(nearly(last(`2 @box(${named},width=130px,padding=0px,stroke=0px) 4`), last(`2 ${named} 4`)), "named row without targets");
+    assert(layoutOf(`@voice(1,,verse="@")`).attachments.some(item => item.kind === "lyrics" && item.regions.length), "named row");
+    // 框边贴着有墨迹的成员：框两侧与邻居的距离相同
+    const layout = layoutOf(`0 @box({${empty} 2},padding=20px,stroke=0px) 3`);
+    const frame = layout.attachments.find(item => item.kind === "box")!.regions[0];
+    const [before, , , after] = layout.hosts.map(host => getLayoutBounds(host));
+    assert(nearly(frame.x - (before.x + before.w), after.x - (frame.x + frame.w)), `${frame.x - (before.x + before.w)} ${after.x - (frame.x + frame.w)}`);
 });

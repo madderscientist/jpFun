@@ -1,8 +1,8 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import { getContentBounds } from "../../layout/host.js";
+import { contentReads, getContentBounds } from "../../layout/host.js";
 import { reserveSpan } from "../../layout/horizontal.js";
-import { isLayoutAttachment, type AttachmentLayoutContext, type LineView, type LayoutAttachment, type LayoutContext } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LineView, LayoutAttachment, LayoutContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
@@ -196,7 +196,7 @@ class TupletLayoutAttachment implements LayoutAttachment {
     }
 
     /** 括线在作用域内的全部可见内容之上；控制事件只参与时值缩放 */
-    reads() { return [...this.content.nodes.filter(node => node.visual), ...this.content.attachments.filter(isLayoutAttachment)]; }
+    reads() { return contentReads(this.content); }
 
     /**
      * 只有单段括线，没有跨谱面行的首段/末段几何；作用域内的关系越出这一行的部分不在括线之下。

@@ -1,5 +1,6 @@
 import { getLayoutBounds } from "../../layout/host.js";
-import { padSide, reserveSide, spanBudget, widenSegment } from "../../layout/horizontal.js";
+import { padSide, spanBudget, widenSpan } from "../../layout/horizontal.js";
+import { reserveSide } from "../../layout/model.js";
 import type {
     AttachmentLayoutContext,
     LineView,
@@ -202,10 +203,11 @@ export interface VoiceLyrics {
     readonly frames: readonly LayoutAttachment[];
 }
 
-/** 本轮的歌词目标与各行测量结果，全声部共用一份：词按目标的先后分配，不论目标在哪条轨 */
+/** 本轮的歌词目标与各行测量结果，全声部共用一份：词按目标的先后分配，不论目标在哪条轨；slots 是各轨的目标下标按谱面行分组 */
 interface LyricsLayout {
     targets: LayoutHost[];
     rows: (ReturnType<typeof measureLyricToken> | undefined)[][];
+    slots: Map<Track, Map<number, number[]>>;
 }
 
 function layoutOf(lyrics: VoiceLyrics, context: LayoutContext) {
@@ -216,7 +218,16 @@ function layoutOf(lyrics: VoiceLyrics, context: LayoutContext) {
         const style = lyricNameStyle(size, font);
         const rows = lyrics.map(({ tokens }) => tokens.slice(0, targets.length)
             .map(runs => runs?.length ? measureLyricToken(runs, style, context.textMeasurer) : undefined));
-        return { targets, rows };
+        const slots = new Map<Track, Map<number, number[]>>();
+        targets.forEach(({ node }, index) => {
+            let lines = slots.get(node.track);
+            if (!lines) slots.set(node.track, lines = new Map());
+            const line = context.lineOf(node);
+            const list = lines.get(line);
+            if (list) list.push(index);
+            else lines.set(line, [index]);
+        });
+        return { targets, rows, slots };
     });
 }
 
@@ -228,30 +239,38 @@ export function lyricsAttachments(lyrics: VoiceLyrics): VoiceLyricsAttachment[] 
 export class VoiceLyricsAttachment implements LayoutAttachment {
     readonly kind = "lyrics";
     layer = "foreground" as const;
-    private readonly nodes: readonly TemporalNodeBase[];
     /** 包住本轨内容的背景框：跨轨的框使歌词的框架上提到它们的公共轨，歌词随之排到框外 */
     private readonly frames: readonly LayoutAttachment[];
 
     get sourceSpan() { return this.lyrics.nameHost.ast.sourceSpan; }
 
     constructor(private readonly lyrics: VoiceLyrics, private readonly track: Track) {
-        this.nodes = lyrics.nodes.filter(node => node.track === track);
         this.frames = lyrics.frames.filter(frame => frame.endPoints?.some(node => node.track === track));
     }
 
-    /** 歌词排在本轨的目标音符与背景框之下；歌词行名称跟着声部名所在轨的那一份，名称不可见时没有 */
-    reads() {
+    /**
+     * 歌词排在本轨的目标音符与背景框之下；歌词行名称跟着声部名所在轨的那一份，各词行都没有名称、名称不可见、或它那一行没有本轨的目标时没有，
+     * 声部名因此只在画出歌词行名称时才读。本轨既没有词也没有歌词行名称时（如 ""、只有空槽 @）本轮不画，什么都不读
+     */
+    reads(_lines: readonly LineView[], context: LayoutContext) {
         const { nameHost } = this.lyrics;
-        return [...this.nodes, ...this.frames, ...nameHost.visual && nameHost.track === this.track ? [nameHost] : []];
+        const slots = this.slotsOf(context);
+        const named = nameHost.visual && nameHost.track === this.track && slots.has(context.lineOf(nameHost))
+            && nameHost.ast.lyrics.some(lyric => lyric.name);
+        const { targets, rows } = layoutOf(this.lyrics, context);
+        const own = [...slots.values()].flat();
+        if (!named && !rows.some(row => own.some(i => row[i]))) return [];
+        return [...own.map(i => targets[i].node), ...this.frames, ...named ? [nameHost] : []];
     }
 
     prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
         const { targets, rows } = layoutOf(this.lyrics, context);
+        const own = [...this.slotsOf(context).values()].flat();
         this.lyrics.nameHost.ast.lyrics.forEach(({ tokens }, row) => {
             const measured = rows[row];
-            for (let i = 0; i < measured.length; i++) {
+            for (const i of own) {
+                if (!measured[i]?.richLine.w) continue;
                 const first = targets[i];
-                if (!measured[i]?.richLine.w || first.node.track !== this.track) continue;
                 const { bodyWidth, prefixWidth, richLine } = measured[i]!;
                 // 词画在首音符上，两侧墨迹都记在它上面；悬挂在词身外的标点不推开邻居，只是墨迹，让包住它的框容下
                 const suffix = richLine.w - prefixWidth - bodyWidth;
@@ -272,18 +291,18 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                     });
                     continue;
                 }
+                // 词延续到其后的空槽，不论它们在哪条轨；本轨在同一行的最后一个是词尾
                 let end = i;
-                while (tokens[i + 1] === null) {
-                    i++;
-                    if (targets[i]?.node.track === this.track && context.lineOf(targets[i].node) === line) end = i;
+                for (let j = i + 1; tokens[j] === null; j++) {
+                    if (targets[j]?.node.track === this.track && context.lineOf(targets[j].node) === line) end = j;
                 }
                 const leftExtent = first.box.anchor - lyricLeftPortX(first);
                 const rightSpan = Math.max(0, bodyWidth - leftExtent);
-                // 跨槽词从首音符 body.left 向右延伸 rightSpan，扣去已锁定段与列间隔（见 spanBudget）后按各段此刻的自然距离与末音右侧的自然伸展分配：
+                // 跨槽词从首音符 body.left 向右延伸 rightSpan，扣去不承担的段（见 spanBudget）后按承担的段此刻的自然距离与末音右侧的自然伸展分配：
                 // 1. 词未超过自然宽度（扣去末音右侧的 margin）时，各段的占用按比例撑到分得的距离，自然间距不变；
                 // 2. 词超过自然宽度时，scale > 1 按原距离等比撑开各段，各段的自然距离恰为撑开后的距离，末音右侧保留 keep 的弹性间隙
                 view?.registerHorizontalLayoutHook([first.node, targets[end].node], input => {
-                    const { columns, start, end, ink } = input;
+                    const { columns, start, end, fixed, gaps, distance, widen, ink } = input;
                     const row = columns[start].findIndex(item => item.time === first.node);
                     if (row < 0) return;
                     const head = columns[start][row], tail = columns[end][row];
@@ -291,12 +310,17 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                     ink(head, "R", bodyWidth - leftExtent + suffix);
                     if (!bodyWidth) return;
                     padSide(head, "L", leftExtent);
-                    const { need, weights, total } = spanBudget(input, rightSpan);
+                    if (fixed[end] === 1) {
+                        // 词跨入了锁定区间（推迟到它之后），末音推不开下一列：词尾只能伸到下一列在本行的占用之前，其余由锁定之前的段承担
+                        const next = columns[end + 1][row], room = distance(end) - gaps[end + 1] - next.WL;
+                        return widenSpan(input, start, end, rightSpan - room, rightSpan - room + next.margin_L);
+                    }
+                    const { need, weights, total } = spanBudget(input, rightSpan, start, end);
                     if (need <= 0) return;
                     const natural = tail.WR + tail.margin_R, all = total + natural;
                     const keep = Math.max(0, Math.min(tail.margin_R, need - (all - tail.margin_R)));
                     const scale = all > 0 ? (need + keep) / all : 0;
-                    for (let c = start; c < end; c++) widenSegment(input, c, row, weights[c - start] * scale);
+                    for (let c = start; c < end; c++) widen(c, weights[c - start] * scale);
                     // 词尾之外留下 keep 的弹性余量：末音右侧的自然伸展同样按 scale 撑开
                     const reach = all > 0 ? natural * scale - keep : need;
                     reserveSide(tail, "R", reach, reach + keep);
@@ -305,19 +329,9 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         });
     }
 
-    /** 本轨各谱面行上的目标下标；行划分之后不再变 */
-    private slotsOf(context: LayoutContext) {
-        return context.scratch(this, () => {
-            const slots = new Map<number, number[]>();
-            layoutOf(this.lyrics, context).targets.forEach(({ node }, index) => {
-                if (node.track !== this.track) return;
-                const line = context.lineOf(node);
-                const list = slots.get(line);
-                if (list) list.push(index);
-                else slots.set(line, [index]);
-            });
-            return slots;
-        });
+    /** 本轨各谱面行上的目标下标，按谱面顺序 */
+    private slotsOf(context: LayoutContext): ReadonlyMap<number, readonly number[]> {
+        return layoutOf(this.lyrics, context).slots.get(this.track) ?? new Map();
     }
 
     /** 每个词一个区域，与它的排版文本一一对应 */

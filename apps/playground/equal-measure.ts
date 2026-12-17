@@ -7,7 +7,8 @@ export const equalMeasureSolver: HorizontalSolver = (columns, rows, X, limit) =>
   if (!Number.isFinite(limit)) return solveSpring(columns, rows, X, limit);
   const last = columns.length - 1;
   const cells = (c: number) => columns[c].slice(0, rows);
-  const edge = (c: number, side: "WL" | "WR") => Math.max(0, ...cells(c).map(el => el[side]));
+  // 段距元素是与前一列的距离，不是这一列自己的宽度
+  const edge = (c: number, side: "WL" | "WR") => Math.max(0, ...cells(c).filter(el => !el.segment).map(el => el[side]));
   // 1. 以小节线列和首末列分段；首段从左墙算起，含行首的拍号、调号
   const cuts = [0];
   for (let c = 1; c < last; c++) {

@@ -1,7 +1,8 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
 import { reserveHost } from "../../layout/host.js";
-import { padSide } from "../../layout/horizontal.js";
+import { widenSpan } from "../../layout/horizontal.js";
+import { breathOf } from "../../layout/model.js";
 import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, AttachmentRead, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -287,7 +288,10 @@ class TremoloAttachment implements LayoutAttachment {
         return this.single(host, { x: 0, y: 0 }).region;
     }
 
-    /** 震音不跨谱面行，双音震音的两个端点在同一行相邻，并撑开两音之间的间距 */
+    /**
+     * 震音不跨谱面行，双音震音的两个端点在同一行相邻。斜线占据两音之间：两音的锚点至少隔开两个音与斜线，自然距离再加上两音的弹性余量；
+     * 这是两音之间的距离，落在中间的其他声部不必让开它
+     */
     prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf }: LayoutContext) {
         const [from, to] = this.endPoints;
         const line = lines[lineOf(from)];
@@ -303,11 +307,12 @@ class TremoloAttachment implements LayoutAttachment {
                 this.owner.sourceSpan,
             );
         }
-        const host = hostOf(from);
-        const right = host.box.w - host.box.anchor + Math.max(sizeOf(from), sizeOf(to)) * 0.84;
-        line.registerHorizontalLayoutHook([from, to], ({ columns }) => {
-            const element = columns[start].find(item => item.time === from);
-            if (element) padSide(element, "R", right);
+        const { box } = hostOf(from);
+        const need = box.w - box.anchor + Math.max(sizeOf(from), sizeOf(to)) * 0.84 + hostOf(to).box.anchor;
+        line.registerHorizontalLayoutHook([from, to], context => {
+            const { columns, start, end } = context;
+            const head = columns[start].find(item => item.time === from), tail = columns[end].find(item => item.time === to);
+            if (head && tail) widenSpan(context, start, end, need, need + breathOf(head, "R") + breathOf(tail, "L"));
         });
     }
 

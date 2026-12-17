@@ -6,7 +6,7 @@ import { prepareHorizontalLine } from "./horizontal.js";
 import type { createMeasurement } from "./measure.js";
 import type { BoundNotation } from "./notation.js";
 import { DEFAULT_PAGE_CONFIG, type PageConfig } from "./page.js";
-import type { HorizontalSolver, HostPainter, LayoutHost, LayoutPrepareContext, LineView } from "./types.js";
+import type { HorizontalSolver, HostPainter, LayoutHost, LayoutPrepareContext } from "./types.js";
 
 /** 块只排列成员，成员由复合体绘制 */
 const BLOCK: HostPainter = Object.freeze({ prepareLayout() {} });
@@ -20,7 +20,7 @@ const BLOCK: HostPainter = Object.freeze({ prepareLayout() {} });
 export function createSubdomains(
     notation: BoundNotation,
     measurement: ReturnType<typeof createMeasurement>,
-    prepare: (host: LayoutHost, line: LineView) => number,
+    prepare: (host: LayoutHost, inColumn: boolean) => number,
     solver?: HorizontalSolver,
 ) {
     const { rowOf } = notation;
@@ -35,7 +35,7 @@ export function createSubdomains(
         const members = columns.flat();
         const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), rowOf, true);
         const { view } = line;
-        for (const member of members) prepare(member, view);
+        for (const member of members) prepare(member, true);
         // 块是子域的版心，块内的布局位置就是成员的位置
         const block = createHost(owner, BLOCK);
         const page: Readonly<PageConfig> = {

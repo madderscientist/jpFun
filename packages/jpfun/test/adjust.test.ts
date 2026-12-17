@@ -355,6 +355,31 @@ test("附件跟随它读到的全部内容一起平移，不可见的成员不�
     const apart = (dy: string) => dyn(`@adjust({1@a},dy=20px) @adjust({2@b},dy=${dy}) @dyn(a,b,24)`);
     assert(Math.abs(apart("20.01px") - apart("20px")) < 0.1, "两个独立来源的平移量相差极小时位置不跳变");
 });
+test("段没有本行锚的轴随附件读到的全部节点：它们的平移不一致时在最终坐标里重测", () => {
+    for (const [first, last] of [[10, 10], [0, 20], [20, 5]]) {
+        const { layout } = compileScore(`@adjust(1,dx=${first}px) @br() 2 @br() @adjust(3,dx=${last}px)`, {
+            notation: lowering => {
+                const notes = lowering.columns.flat().filter(node => node.kind === "note");
+                const ends = [notes[0], notes[2]];
+                const probe: LayoutAttachment = {
+                    kind: "probe",
+                    layer: "foreground",
+                    endPoints: ends,
+                    // 中间一行只读整行视野，横坐标取两端的平均
+                    reads: lines => [...ends, lines[1]],
+                    createGeometry: ({ hostOf, line }) => ({
+                        regions: line === 1 ? [{ x: (hostOf(ends[0]).box.x + hostOf(ends[1]).box.x) / 2, y: 0, w: 1, h: 1 }] : [],
+                        paint() {},
+                    }),
+                };
+                return { attachments: [probe] };
+            },
+        });
+        const [a, , c] = layout.hosts.filter(host => host.node.kind === "note");
+        const [middle] = layout.attachments.find(item => item.kind === "probe")!.regions;
+        assert(nearly(middle.x, (a.box.x + c.box.x) / 2), `${first} ${last}: ${middle.x} ${(a.box.x + c.box.x) / 2}`);
+    }
+});
 test("跨行互取的两个关系各自声明的平移照样施加", () => {
     const run = (moved?: "A" | "B") => {
         const lowering = lower("@stack({1 @br() 2},{3 @br() 4})");

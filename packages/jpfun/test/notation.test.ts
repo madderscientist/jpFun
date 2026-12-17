@@ -170,8 +170,7 @@ test("横向约束只在本域的横向准备中登记，预留时读不到还�
             attachments: [{
                 layer: "foreground",
                 endPoints: [a],
-                reserve(_host, context, line) {
-                    attempt("reserve", () => line!.registerHorizontalLayoutHook([a, a], () => {}));
+                reserve(_host, context) {
                     attempt("read", () => context.hostOf(b));
                 },
                 reads(lines) {
@@ -183,7 +182,7 @@ test("横向约束只在本域的横向准备中登记，预留时读不到还�
             }],
         }),
     });
-    deepStrictEqual(rejected, ["reserve", "read", "reads"]);
+    deepStrictEqual(rejected, ["read", "reads"]);
     const { alpha_L, alpha_R } = layout.hostOf(c)!.springConfig;
     deepStrictEqual([alpha_L, alpha_R], [24, 8]);
 });
@@ -298,6 +297,27 @@ test("画法建了却既没准备也没摆放的成员主体不算参与排版",
     ok(layout.hostOf(fold));
     strictEqual(layout.hostOf(member), undefined);
     strictEqual(layout.hostOf(other), undefined);
+});
+test("记谱法不给主体的节点不占列也不占行：其余排版与没有它时相同，框只按占列的成员，它的零尺寸主体落在其后第一个主体的锚点上", () => {
+    const notation: NotationFactory = () => ({ host: node => node.kind === "text" ? null : undefined });
+    const shape = (layout: DocumentLayoutResult) => ({
+        hosts: layout.hosts.map(({ box: { x, y, w, h } }) => [x, y, w, h]),
+        regions: layout.attachments.map(({ kind, regions }) => [kind, regions.map(({ x, y, w, h }) => [x, y, w, h])]),
+        commands: recordCommands(layout),
+    });
+    for (const [plain, source] of [
+        ["@box({1 2}, width=60px) 3", "@box({@text(Hi) 1 2 @text(Hi)}, width=60px) 3"],
+        ["@voices(@voice(1),@voice(2))", "@text(Hi) @voices(@voice(1),@voice(2))"],
+    ]) {
+        const layout = layoutDocument(lowerScore(source).lowering, layoutContext, { notation });
+        deepStrictEqual(shape(layout), shape(layoutDocument(lowerScore(plain).lowering, layoutContext)), source);
+        const [text] = lowerScore(source).lowering.columns.flat().filter(node => node.kind === "text");
+        ok(text && !layout.hosts.some(host => host.node === text));
+    }
+    const { lowering } = lowerScore("1 @text(Hi) 2");
+    const layout = layoutDocument(lowering, layoutContext, { notation });
+    const [, text, two] = lowering.columns.flat().map(node => layout.hostOf(node)!);
+    deepStrictEqual([text.box.x, text.box.y, text.box.w, text.box.h], [two.box.x + two.box.anchor, two.box.y + two.box.visualAxis, 0, 0]);
 });
 test("只横排、不画的关系不撑框：本轮画法没有几何时它的 hook 不记墨迹，让位照旧", () => {
     const source = `@box(@voices(@voice(1),@voice(2),connect="{1-2:LongGroup}"),width=80px,stroke=0px)`;

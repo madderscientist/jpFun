@@ -7,8 +7,17 @@ import { createMeasurement } from "./measure.js";
 import { bindNotation, type NotationFactory } from "./notation.js";
 import { paginateLayoutLines, PageLayoutError, placePageNumbers, splitLayoutLines, type DocumentLayoutPage } from "./page.js";
 import { createSubdomains } from "./subdomain.js";
-import type { HorizontalSolver, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, LineView, PlacedAttachment, Rect, Scratch } from "./types.js";
+import type { HorizontalSolver, HostPainter, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
 import type { VerticalSolution } from "./vertical.js";
+
+/** 记谱法不给主体的节点（见 Notation.host）也有主体供查询：零尺寸，不画，也不带装饰 */
+const ABSENT: HostPainter = Object.freeze<HostPainter>({ prepareLayout(host) { host.addon = undefined; } });
+
+/** 零尺寸的主体落在 to 的锚点上 */
+function settleAt({ box }: LayoutHost, to: LayoutHost) {
+    box.x = to.box.x + to.box.anchor;
+    box.y = to.box.y + to.box.visualAxis;
+}
 
 export interface DocumentLayoutOptions {
     horizontalOnly?: boolean | "natural"; // 只做横排，natural 不施加页宽约束
@@ -18,7 +27,7 @@ export interface DocumentLayoutOptions {
 
 export interface DocumentLayoutResult {
     readonly lineOf: LineOf;
-    /** 节点在本次排版中的主体，含复合体内部的成员；未参与排版的节点返回 undefined */
+    /** 节点在本次排版中的主体，含复合体内部的成员与记谱法不给主体的节点（零尺寸，见 Notation.host）；未参与排版的节点返回 undefined */
     readonly hostOf: (node: TemporalNodeBase) => LayoutHost | undefined;
     diagnostics: Diagnostic[];       // 本轮私有：parser 与 lowering 诊断的副本，排版诊断只追加到这里
     hosts: LayoutHost[];             // 正文时间列中已准备尺寸并获得最终坐标的主体
@@ -62,12 +71,16 @@ export function layoutDocument(
     const { hostPainter, rowOf } = notation;
     /** 声明了后置平移的主体 */
     const displaced: LayoutHost[] = [];
+    /** 记谱法不给主体的节点的主体 */
+    const absent: LayoutHost[] = [];
     const create = (node: TemporalNodeBase) => {
-        const host = createHost(node, hostPainter(node));
+        const host = createHost(node, hostPainter(node) ?? ABSENT);
         hosts.set(node, host);
-        if (movesOf(node).length) displaced.push(host);
+        if (host.painter === ABSENT) absent.push(host);
+        else if (movesOf(node).length) displaced.push(host);
         return host;
     };
+    const placed = (host: LayoutHost) => host.painter !== ABSENT;
     /** 画法为成员新建的主体：只为本份 lowering 的可见节点，别份文档的节点在 lineOf 处报错 */
     const adopted: LayoutHost[] = [];
     const adopt = (node: TemporalNodeBase) => {
@@ -77,10 +90,10 @@ export function layoutDocument(
         adopted.push(host);
         return host;
     };
-    /** 准备画法交来的主体；line 是它占列的谱面行（子域），复合体自己排列的成员没有 */
-    const prepare = (host: LayoutHost, line?: LineView) => {
+    /** 准备画法交来的主体；子域的成员占列，复合体自己排列的成员不占列 */
+    const prepare = (host: LayoutHost, inColumn?: boolean) => {
         if (hosts.get(host.node) !== host) throw new Error("Layout host is not created by this layout");
-        return measurement.prepareHost(host, context, line);
+        return measurement.prepareHost(host, context, inColumn);
     };
     // 子域在主体准备时定尺寸，排好的块随复合体放置；它认领的附件与正文的一起平移、绘制
     const context: LayoutPrepareContext = {
@@ -92,8 +105,10 @@ export function layoutDocument(
     const measurement = createMeasurement(query, notation, displaced);
     const subdomain = createSubdomains(notation, measurement, prepare, options.solver);
 
-    // 1. 列拓扑在准备之前就已确定；准备可见主体的固有尺寸与装饰尺寸
+    // 1. 列拓扑在准备之前就已确定，记谱法不给主体的节点不占列；准备可见主体的固有尺寸与装饰尺寸
     const lineColumns = lines.map(line => line.columns.map(column => column.map(create)));
+    if (absent.length) for (const [i, columns] of lineColumns.entries()) lineColumns[i] = columns.map(column => column.filter(placed)).filter(column => column.length);
+    for (const host of absent) measurement.prepareHost(host, context);
     const horizontal = lineColumns.map((columns, index) => prepareHorizontalLine(columns, index, rowOf));
     const views = horizontal.map(line => line.view);
     const lineHosts: LayoutHost[][] = [];
@@ -102,7 +117,7 @@ export function layoutDocument(
         const hosts: LayoutHost[] = [];
         for (const column of view.columns) {
             for (const host of column) {
-                measurement.prepareHost(host, context, view);
+                measurement.prepareHost(host, context, true);
                 hosts.push(host);
                 visible.push(host);
             }
@@ -134,6 +149,20 @@ export function layoutDocument(
     for (const then of finish) then();
     // 主体先落在各自的行轴上
     for (const host of visible) placeHost(host, 0);
+    /** 不占列的主体落在本行其后第一个主体的锚点上，行尾时为其前一个 */
+    const follow = () => absent.length && lines.forEach(line => {
+        let pending: LayoutHost[] = [], last: LayoutHost | undefined;
+        for (const host of line.columns.flat().map(node => hosts.get(node)!)) {
+            if (!placed(host)) pending.push(host);
+            else {
+                for (const absent of pending) settleAt(absent, host);
+                pending = [];
+                last = host;
+            }
+        }
+        if (last) for (const absent of pending) settleAt(absent, last);
+    });
+    follow();
     if (options.horizontalOnly) {
         return {
             diagnostics,
@@ -177,6 +206,7 @@ export function layoutDocument(
     const { pages, lineTops } = paginated;
     place(lineTops);
     const attachments = measurement.finish();
+    follow();
     const pageNumbers = placePageNumbers(lines, pages, resources.textMeasurer);
     if (pageNumbers) attachments.push(pageNumbers);
 

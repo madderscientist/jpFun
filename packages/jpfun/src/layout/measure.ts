@@ -1,10 +1,10 @@
 import { Track, type Extent } from "../lowering/track.js";
 import type { LoweringAttachment } from "../lowering/types.js";
 import { TemporalNodeBase } from "../functions/temporal.js";
-import { TranslatingPainter } from "../render/translate.js";
 import { prepareHorizontal } from "./horizontal.js";
-import { localBounds, movesOf, placeHost, placeMembers, prepareLayoutHost } from "./host.js";
+import { localBounds, movesOf, placeHost, prepareLayoutHost } from "./host.js";
 import { completeSpringConfig } from "./model.js";
+import { anchor, displace, draw, pinToRow, shiftRegions, type Motion } from "./motion.js";
 import type { AttachmentPainter, BoundNotation } from "./notation.js";
 import type { PageConfig } from "./page.js";
 import { liftInto, resolveRange } from "./range.js";
@@ -23,7 +23,7 @@ import type {
     LineView,
     PlacedAttachment,
 } from "./types.js";
-import { bound, crosses, includeExtent, indexHosts, solveVerticalAxes, type LineFrames, type RowHosts, type VerticalSolution } from "./vertical.js";
+import { bound, crosses, includeExtent, indexHosts, reachOf, solveVerticalAxes, type LineFrames, type RowHosts, type VerticalSolution } from "./vertical.js";
 
 /** 一个附件测量域：正文是全部谱面行，子域只有复合体所在的那一行 */
 interface AttachmentDomain {
@@ -59,7 +59,7 @@ interface Binding {
 }
 
 /** 一个域读图里的附件：读集解码一次的结果（见 AttachmentRead）与解析状态；有平移时留到首测之后定锚，否则认领之后丢弃 */
-interface Reads {
+export interface Reads {
     readonly binding: Binding;
     readonly nodes: readonly TemporalNodeBase[];
     readonly edges: readonly Edge[];
@@ -81,7 +81,7 @@ type Tier = typeof ROW | typeof TREE | typeof LINE;
  * 附件在一个谱面行上的一段，即在这一行上的一次 createGeometry
  * 框架是 track 所在的行，tier 高于 ROW 时连同它的全部分组：框架内部的相对位置在测量它之前已经确定，附件的占用只撑开框架本身，因此不会推动自己读到的行
  */
-interface Fragment {
+export interface Fragment {
     readonly binding: Binding;
     readonly line: number;
     track: Track;
@@ -99,18 +99,6 @@ interface Fragment {
     motion?: Motion;
 }
 
-/**
- * 一组锚的代表位移：每轴取最接近 0 的（同号取近 0 的，异号为 0），没有锚的轴为 undefined；
- * bent 表示锚的位移不一致或读到了重测过的段，几何须在最终坐标里重测。
- * 有附件自身平移时 seen 是平移来源：绘制前是读到的节点与本域复合体连同外层带着的，绘制后是已施加到这一段的
- */
-interface Motion {
-    x?: number;
-    y?: number;
-    bent: boolean;
-    seen?: ReadonlySet<object>;
-}
-
 /** 一条谱面行上一条轨的框架：行框架与分组框架的段，以及按测量顺序登记的占用（相对轨的视觉轴） */
 interface Frame {
     readonly row: Fragment[];
@@ -120,7 +108,6 @@ interface Frame {
     through: boolean;
 }
 
-const ORIGIN: Readonly<LayoutPoint> = Object.freeze({ x: 0, y: 0 });
 const NONE: readonly never[] = Object.freeze([]);
 
 /**
@@ -134,13 +121,9 @@ const NONE: readonly never[] = Object.freeze([]);
  *    轨按它在这一行所在的行计（见 AttachmentLayoutContext.rowOf）
  * 3. 定尺寸（size）：纵向求解沿 Track 后序逐轨进行，每条轨排完成员后测行框架（主体在行轴上），排完分组后测分组框架
  *    （子树按已定的相对轴放好）；同一框架按登记顺序，读整行的最后，读到的附件段先测。几何的坐标以框架轴为 0，占用并入框架。
- *    有平移时随后定锚：每段的锚是本行读到的节点（它的位移）、行结构与读到的谱表（不动）与测量时实际取过的附件段（它的位移），
- *    没有锚的轴用附件读到的全部节点。子域在复合体准备时定尺寸，排好的块是复合体的成员
+ *    有平移时随后定锚（见 motion.ts）。子域在复合体准备时定尺寸，排好的块是复合体的成员
  * 4. 放置：正文按分页给出的行顶放置主体，复合体带动成员与块；之后统一施加后置平移
- * 5. 绘制（finish）：按定尺寸的完成顺序，内层子域先于外层。锚的位移逐轴一致时几何整体随它移动；
- *    不一致时在最终坐标里重测：主体与附件读最终位置，范围查询与视觉轴是布局位置加上锚的代表位移，
- *    因此锚定的部分跟着动，避让的部分尽量不动，位移的微小差异也不让位置跳变。
- *    附件自身声明、最终读到的对象都没带着的平移再叠加其上
+ * 5. 绘制（finish）：按定尺寸的完成顺序得出各段的最终几何（见 motion.ts），内层子域先于外层
  *
  * displaced 是声明了平移的主体，随主体创建追加：认领一个域时它的主体都已创建
  */
@@ -171,6 +154,12 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
     });
     /** 定尺寸的完成顺序；绘制照此进行，读到的附件因此已有最终几何 */
     const sequence: Fragment[] = [];
+    /** 附件本轮画在谱面行 line 上时的画法：画法生成几何，已认领几何时这一行有段（见 painterOn） */
+    const painterOn = (attachment: object, line: number) => {
+        const binding = bindings.get(attachment as LayoutAttachment);
+        if (!binding?.painter.createGeometry || binding.plan && !binding.plan.fragments.has(line)) return;
+        return binding.painter;
+    };
 
     /**
      * 准备一个域的横向求解：认领附件，再执行本域主体与附件的横向准备，返回横向求解之后的定尺寸。内层先认领；
@@ -270,7 +259,8 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
             const reader = current!;
             const { line } = reader;
             const view = views[line];
-            const target = track && check(track);
+            // 行级附件只看得见自己的轨，按轨直接查
+            const target = track ? check(track) : reader.tier === ROW ? reader.track : undefined;
             const shift = (lift?.x ?? 0) + left();
             const horizontal = range && "left" in range ? { left: range.left - shift, right: range.right - shift } : undefined;
             if (horizontal && horizontal.left >= horizontal.right) return undefined;
@@ -280,7 +270,8 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
             let last = horizontal?.right ?? (columns ? -Infinity : Infinity);
             let extent: Extent | undefined;
             // 主体按行轴加上相对位置计算，因此总是布局位置，后置平移不改变避让；列范围的横向区间是这些列本身，不论看不看得见它们所在的行
-            const scan = (row: Track, { top, bottom, hosts, cols, lefts, rightmost, leftmost }: RowHosts) => {
+            const scan = (row: Track, indexed: RowHosts) => {
+                const { top, bottom, hosts, cols, lefts } = indexed;
                 const show = shown(row);
                 if (!show && !columns) return;
                 const axis = axisOf(line, row);
@@ -289,6 +280,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 let end = (columns ? bound(cols, columns.end, true) : cols.length) - 1;
                 if (horizontal) {
                     // 二分只粗筛出可能相交的主体，是否相交只按 crosses
+                    const { rightmost, leftmost } = reachOf(indexed);
                     start = Math.max(start, bound(rightmost, horizontal.left, true));
                     end = Math.min(end, bound(leftmost, horizontal.right, false) - 1);
                 }
@@ -311,7 +303,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 if (hosts) scan(target, hosts);
             } else for (const [row, hosts] of rows) scan(row, hosts);
             // 附件的占用：自己的框架里只看先测的，内层框架此时都已测完
-            frames[line]?.forEach((frame, row) => {
+            const occupy = (frame: Frame, row: Track) => {
                 if (!shown(row)) return;
                 const axis = axisOf(line, row);
                 const { occupied } = frame;
@@ -321,7 +313,10 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                     if (range && !crosses(region.x, region.x + region.w, first, last)) continue;
                     extent = includeExtent(extent, axis + region.y, axis + region.y + region.h);
                 }
-            });
+            };
+            const own = target && frames[line]?.get(target);
+            if (own) occupy(own, target);
+            else if (!target) frames[line]?.forEach(occupy);
             return extent && lift?.y ? { top: extent.top + lift.y, bottom: extent.bottom + lift.y } : extent;
         }
 
@@ -339,7 +334,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 check(track);
                 const extent = notation.staffExtent(track, context);
                 // 画出的谱表是行结构：首测读过它的段纵向锚定在行上；简谱的谱身就是主体，估计值随它们移动
-                if (extent && moving && !lift) current!.motion ??= { x: undefined, y: 0, bent: false, seen: undefined };
+                if (extent && moving && !lift) pinToRow(current!);
                 return extent;
             },
             getRangeExtents,
@@ -410,7 +405,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
         /** 定尺寸之后要定锚的读集 */
         const anchored = adopt();
         // 横向准备：先主体后附件，都在横向求解之前
-        prepareHorizontal(lines, views, query, horizontal);
+        prepareHorizontal(lines, views, query, horizontal, painterOn);
 
         /**
          * 认领：选出本域的附件并收下还没有执行的横向约束；会画的解码读集，读到的一切都在本域或已归内层子域的归本域，
@@ -571,7 +566,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 axes[line] = solution.axes;
             }
             // 首测的取用此时都已记下
-            for (const reads of anchored) anchor(reads);
+            for (const reads of anchored) anchor(reads, lineOf, tracking);
             return {
                 solutions,
                 /** 按各行行顶放置主体，复合体带动成员与子域块 */
@@ -588,98 +583,9 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
         return size;
     }
 
-    /**
-     * 各段的锚：本行直接读到的节点（它的位移）与行结构（不动）；首测没有取用附件段的段，没有锚的轴随读到的全部节点。
-     * 有附件自身平移时记下读到的节点与本域复合体连同外层带着的平移来源
-     */
-    function anchor({ binding, nodes, edges }: Reads) {
-        const { fragments, domain } = binding.plan!;
-        const all: Motion = { x: undefined, y: undefined, bent: false, seen: undefined };
-        // 首测读到谱表的段已锚定纵向
-        for (const fragment of fragments.values()) fragment.motion ??= { x: undefined, y: undefined, bent: false, seen: undefined };
-        const scopes = tracking ? new Set<object>() : undefined;
-        // 复合体及其外层的来源只收一次，节点只上溯到复合体
-        if (scopes) displacementOf(domain.owner, undefined, scopes);
-        for (const node of nodes) {
-            const { x, y } = displacementOf(node, domain.owner, scopes);
-            // 不可见的节点没有几何，不是锚
-            if (!node.visual) continue;
-            const at = fragments.get(lineOf(node));
-            if (at) accept(at.motion!, x, y);
-            accept(all, x, y);
-        }
-        for (const { line, through } of edges) {
-            const at = fragments.get(line);
-            if (at) accept(at.motion!, 0, through ? 0 : undefined);
-        }
-        for (const fragment of fragments.values()) {
-            const motion = fragment.motion!;
-            // 取过附件段的段两轴都有锚（见 draw）
-            if (!fragment.inputs) {
-                motion.x ??= all.x;
-                motion.y ??= all.y;
-            }
-            motion.seen = scopes;
-        }
-    }
-
-    /** 按完成顺序绘制一段：它取过的段此时都已有最终位移与来源 */
-    function draw(fragment: Fragment) {
-        const { binding, line, track, motion } = fragment;
-        const { domain } = binding.plan!;
-        const geometry = fragment.geometry!;
-        if (!motion) {
-            fragment.geometry = translateGeometry(geometry, domain.left(), domain.axisOf(line, track), line);
-            return;
-        }
-        for (const input of fragment.inputs ?? NONE) {
-            const moved = input.motion;
-            let x = moved?.x ?? 0, y = moved?.y ?? 0;
-            // 子域的段以块为参照，块随复合体及其外层在本域里的平移移动；静止的子域没有锚，只随块移动
-            const inner = input.binding.plan!.domain;
-            if (inner !== domain) {
-                const offset = displacementOf(inner.owner, domain.owner);
-                x += offset.x;
-                y += offset.y;
-            }
-            accept(motion, x, y, moved?.bent);
-        }
-        const { x = 0, y = 0 } = motion;
-        let remeasured: AttachmentGeometry | undefined;
-        if (motion.bent) {
-            // 首测的取用决定重测；重测记下最终的取用，自身平移与传给下游的来源都按它
-            fragment.inputs = undefined;
-            remeasured = domain.measure(fragment, { x, y });
-        }
-        let own = ORIGIN;
-        const base = motion.seen;
-        if (base) {
-            // 附件自身声明、最终读到的对象都没带着的平移；带着的来源连同自身声明的传给读它的段
-            let carried: Set<object> | undefined;
-            for (const input of fragment.inputs ?? NONE) {
-                for (const scope of input.motion!.seen!) if (!base.has(scope)) (carried ??= new Set(base)).add(scope);
-            }
-            const seen = carried ?? base;
-            const declared = movesOf(binding.attachment);
-            let dx = 0, dy = 0;
-            for (const move of declared) {
-                if (seen.has(move.scope)) continue;
-                dx += move.x;
-                dy += move.y;
-            }
-            own = { x: dx, y: dy };
-            motion.seen = declared.length ? new Set([...seen, ...declared.map(move => move.scope)]) : seen;
-        }
-        fragment.geometry = remeasured
-            ? translateGeometry(remeasured, own.x, own.y, line)
-            : translateGeometry(geometry, domain.left() + x + own.x, domain.axisOf(line, track) + y + own.y, line);
-        motion.x = x + own.x;
-        motion.y = y + own.y;
-    }
-
     return {
         /** 准备主体（见 LayoutPrepareContext.prepareHost）：以它为端点的附件按登记顺序为它预留 */
-        prepareHost: (host: LayoutHost, context: LayoutPrepareContext, line?: LineView) => prepareLayoutHost(host, context, query, reserves.get(host.node), line),
+        prepareHost: (host: LayoutHost, context: LayoutPrepareContext, inColumn?: boolean) => prepareLayoutHost(host, context, query, reserves.get(host.node), inColumn),
         prepareDomain,
         /** 放置之后：施加后置平移，按完成顺序得出每段的最终几何，按登记顺序交付成品；之后不得再放置，否则复合体会把成员同步回布局位置 */
         finish(): PlacedAttachment[] {
@@ -757,64 +663,3 @@ function common(left: Track, right: Track) {
 /** inner 段的框架在 outer 段的框架之内 */
 const inside = (inner: Fragment, outer: Fragment) =>
     outer.tier === ROW ? inner.tier === ROW && inner.track === outer.track : under(outer.track, inner.track);
-
-/** 节点连同所在各层复合体（放置时带动成员）声明的平移之和，算到 until 之内；给出 scopes 时顺带收下平移来源 */
-function displacementOf(node: TemporalNodeBase | undefined, until: TemporalNodeBase | undefined, scopes?: Set<object>): LayoutPoint {
-    let x = 0, y = 0;
-    for (let at = node; at && at !== until; at = at.foldedInto) {
-        if (!at.visual) continue;
-        for (const move of movesOf(at)) {
-            scopes?.add(move.scope);
-            x += move.x;
-            y += move.y;
-        }
-    }
-    return { x, y };
-}
-
-/** 并入一个锚；bent 表示它来自重测过的段 */
-function accept(motion: Motion, x: number | undefined, y: number | undefined, bent = false) {
-    if (bent || x !== undefined && motion.x !== undefined && x !== motion.x || y !== undefined && motion.y !== undefined && y !== motion.y) motion.bent = true;
-    if (x !== undefined) motion.x = nearest(motion.x, x);
-    if (y !== undefined) motion.y = nearest(motion.y, y);
-}
-
-/** 两个位移里最接近 0 的：区间 [min, max] 里离 0 最近的点 */
-const nearest = (a: number | undefined, b: number) => a === undefined ? b : a > 0 && b > 0 ? Math.min(a, b) : a < 0 && b < 0 ? Math.max(a, b) : 0;
-
-function shiftRegions(regions: readonly LayoutRegion[], dx: number, dy: number): readonly LayoutRegion[] {
-    return dx || dy ? regions.map(region => shifted(region, dx, dy, region.line)) : regions;
-}
-
-/** 平移后的区域，只带 LayoutRegion 的字段 */
-function shifted({ x, y, w, h, sourceSpan }: LayoutRegion, dx: number, dy: number, line: number | undefined): LayoutRegion {
-    const region: LayoutRegion = { x: x + dx, y: y + dy, w, h };
-    if (line !== undefined) region.line = line;
-    if (sourceSpan) region.sourceSpan = sourceSpan;
-    return region;
-}
-
-/** 几何的副本整体平移，区域记下所在的谱面行 */
-function translateGeometry(geometry: AttachmentGeometry, dx: number, dy: number, line: number): AttachmentGeometry {
-    return {
-        regions: geometry.regions.map(region => shifted(region, dx, dy, line)),
-        // attachment 的绘制大多用闭包保存几何，只能代理 painter
-        paint: dx || dy ? painter => geometry.paint(new TranslatingPainter(painter, dx, dy)) : painter => geometry.paint(painter),
-    };
-}
-
-/** 施加后置平移：外层先平移，复合体带动成员，成员再叠加自己的平移 */
-function displace(hosts: readonly LayoutHost[]) {
-    const depth = ({ node }: LayoutHost) => {
-        let depth = 0;
-        for (let at = node.foldedInto; at; at = at.foldedInto) depth++;
-        return depth;
-    };
-    for (const host of hosts.length > 1 ? [...hosts].sort((a, b) => depth(a) - depth(b)) : hosts) {
-        for (const { x, y } of movesOf(host.node)) {
-            host.box.x += x;
-            host.box.y += y;
-        }
-        placeMembers(host);
-    }
-}

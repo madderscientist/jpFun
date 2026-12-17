@@ -1,6 +1,6 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import { padSide } from "../../layout/horizontal.js";
+import { padSide, reserveTree } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, Extent, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { MeasureFn, Track } from "../../lowering/track.js";
@@ -376,7 +376,7 @@ class VoicesBraceAttachment implements LayoutAttachment {
     ) {}
 
     /**
-     * 在首个声部名占列的行里为组名留出左侧空间：声部名都已定宽，测量组名，并只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位
+     * 在首个声部名占列的行里为组名留出左侧空间：声部名都已定宽，测量组名，只扩大首列在求解器中的左占用，各声部名自身的 box 与 anchor 保持原位
      * 同时在首声部名上发布连谱号细竖线的位置：谱线、行首小节号以它为横向起点
      */
     prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
@@ -404,9 +404,11 @@ class VoicesBraceAttachment implements LayoutAttachment {
         });
         context.scratch(this, () => labels);
         if (maxLeftWidth <= 0) return;
+        // 组名画在首声部名左侧、纵跨所连的声部：墨迹与弹性余量在首声部名上，所在子树的其余各轨只为它让位
         line.registerHorizontalLayoutHook([first, first], ({ columns, start, ink }) => {
             const element = columns[start].find(item => item.time === first);
             if (!element) return;
+            reserveTree(columns[start], first.track.parent ?? first.track, "L", maxLeftWidth);
             padSide(element, "L", maxLeftWidth);
             ink(element, "L", maxLeftWidth);
         });

@@ -7,7 +7,6 @@ import type {
     LineView,
 } from "../../layout/types.js";
 import { reserveSpan } from "../../layout/horizontal.js";
-import { localBounds } from "../../layout/host.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../temporal.js";
 import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
@@ -220,21 +219,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
         };
     }
 
-    /**
-     * 两端都落在这个主体上（同一列的首个主体，旁边没有吸附的小节线）的房子只画在它上面：此时列拓扑已定，
-     * 标签作为它在这个主体上的墨迹报出（只知道横向范围，记成内容框顶上零高的矩形），让包住它的框容下；让位仍由 prepareHorizontal 声明
-     */
-    reserve(host: LayoutHost, context: LayoutContext, line?: LineView) {
-        if (!line || this.from !== this.to) return;
-        const lines: LineView[] = [];
-        lines[line.index] = line;
-        const anchors = this.anchorsOf(lines, context);
-        if (!anchors || anchors.head !== host || anchors.leftBar || anchors.rightBar) return;
-        const { left, right, width } = this.extent(anchors, context.textMeasurer);
-        return { x: host.box.anchor - left, y: localBounds(host, true).y, w: Math.max(width, left + right), h: 0 };
-    }
-
-    /** 房子在同一行上容下自己的标签：不足时撑开两端（小节线或首末主体）之间的距离，同列时向右让出 */
+    /** 房子在同一行上容下自己的标签：不足时撑开两端（小节线或首末主体）之间的距离，同列时向右让出；两端的墨迹记在端点上，包住它的框因此容下 */
     prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
         const anchors = this.anchorsOf(lines, context);
         if (!anchors || anchors.firstLine !== anchors.lastLine) return;

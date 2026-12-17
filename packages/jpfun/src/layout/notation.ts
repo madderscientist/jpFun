@@ -21,8 +21,12 @@ export type AttachmentPainter = Partial<Pick<LayoutAttachment, "reserve" | "prep
  * 主体画法随排版结果存活，不应捕获本轮状态，它要用的本轮数据放进 context.scratch
  */
 export interface Notation {
-    /** 主体画法，undefined 沿用节点；接管复合体时仍经 context.hostOf 为成员建主体，成员的画法同样由这里决定 */
-    host?(node: TemporalNodeBase): HostPainter | undefined;
+    /**
+     * 主体画法，undefined 沿用节点；接管复合体时仍经 context.hostOf 为成员建主体，成员的画法同样由这里决定。
+     * null 表示这个节点画在别处、没有自己的主体（如五线谱并入行首记号的调号与拍号）：不占正文的列与行，范围与包围都只算其余的主体；
+     * 节点仍查得到一个零尺寸的主体，最后落在本行其后第一个主体的锚点上（行尾时为其前一个）
+     */
+    host?(node: TemporalNodeBase): HostPainter | null | undefined;
     /** 附件画法，undefined 沿用附件；依赖这个附件的查询读到新几何 */
     relation?(attachment: LayoutAttachment): AttachmentPainter | undefined;
     /** 记谱法自有的附件（谱线、连梁等），同一框架里先于文档附件测量，后者因此能避让它们 */
@@ -74,7 +78,10 @@ export function bindNotation(lowering: LoweringResult, context: LayoutContext, f
             }
             for (const attachment of notation.overlays ?? []) visit(attachment, attachment);
         },
-        /** 只为可见节点建主体，它们都实现了 prepareLayout */
-        hostPainter: (node: TemporalNodeBase): HostPainter => notation.host?.(node) ?? node as HostPainter,
+        /** 只为可见节点建主体，它们都实现了 prepareLayout；null 见 Notation.host */
+        hostPainter: (node: TemporalNodeBase): HostPainter | null => {
+            const painter = notation.host?.(node);
+            return painter === undefined ? node as HostPainter : painter;
+        },
     };
 }

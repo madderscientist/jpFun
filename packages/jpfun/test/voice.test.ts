@@ -194,6 +194,16 @@ test("歌词行共用基线且随声部字号缩放", () => {
     assert(nearly(scaledLyric.style.fontSize, 40 * 0.88), "voice lyric size must use the voice parse-time font size");
 });
 
+test("歌词只跟随它的目标音符平移，同轨的小节线等非目标不牵连它", () => {
+    const wordY = (source: string) => layoutOf(source).attachments.find(item => item.kind === "lyrics")!.regions[0].y;
+    const alone = wordY(`@voice({@adjust(1,dy=14px)},,"A") |`);
+    assert(nearly(wordY(`@voice({@adjust(1,dy=14px) |},,"A")`), alone) && alone > wordY(`@voice({1 |},,"A")`), `${alone}`);
+    // 不画歌词行名称时声部名不是歌词的锚：普通声部名与括号的留白都不牵连它
+    for (const source of [`@voice(@adjust(1,dy=14px),S,"A")`, `@voices(@voice(@adjust(1,dy=14px),,"A"),@voice(2))`]) {
+        assert(nearly(wordY(source), wordY(`@voice(@adjust(1,dy=14px),,"A")`)), source);
+    }
+});
+
 test("长英文歌词把宽度折算到对应音符", () => {
     const result = layoutOf(`@voice({1/ 2/}, , "internationalization characterization")`);
     const regions = result.attachments[0].regions;
@@ -654,6 +664,18 @@ test("connector group names center on their own connector and offset left of inn
     const secondBrace = inline.attachments.filter(attachment => attachment.layer === "background")[1]!;
     assert(Math.min(...secondBrace.regions.map(region => region.x)) >= inlineText.box.x + inlineText.box.w,
         "group name on the following voices block must not overlap trailing content on upper tracks");
+
+    // 组名纵跨所连的声部：前面下方声部的长文字、宿主轨上的框都要让开它，不论组名从哪个声部名起画
+    for (const source of [
+        `@voices(@voice({1 2}),@voice({1 "abcdefghijklmnop"})) @voices(@voice(1),@voice(2),connect="{2:LongGroup}")`,
+        `@box(1,padding=8px) @voices(@voice(1),@voice(2),connect="{1-2:LongGroup}")`,
+    ]) {
+        const layout = layoutOf(source);
+        const before = Math.max(...layout.hosts.filter(({ node }) => node.ast instanceof ASTFunctionNode && node.ast.callName === "text").map(({ box }) => box.x + box.w),
+            ...layout.attachments.filter(item => item.kind === "box").map(({ regions: [frame] }) => frame.x + frame.w));
+        const label = layout.attachments.filter(item => item.kind === "voices").at(-1)!.regions.at(-1)!;
+        assert(label.x >= before - 1e-6, `${source}: ${before} ${label.x}`);
+    }
 });
 
 test("歌词跨音符槽 Markdown 包裹、标点悬挂与往返序列化", () => {

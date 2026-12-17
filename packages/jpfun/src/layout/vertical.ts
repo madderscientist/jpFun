@@ -12,8 +12,7 @@ export function includeExtent(extent: Extent | null | undefined, top: number, bo
 
 /**
  * 一行上的主体及其占用：相对行轴的整体纵向范围，以及按列排列的各主体、所在列与完整占用的左沿（全局坐标，取自横排之后、后置平移之前；
- * 宽高与相对行轴的纵向范围由 localBounds 读取，它们不随平移变化）；
- * rightmost / leftmost 是右沿的前缀最大与左沿的后缀最小，横向查询据此二分出与区间相交的主体。
+ * 宽高与相对行轴的纵向范围由 localBounds 读取，它们不随平移变化）；横向查询的二分索引由 reachOf 在首次查询时建立。
  * spans 表示行上并入了与宿主同时发声的成员，内容贯穿整行。
  * start 是首个占时值主体的墨迹左沿（只有声部名等前缀时为 undefined），end 是墨迹的最大右沿：行结构（AttachmentLayoutContext.lineSpan）取它们
  */
@@ -24,8 +23,17 @@ export interface RowHosts extends Extent {
     readonly hosts: LayoutHost[];
     readonly cols: number[];
     readonly lefts: number[];
-    readonly rightmost: number[];
-    readonly leftmost: number[];
+    reach: { readonly rightmost: Float64Array; readonly leftmost: Float64Array } | undefined;
+}
+
+/** 行上主体右沿的前缀最大与左沿的后缀最小：横向查询据此二分出与区间相交的主体；只在有横向查询的行上建立一次 */
+export function reachOf(row: RowHosts) {
+    if (row.reach) return row.reach;
+    const { hosts, lefts } = row;
+    const rightmost = new Float64Array(hosts.length), leftmost = new Float64Array(hosts.length);
+    for (let at = 0, max = -Infinity; at < hosts.length; at++) rightmost[at] = max = Math.max(max, lefts[at] + localBounds(hosts[at]).w);
+    for (let at = hosts.length - 1, min = Infinity; at >= 0; at--) leftmost[at] = min = Math.min(min, lefts[at]);
+    return row.reach = { rightmost, leftmost };
 }
 
 /** 一条谱面行上各行的主体占用，以行首轨为键（见 Notation.sameRow）；正文行与子域共用，横排之后不再变 */
@@ -35,7 +43,7 @@ export function indexHosts(columns: readonly (readonly LayoutHost[])[], rowOf: (
     const rowOfTrack = new Map<Track, RowHosts>();
     for (let at = 0; at < columns.length; at++) for (const host of columns[at]) {
         const { box, node } = host;
-        const { x, y, w, h } = localBounds(host);
+        const { x, y, h } = localBounds(host);
         const left = box.x + x, top = y - box.visualAxis;
         let row = rowOfTrack.get(node.track);
         if (!row) {
@@ -43,23 +51,17 @@ export function indexHosts(columns: readonly (readonly LayoutHost[])[], rowOf: (
             row = rows.get(key);
             if (!row) rows.set(key, row = {
                 top, bottom: top + h, spans: undefined, start: undefined, end: -Infinity,
-                hosts: [], cols: [], lefts: [], rightmost: [], leftmost: [],
+                hosts: [], cols: [], lefts: [], reach: undefined,
             });
             if (key !== node.track) row.spans = true;
             rowOfTrack.set(node.track, row);
         }
-        const { hosts, rightmost } = row;
         includeExtent(row, top, top + h);
         if (!node.T.isZero() && (row.start === undefined || box.x < row.start)) row.start = box.x;
         row.end = Math.max(row.end, box.x + box.w);
-        rightmost.push(hosts.length ? Math.max(rightmost[hosts.length - 1], left + w) : left + w);
-        hosts.push(host);
+        row.hosts.push(host);
         row.cols.push(at);
         row.lefts.push(left);
-        row.leftmost.push(left);
-    }
-    for (const { leftmost } of rows.values()) {
-        for (let at = leftmost.length - 2; at >= 0; at--) if (leftmost[at + 1] < leftmost[at]) leftmost[at] = leftmost[at + 1];
     }
     return rows;
 }
@@ -212,7 +214,9 @@ export const crosses = (left: number, right: number, from: number, to: number) =
 const TOUCH = 1e-6;
 
 /** 行上有主体的完整占用与横向区间 [left, right] 相交；二分只粗筛，是否相交只按 crosses */
-function hits({ hosts, lefts, rightmost, leftmost }: RowHosts, left: number, right: number) {
+function hits(row: RowHosts, left: number, right: number) {
+    const { hosts, lefts } = row;
+    const { rightmost, leftmost } = reachOf(row);
     const end = bound(leftmost, right, false);
     for (let at = bound(rightmost, left, true); at < end; at++) {
         if (crosses(lefts[at], lefts[at] + localBounds(hosts[at]).w, left, right)) return true;
@@ -221,7 +225,7 @@ function hits({ hosts, lefts, rightmost, leftmost }: RowHosts, left: number, rig
 }
 
 /** 非降序数组里第一个不小于 value（above 时大于 value）的下标，都不满足时为长度 */
-export function bound(values: readonly number[], value: number, above: boolean) {
+export function bound(values: ArrayLike<number>, value: number, above: boolean) {
     let low = 0;
     let high = values.length;
     while (low < high) {

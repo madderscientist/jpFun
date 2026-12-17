@@ -4,13 +4,13 @@ import type { AttachmentPainter } from "./notation.js";
 import {
     isLayoutAttachment,
     type AttachmentLayoutContext,
+    type AttachmentRead,
     type HostPainter,
     type LayoutAttachment,
     type LayoutContext,
     type LayoutHost,
     type LayoutPoint,
     type LayoutPrepareContext,
-    type LineView,
     type Rect,
 } from "./types.js";
 
@@ -184,9 +184,13 @@ export function unionLayoutBoxes(target: Rect, boxes: Iterable<Rect>): boolean {
     return true;
 }
 
+/** getContentBounds 读到的一切：作用域里的可见主体与附件，供包住内容的附件作为 reads */
+export const contentReads = ({ nodes, attachments }: LoweringContent): AttachmentRead[] =>
+    [...nodes.filter(node => node.visual), ...attachments.filter(isLayoutAttachment)];
+
 /**
  * 作用域内容在谱面行 line 上的实际几何并集，什么也没有时为 undefined：可见主体的内容边界（不含纯留白）与作用域内附件在这一行的区域；
- * 读取附件须在 reads 中声明
+ * 读取附件须在 reads 中声明（见 contentReads）
  */
 export function getContentBounds(context: AttachmentLayoutContext, content: LoweringContent): Rect | undefined {
     const { line } = context;
@@ -222,10 +226,10 @@ export function createHost(node: TemporalNodeBase, painter: HostPainter): Layout
 }
 
 /**
- * 准备主体，见 LayoutPrepareContext.prepareHost；relations 是以它为端点的附件，按登记顺序，line 是主体占列的谱面行（见 LayoutAttachment.reserve）。
+ * 准备主体，见 LayoutPrepareContext.prepareHost；relations 是以它为端点的附件，按登记顺序，inColumn 表示主体占列（见 LayoutAttachment.reserve）。
  * 只有画法的 prepareLayout 拿到 context，装饰与预留拿只读的 query
  */
-export function prepareLayoutHost(host: LayoutHost, context: LayoutPrepareContext, query: LayoutContext, relations: readonly Relation[] = NO_RELATIONS, line?: LineView): number {
+export function prepareLayoutHost(host: LayoutHost, context: LayoutPrepareContext, query: LayoutContext, relations: readonly Relation[] = NO_RELATIONS, inColumn = false): number {
     const extended = host as ExtendedHost;
     if (extended[BOUNDS] !== undefined) throw new Error("Layout host is prepared twice");
     extended[BOUNDS] = null;
@@ -246,7 +250,7 @@ export function prepareLayoutHost(host: LayoutHost, context: LayoutPrepareContex
     if (resize && (resize.left || resize.right || resize.top || resize.bottom)) accumulate(draftOf(host).resize, resize);
     // 附件按含装饰（如附点）与微调的最终尺寸预留空间；报出的墨迹只记本轮会画的，留给随后包住主体的框
     for (const { attachment, painter } of relations) {
-        const ink = painter.reserve!(host, query, line);
+        const ink = painter.reserve!(host, query, inColumn);
         if (ink && painter.createGeometry) (draftOf(host).ink ??= new Map()).set(attachment, ink);
     }
     const full = extended[BOUNDS] = measureBounds(host, false);
