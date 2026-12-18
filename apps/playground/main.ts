@@ -7,6 +7,7 @@ import {
     lowerScore,
     transformNotes,
     type CompileScoreResult,
+    type NotationFactory,
     type NoteTransform,
     type SourceEdit,
 } from "jpfun";
@@ -81,19 +82,39 @@ let playbackDiagnostics: Diagnostic[] = [];
 // 排版必须按最终绘制的字体测量，否则字形宽度会与盒子对不上
 const textMeasurer = new CanvasTextMeasurer(document.createElement("canvas").getContext("2d")!);
 const equalMeasure = requiredElement<HTMLInputElement>("#equalMeasure");
+const jianpuNotation = requiredElement<HTMLInputElement>("#jianpuNotation");
+const staffNotation = requiredElement<HTMLInputElement>("#staffNotation");
+// 五线谱画法带着字形，勾选后才加载，加载完成前按简谱排版
+let staffModule: typeof import("@jpfun/staff") | undefined;
 const compileOptions = {
     textMeasurer,
     get solver() { return equalMeasure.checked ? equalMeasureSolver : undefined; },
+    get notation(): NotationFactory | undefined {
+        if (!staffNotation.checked || !staffModule) return undefined;
+        return jianpuNotation.checked ? staffModule.staffOverJianpu : staffModule.staff;
+    },
 };
-for (const [input, key] of [[autoFormat, "jpfun-auto-format"], [equalMeasure, "jpfun-equal-measure"]] as const) {
+// 两种记谱法至少保留一种：取消最后一种时恢复勾选，不再存储与重排
+for (const input of [jianpuNotation, staffNotation]) {
+    input.addEventListener("change", event => {
+        if (jianpuNotation.checked || staffNotation.checked) return;
+        input.checked = true;
+        event.stopImmediatePropagation();
+    });
+}
+for (const [input, key] of [
+    [autoFormat, "jpfun-auto-format"],
+    [equalMeasure, "jpfun-equal-measure"],
+    [jianpuNotation, "jpfun-jianpu-notation"],
+    [staffNotation, "jpfun-staff-notation"],
+] as const) {
     const stored = readStoredValue(key);
     if (stored) input.checked = stored === "on";
     input.addEventListener("change", () => storeValue(key, input.checked ? "on" : "off"));
 }
-equalMeasure.addEventListener("change", () => {
-    window.clearTimeout(renderTimer);
-    compileAndRender();
-});
+equalMeasure.addEventListener("change", relayout);
+jianpuNotation.addEventListener("change", relayout);
+staffNotation.addEventListener("change", relayout);
 initializeTheme();
 const editor = createSourceEditor({
     parent: editorHost,
@@ -259,7 +280,7 @@ visualEdit = createVisualEditController({
     getSource: source,
     getCompiled: () => latestCompiled,
     ensureCompiled,
-    textMeasurer,
+    compileOptions,
     applyEdits: commitCheckedEdits,
     onUndo: () => writeAndRender(() => undoSourceEdit(editor)),
     onRedo: () => writeAndRender(() => redoSourceEdit(editor)),
@@ -426,6 +447,18 @@ function compileAndRender(checked?: { source: string; compiled: CompileScoreResu
     }
 }
 
+/** 排版选项改变后立即重排 */
+async function relayout() {
+    try {
+        if (staffNotation.checked) staffModule ??= await import("@jpfun/staff");
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    window.clearTimeout(renderTimer);
+    compileAndRender();
+}
+
 function scheduleRender() {
     // 每次编辑都重置防抖窗口，同时立即把“等待中”显示出来
     statusMessage.dataset.state = "pending";
@@ -507,8 +540,8 @@ function runLineBreakReflow(barsPerLine?: number) {
     if (!latestCompiled) return;
     try {
         const edits = reflowLineBreaks(original, latestCompiled, {
+            ...compileOptions,
             barsPerLine,
-            textMeasurer,
             ranges: ranges.length ? ranges : undefined,
         });
         if (!edits.length) {
@@ -600,4 +633,5 @@ document.fonts.addEventListener("loadingdone", event => {
 
 updateSourceSize();
 compileAndRender();
+if (staffNotation.checked) void relayout();
 playback.setActive(workspace.getSourceTab() === "playback");

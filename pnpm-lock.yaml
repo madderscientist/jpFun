@@ -226,6 +226,9 @@ importers:
       '@jpfun/editor-tools':
         specifier: workspace:*
         version: link:../../packages/editor-tools
+      '@jpfun/staff':
+        specifier: workspace:*
+        version: link:../../packages/staff
       jpfun:
         specifier: workspace:*
         version: link:../../packages/jpfun

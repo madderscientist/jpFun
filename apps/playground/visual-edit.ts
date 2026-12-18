@@ -10,11 +10,11 @@
  */
 import {
     ErrorDiagnostic,
+    type CompileScoreOptions,
     type CompileScoreResult,
     type Rect,
     type SourceEdit,
     type SourceSpan,
-    type TextMeasurer,
 } from "jpfun";
 import {
     adjacentEditTarget,
@@ -74,7 +74,8 @@ interface VisualEditOptions {
     getSource(): string;
     getCompiled(): CompileScoreResult | null;
     ensureCompiled(): boolean;
-    textMeasurer?: TextMeasurer;
+    /** 与预览一致的编译选项，自动断行按它测宽并重排 */
+    compileOptions?: Omit<CompileScoreOptions, "horizontalOnly">;
     /** 干跑校验通过后将 SourceEdit[] 写入编辑器并同步重编译；传入 compiled 时直接复用而不再编译；失败返回 false */
     applyEdits(source: string, edits: readonly SourceEdit[], compiled?: CompileScoreResult): boolean;
     onUndo?(): boolean;
@@ -683,7 +684,7 @@ export function createVisualEditController(options: VisualEditOptions): VisualEd
     return {
         get active() { return isActive; },
         reflowLines(barsPerLine?: number) {
-            return executeAction({ type: "reflow-lines", barsPerLine, textMeasurer: options.textMeasurer });
+            return executeAction({ ...options.compileOptions, type: "reflow-lines", barsPerLine });
         },
         setActive(active: boolean) {
             isActive = active;
