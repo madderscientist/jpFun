@@ -1,31 +1,32 @@
 import type { NotationFactory } from "jpfun";
-import { ENGRAVING } from "./bravura.js";
-import { buildModel, findStaves, isStaffNode, type StaffModel } from "./model.js";
-import { staffPainter, type Score } from "./painters.js";
+import { buildModel, graceVoices, isStaffNode } from "./model.js";
+import { staffPainter } from "./painters.js";
 import { staffRelations } from "./relations.js";
+
+export { staffOverJianpu } from "./overlay.js";
 
 /**
  * 五线谱记谱法：`compileScore(source, { notation: staff })`
  *
- * 有音符的轨道各成一行谱，谱面元素与它们的复合体改画成五线谱，其余主体与附件沿用简谱画法。
- * 谱表划分只依赖 lowering；五线谱语义要按本轮的行划分拆分时值，在首次准备主体时投影一次
+ * 同一分部（Track.part）的声部画进一套五线、共用一行，谱面元素与它们的复合体改画成五线谱，其余主体与附件沿用简谱画法
  */
-export const staff: NotationFactory = lowering => {
-    const staffOf = findStaves(lowering);
-    let model: StaffModel | undefined;
-    const score: Score = { staffOf, model: lineOf => model ??= buildModel(lowering, staffOf, lineOf) };
-    const painter = staffPainter(score);
-    const { attachments, relation } = staffRelations(score);
+export const staff: NotationFactory = (lowering, context) => {
+    const model = buildModel(lowering, context.lineOf);
+    const { staffOf } = model;
+    context.scratch(staffPainter, () => model);
+    const { attachments, relation, staffExtent } = staffRelations(model);
+    const engraved = new Set([...model.items.keys()].map(node => node.track));
     return {
-        host: node => staffOf(node.track) && isStaffNode(node) ? painter : undefined,
+        // 并入行首记号的调号与拍号画在行首记号里，没有自己的主体
+        host: node => model.absorbed.has(node) ? null : staffOf(node.track) && isStaffNode(node) ? staffPainter : undefined,
         relation,
         attachments,
-        // 谱表含外侧两条线的线宽，连谱号据此贯通
-        staffExtent(track) {
-            const staff = staffOf(track);
-            if (!staff) return;
-            const half = (2 + ENGRAVING.staffLineThickness / 2) * staff.space;
-            return { top: -half, bottom: half };
+        // 同一谱表的声部画进一行，倚音块里的分声部画进宿主的那套五线；只有文字等非声部内容的分支照旧另起一行
+        sameRow(member) {
+            const voices = staffOf(member)?.voices;
+            if (!voices) return false;
+            return voices.includes(member) ? voices.includes(member.parent!) : engraved.has(member) && !!graceVoices(member);
         },
+        staffExtent,
     };
 };

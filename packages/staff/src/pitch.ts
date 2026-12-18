@@ -52,5 +52,8 @@ const FLATS = [0, 3, -1, 2, -2, 1, -3];
 /** 调号各记号的谱面位置；低音谱号整体低两格 */
 export function keyPositions(fifths: number, clef: Clef): number[] {
     const offset = clef === "bass" ? -2 : 0;
-    return (fifths > 0 ? SHARPS : FLATS).slice(0, Math.abs(fifths)).map(position => position + offset);
+    const order = fifths > 0 ? SHARPS : FLATS;
+    const positions: number[] = [];
+    for (let i = 0; i < Math.abs(fifths); i++) positions.push(order[i] + offset);
+    return positions;
 }

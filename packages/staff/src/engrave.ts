@@ -134,65 +134,101 @@ const ACCIDENTAL_GAP = 0.08;
 /** 升降号的字形：超过两个时在单升降之后接重升降，如三升写作 ♯𝄪 */
 function accidentalGlyphs(alter: number): GlyphName[] {
     const sign = Math.sign(alter), count = Math.abs(alter);
-    return [...count % 2 || !count ? [ACCIDENTALS[2 + sign]] : [], ...Array<GlyphName>(count >> 1).fill(ACCIDENTALS[2 + 2 * sign])];
+    const names: GlyphName[] = count % 2 || !count ? [ACCIDENTALS[2 + sign]] : [];
+    for (let i = 1; i < count; i += 2) names.push(ACCIDENTALS[2 + 2 * sign]);
+    return names;
 }
 
-function engraveChord({ heads, duration: { log, dots }, down, beam, scale: s, grace }: Chord): Ink {
-    const ink = new Ink();
-    // 打击记号没有音高，画成叉形符头；宽度与符干锚点取最低的符头
-    const glyphOf = ({ alter }: Head): GlyphName => alter === undefined ? log >= 1 ? "noteheadXHalf" : "noteheadXBlack"
-        : log >= 2 ? "noteheadWhole" : log >= 1 ? "noteheadHalf" : "noteheadBlack";
-    const name = glyphOf(heads[0]);
-    const width = glyphBox(name).width * s;
+/** 打击记号没有音高，画成叉形符头 */
+const headGlyph = ({ alter }: Head, log: number): GlyphName => alter === undefined ? log >= 1 ? "noteheadXHalf" : "noteheadXBlack"
+    : log >= 2 ? "noteheadWhole" : log >= 1 ? "noteheadHalf" : "noteheadBlack";
+
+/**
+ * 符头的横向排布：xs 是各符头的左缘，origin 是符干所在那一列，宽度与符干锚点取最低的符头
+ * 二度音错开到符干另一侧；下方声部与同时起音的上方声部相距不到三度（含交叉）时整体让到上方符头的右侧，
+ * 两边都只有一列符头时两根符干连成一线
+ */
+function arrange({ heads, duration: { log }, down, scale: s, voice, beside }: Chord) {
+    const width = glyphBox(headGlyph(heads[0], log)).width * s;
     const stemmed = log < 2;
     const up = !stemmed || !down;
-
-    // 二度音错开到符干另一侧：符干向上时自下而上，向下时自上而下
-    const xs = heads.map(() => -width / 2);
+    // 符干向上时自下而上，向下时自上而下
+    let origin = -width / 2;
+    const xs = heads.map(() => origin);
     const shift = width - (stemmed ? STEM * s : 0);
     for (let k = 1; k < heads.length; k++) {
-        const [i, j] = up ? [k, k - 1] : [heads.length - 1 - k, heads.length - k];
-        if (Math.abs(heads[i].position - heads[j].position) <= 1 && xs[j] === -width / 2) xs[i] += up ? shift : -shift;
+        const i = up ? k : heads.length - 1 - k;
+        const j = up ? i - 1 : i + 1;
+        if (Math.abs(heads[i].position - heads[j].position) <= 1 && xs[j] === origin) xs[i] += up ? shift : -shift;
     }
-    const lefts = Math.min(...xs);
-    const rights = Math.max(...xs) + width;
+    if (voice === 1 && beside && heads.at(-1)!.position >= beside.heads[0].position - 1) {
+        const upper = arrange(beside);
+        const joined = stemmed && beside.duration.log < 2 && xs.every(x => x === origin) && upper.xs.every(x => x === upper.origin);
+        const offset = upper.right - Math.min(...xs) - (joined ? STEM * s : 0);
+        origin += offset;
+        for (let i = 0; i < xs.length; i++) xs[i] += offset;
+    }
+    return { xs, origin, width, left: Math.min(...xs), right: Math.max(...xs) + width };
+}
+
+function engraveChord(chord: Chord): Ink {
+    const { heads, duration: { log, dots }, down, beam, scale: s, grace, voice, beside } = chord;
+    const ink = new Ink();
+    const name = headGlyph(heads[0], log);
+    const stemmed = log < 2;
+    const { xs, origin, width, left: lefts, right: rights } = arrange(chord);
     ink.head = [lefts, rights];
 
     const highest = heads.at(-1)!.position;
     const lowest = heads[0].position;
+    // 加线横跨它所及的符头
     const ledger = (position: number) => {
-        const covered = xs.filter((_, i) => position > 0 ? heads[i].position >= position : heads[i].position <= position);
-        const left = Math.min(...covered) - LEDGER_EXTENSION * s;
-        ink.rect(left, -position / 2 - LEDGER / 2, Math.max(...covered) + width + LEDGER_EXTENSION * s - left, LEDGER);
+        let left = Infinity, right = -Infinity;
+        for (let i = 0; i < heads.length; i++) {
+            if (position > 0 ? heads[i].position < position : heads[i].position > position) continue;
+            left = Math.min(left, xs[i]);
+            right = Math.max(right, xs[i]);
+        }
+        left -= LEDGER_EXTENSION * s;
+        ink.rect(left, -position / 2 - LEDGER / 2, right + width + LEDGER_EXTENSION * s - left, LEDGER);
     };
     for (let position = 6; position <= highest; position += 2) ledger(position);
     for (let position = -6; position >= lowest; position -= 2) ledger(position);
-    heads.forEach((head, i) => {
+    for (let i = 0; i < heads.length; i++) {
+        const head = heads[i];
         const y = -head.position / 2;
-        ink.glyph(glyphOf(head), xs[i], y, head.color, s);
+        ink.glyph(headGlyph(head, log), xs[i], y, head.color, s);
         ink.heads.push({ x: xs[i], y: y - s / 2, w: width, h: s });
-    });
+    }
 
     // 升降号自上而下贪心分列，纵向不相交的可以共用一列
     type Accidental = { names: GlyphName[]; y: number; top: number; bottom: number; width: number; color?: string };
     const columns: { width: number; members: Accidental[] }[] = [];
-    for (const head of [...heads].reverse()) {
+    for (let k = heads.length - 1; k >= 0; k--) {
+        const head = heads[k];
         if (head.accidental === undefined) continue;
         const names = accidentalGlyphs(head.accidental);
-        const boxes = names.map(name => glyphBox(name));
+        let top = Infinity, bottom = -Infinity, width = 0;
+        for (const name of names) {
+            const box = glyphBox(name);
+            top = Math.min(top, box.top);
+            bottom = Math.max(bottom, box.bottom);
+            width += box.width;
+        }
         const y = -head.position / 2;
         const member: Accidental = {
             names, y, color: head.color,
-            top: y + Math.min(...boxes.map(box => box.top)) * s,
-            bottom: y + Math.max(...boxes.map(box => box.bottom)) * s,
-            width: (boxes.reduce((sum, box) => sum + box.width, 0) + ACCIDENTAL_GAP * (names.length - 1)) * s,
+            top: y + top * s,
+            bottom: y + bottom * s,
+            width: (width + ACCIDENTAL_GAP * (names.length - 1)) * s,
         };
         let column = columns.find(column => column.members.every(other => other.bottom <= member.top + 0.1 || member.bottom <= other.top + 0.1));
         if (!column) columns.push(column = { width: 0, members: [] });
         column.members.push(member);
         column.width = Math.max(column.width, member.width);
     }
-    let right = lefts - 0.2 * s;
+    // 下方声部的排在同时起音的上方声部的符头与升降号左侧
+    let right = (voice === 1 && beside && columns.length ? Math.min(lefts, engraveChord(beside).left) : lefts) - 0.2 * s;
     for (const column of columns) {
         for (const { names, y, width, color } of column.members) {
             let x = right - width;
@@ -206,29 +242,42 @@ function engraveChord({ heads, duration: { log, dots }, down, beam, scale: s, gr
 
     if (stemmed) {
         const anchor = glyphAnchor(name, down ? "stemDownNW" : "stemUpSE");
-        const x = -width / 2 + anchor[0] * s - (down ? 0 : STEM * s);
+        const x = origin + anchor[0] * s - (down ? 0 : STEM * s);
         const base = (down ? -highest : -lowest) / 2 + anchor[1] * s;
-        // 远离谱表的音符，符干至少伸到中线；倚音不受此限
-        const tip = down ? Math.max(-lowest / 2 + STEM_LENGTH * s, grace ? -Infinity : 0)
-            : Math.min(-highest / 2 - STEM_LENGTH * s, grace ? Infinity : 0);
+        // 远离谱表的音符，符干至少伸到中线；倚音与分声部时不受此限
+        const free = grace || voice !== undefined;
+        const tip = down ? Math.max(-lowest / 2 + STEM_LENGTH * s, free ? -Infinity : 0)
+            : Math.min(-highest / 2 - STEM_LENGTH * s, free ? Infinity : 0);
         ink.stem = { x, base, tip, down, beams: Math.max(0, -log), scale: s };
         if (beam) ink.include(x, Math.min(base, tip), x + STEM * s, Math.max(base, tip));
         else paintStem(ink, ink.stem, undefined, grace);
     }
 
     if (dots) {
-        let x = rights + 0.35 * s;
+        // 上方声部的附点排在让到右侧的下方声部之后
+        let x = Math.max(rights, voice === 0 && beside ? arrange(beside).right : rights) + 0.35 * s;
         // 向上的符尾会伸到符头右上方，附点让到符尾之后
         if (ink.stem && !down && !beam && ink.stem.beams) x = Math.max(x, ink.right + 0.2 * s);
+        // 与同时起音的下方声部的附点排在同一列，让开它们占的间
         const used = new Set<number>();
-        for (const head of [...heads].reverse()) {
-            let position = head.position % 2 === 0 ? head.position + 1 : head.position;
-            while (used.has(position)) position -= 2;
-            used.add(position);
-            for (let i = 0; i < dots; i++) ink.glyph("augmentationDot", x + i * 0.65 * s, -position / 2, head.color, s);
+        if (voice === 0 && beside?.duration.dots) dotted(beside, used);
+        for (const [{ color }, position] of dotted(chord, used)) {
+            for (let i = 0; i < dots; i++) ink.glyph("augmentationDot", x + i * 0.65 * s, -position / 2, color, s);
         }
     }
     return ink;
+}
+
+/** 各符头附点所在的间：线上的音附点在上方的间，分声部时下方声部的在下方的间，已占的间依次向和弦内侧让开 */
+function dotted({ heads, voice }: Chord, used = new Set<number>()): [Head, number][] {
+    const below = !!voice;
+    return heads.map((_, k): [Head, number] => {
+        const head = heads[below ? k : heads.length - 1 - k];
+        let position = head.position % 2 === 0 ? head.position + (below ? -1 : 1) : head.position;
+        while (used.has(position)) position += below ? 2 : -2;
+        used.add(position);
+        return [head, position];
+    });
 }
 
 /**
@@ -254,17 +303,33 @@ export function paintStem(ink: Ink, { x, base, tip, down, beams, scale }: Stem, 
     ink.rect(x, Math.min(base, end), STEM * scale, Math.abs(end - base));
 }
 
-function engraveRest({ duration, hidden }: Rest): Ink {
+function engraveRest({ duration, hidden, voice, avoid }: Rest): Ink {
     const ink = new Ink();
     const name = RESTS[duration ? Math.max(0, Math.min(RESTS.length - 1, 2 - duration.log)) : 0];
-    const width = glyphBox(name).width;
+    const { width, top, bottom } = glyphBox(name);
     if (hidden) {
         ink.include(-width / 2, 0, width / 2, 0);
         return ink;
     }
-    // 全休止符挂在第四线下，其余以中线为原点
-    const right = ink.glyph(name, -width / 2, name === "restWhole" ? -1 : 0);
-    for (let i = 0; i < (duration?.dots ?? 0); i++) ink.glyph("augmentationDot", right + 0.35 + i * 0.65, -0.5);
+    // 全休止符挂在第四线下，其余以中线为原点；分声部时 0 号声部上移到顶线，其余下移两格，再按整格让开其他声部的符头
+    const whole = name === "restWhole";
+    const origin = whole ? -1 : 0;
+    let y = origin;
+    if (voice !== undefined) {
+        const up = voice === 0;
+        y += up ? (whole ? -1 : -2) : 2;
+        if (avoid !== undefined) {
+            const head = -avoid / 2;
+            if (up) while (y + bottom > head - 0.75) y--;
+            else while (y + top < head + 0.75) y++;
+        }
+    }
+    // 移出谱表的全休止与二分休止仍要挂在或坐在一条加线上
+    if ((whole || name === "restHalf") && Math.abs(y) > 2) {
+        ink.rect(-width / 2 - LEDGER_EXTENSION, y - LEDGER / 2, width + 2 * LEDGER_EXTENSION, LEDGER);
+    }
+    const right = ink.glyph(name, -width / 2, y);
+    for (let i = 0; i < (duration?.dots ?? 0); i++) ink.glyph("augmentationDot", right + 0.35 + i * 0.65, y - origin - 0.5);
     ink.head = [ink.left, ink.right];
     return ink;
 }
@@ -308,8 +373,11 @@ function engraveMultiRest({ count, width }: MultiRest): Ink {
 /** 琶音波纹竖在和弦左侧，自外侧符头再各伸出半格；自下而上铺满，箭头按方向加在首尾 */
 export function arpeggiate(ink: Ink, direction: "" | "up" | "down") {
     if (!ink.heads.length) return;
-    const top = Math.min(...ink.heads.map(head => head.y)) - 0.5;
-    const bottom = Math.max(...ink.heads.map(head => head.y + head.h)) + 0.5;
+    let top = Infinity, bottom = -Infinity;
+    for (const { y, h } of ink.heads) {
+        top = Math.min(top, y - 0.5);
+        bottom = Math.max(bottom, y + h + 0.5);
+    }
     const wiggle = new Ink();
     const lead = direction === "down" ? WIGGLE_DOWN_ADVANCE : 0;
     const tail = direction === "up" ? -glyphBox("wiggleArpeggiatoUpArrow").top : 0;
@@ -325,13 +393,18 @@ export function arpeggiate(ink: Ink, direction: "" | "up" | "down") {
     ink.add(wiggle, ink.left - 0.2 - wiggle.right);
 }
 
-const digitNames = (text: string) => [...text].map(digit => `timeSig${digit}` as GlyphName);
-const digitsWidth = (text: string) => digitNames(text).reduce((sum, name) => sum + glyphBox(name).right, 0);
+const digitName = (digit: string) => `timeSig${digit}` as GlyphName;
+
+function digitsWidth(text: string) {
+    let width = 0;
+    for (const digit of text) width += glyphBox(digitName(digit)).right;
+    return width;
+}
 
 /** 以 center 为中心排一串拍号数字 */
 function digits(ink: Ink, text: string, center: number, y: number) {
     let x = center - digitsWidth(text) / 2;
-    for (const name of digitNames(text)) x = ink.glyph(name, x, y);
+    for (const digit of text) x = ink.glyph(digitName(digit), x, y);
 }
 
 /**

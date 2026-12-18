@@ -1,16 +1,15 @@
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok } from "node:assert/strict";
 import { test } from "node:test";
 
 import { compileScore, RestNode } from "jpfun";
 
 import { staff } from "../src/index.js";
-import { buildModel, findStaves, type Body, type Chord } from "../src/model.js";
+import { buildModel, type Body, type Chord } from "../src/model.js";
 
 function compile(source: string) {
     const { lowering, layout } = compileScore(source, { notation: staff });
     deepStrictEqual(layout.diagnostics, [], source);
-    const staffOf = findStaves(lowering);
-    return { lowering, staffOf, model: buildModel(lowering, staffOf, layout.lineOf) };
+    return { lowering, model: buildModel(lowering, layout.lineOf) };
 }
 
 /** 列上节点的刻印内容，按时间顺序 */
@@ -116,19 +115,41 @@ test("连音线逐段判定：增时线端点、和弦里的单个音、共用�
     deepStrictEqual(spelled("#1 - | #1 @tie()").map(([[, , accidental]]) => accidental), [1, undefined]);
 });
 
-test("每个有音符或休止的声部一行谱，低声部用低音谱号", () => {
-    const { lowering, staffOf } = compile("@voices(@voice({1 2}), @voice({1,, 5,,}))");
-    const clefs = new Set(lowering.columns.flat().map(node => staffOf(node.track)?.clef).filter(Boolean));
-    deepStrictEqual([...clefs], ["treble", "bass"]);
+test("@voices 的成员各成谱表，@stack 的分支画进宿主的谱表；低声部用低音谱号", () => {
+    const { lowering, model: { staffOf } } = compile("@voices(@voice({1 2 & 5 6}), @voice({1,, 5,,}))");
+    const staves = new Set(lowering.columns.flat().flatMap(node => staffOf(node.track) ?? []));
+    deepStrictEqual([...staves].map(({ clef, voices }) => [clef, voices.length]), [["treble", 2], ["bass", 1]]);
     const rest = compile("@meter(4,4) @rest(1)");
-    deepStrictEqual(rest.staffOf(rest.lowering.columns.flat().find(node => node.ast instanceof RestNode)!.track)?.clef, "treble");
+    deepStrictEqual(rest.model.staffOf(rest.lowering.columns.flat().find(node => node.ast instanceof RestNode)!.track)?.clef, "treble");
+    // 没有声音的分支不画五线谱，它的调号变更不改本谱表上写出的调号
+    deepStrictEqual(spelled("1 @stack({1 2}, {@key(G)}) 7").at(-1), [[4, 1, 1]]);
+});
+
+test("同一谱表的声部同时发声时才分声部：与序号更小的声部同时发声的在下方，同时起音的上下两方互相记下", () => {
+    const voiced = (source: string) => chordsOf(source).map(({ voice, down, beside }) => [voice, down, !!beside]);
+    deepStrictEqual(voiced("@stack({1' 2' 3' 4'}, {5 6})"),
+        [[0, false, true], [1, true, true], [0, false, true], [1, true, true], [undefined, true, false], [undefined, true, false]]);
+    // 角色看同时发声的对方：中间的声部先在下方，后在上方；角色改变处断开连梁
+    deepStrictEqual(voiced("@stack({5}, {1 @stack({4}, {3})})").map(([voice]) => voice), [0, 1, 0, 1]);
+    deepStrictEqual(voiced("@stack({5/}, {1/ @stack({4/}, {3/})})").map(([voice, down]) => [voice, down]), [[0, false], [1, true], [0, false], [1, true]]);
+    // 同时发声的声部各自对照此前的临时记号
+    deepStrictEqual(["@stack({4}, {#4})", "@stack({#4}, {#4}) 4"].map(source => spelled(source).map(([[, , accidental]]) => accidental)),
+        [[undefined, 1], [1, 1, 0]]);
+    // 几个声部同时的多小节休止只写一个
+    deepStrictEqual(bodiesOf("@meter(4,4) | @stack({@rest(3)}, {@rest(2)}) |").filter(body => body.kind === "multirest").length, 1);
+    // 休止符按声部上下错开，并记下要让开的符头
+    deepStrictEqual(bodiesOf("@stack({0 1}, {5 0})").map(body => body.kind === "rest" ? [body.voice, body.avoid] : body.kind),
+        [[0, -2], "chord", "chord", [1, -6]]);
+    // 各声部的小节线合成一条，反复记号取并；倚音内的小节线不合并
+    const bars = (source: string) => [...compile(source).model.items.values()].flatMap(({ body }) => body?.kind === "bar" ? [body.type] : []);
+    deepStrictEqual([bars("{1 2 | 3} & {5 6 | 7}"), bars("@stack({1 2 |:}, {3 4 :|})"), bars("@grace(1, {2 | 3 | 4})")], [[0], [5], [0, 0]]);
 });
 
 test("倚音随宿主归入谱表，按字号缩小，符干朝上并自成连梁", () => {
     const gracesOf = (source: string) => [...compile(source).model.items.values()].flatMap(({ body }) => body?.kind === "chord" && body.grace ? [body] : []);
     deepStrictEqual(gracesOf("@grace(1''', {2'''/ 3'''/})").map(chord => [chord.scale, chord.down, !!chord.beam]), [[0.7, false, true], [0.7, false, true]]);
-    // 倚音的宿主自己带倚音时仍是倚音
-    deepStrictEqual(gracesOf("@grace(1, @grace(2, 3))").length, 2);
+    // 倚音的宿主自己带倚音时仍是倚音；倚音里的声部也随宿主
+    deepStrictEqual([gracesOf("@grace(1, @grace(2, 3))").length, gracesOf("{@voices(@voice({1 2}), @voice({3 4}))}>5").length], [2, 4]);
     // 倚音之间按局部时间相接：增时线合并，同音的连音线是延音线，倒写的端点按书写先后
     deepStrictEqual(gracesOf("@grace(1, {2 -})").map(chord => chord.duration), [{ log: 0, dots: 0 }]);
     const tied = compile("@grace(1, {2 2 @tie()})").model;
@@ -145,4 +166,15 @@ test("折叠体包住的倚音、琶音与和弦照常刻印，折叠体自己�
     deepStrictEqual(heads("{1 ^ 3} _ $p"), [2]);
     deepStrictEqual(heads("1 ^ @grace(2, 3)"), [1, 2]);
     deepStrictEqual(heads("1 ^ @arp({2 ^ 3})"), [3]);
+});
+
+test("宿主承载不了和弦（如文字）的倚音照常刻出倚音，和弦归折叠体", () => {
+    for (const source of ['@grace("T",1)^2', '2^@grace("T",1)', '@up(@grace(@text(X),1),3)']) {
+        const { lowering, model } = compile(source);
+        const owners = [...model.items].flatMap(([node, { body }]) => body?.kind === "chord" ? [[node.ast.constructor.name, body.heads.length]] : []);
+        // 倚音一个音，外层和弦一个音，各有能画它的主人
+        deepStrictEqual(owners.map(([, heads]) => heads), [1, 1], source);
+        ok(owners.every(([kind]) => kind !== "TextNode"), `${source}: ${JSON.stringify(owners)}`);
+        ok(lowering.columns.length > 0);
+    }
 });

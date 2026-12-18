@@ -15,19 +15,28 @@ import {
     type GraceTemporal,
     type LayoutAttachment,
     type LineOf,
+    type LineView,
     type LoweringResult,
     type NoteTemporalNode,
     type TemporalNodeBase,
     type Track,
+    type Extent,
 } from "jpfun";
+import { ENGRAVING } from "./bravura.js";
 import { CLEFS, keyAlter, keyOf, spell, type Clef } from "./pitch.js";
 import { partition, writtenValue, type Duration } from "./rhythm.js";
 
 export interface Staff {
-    readonly track: Track;
+    readonly track: Track; // 谱表所在的行，即宿主声部
+    readonly voices: readonly Track[]; // 画在这套五线上的声部，宿主声部在前
     readonly clef: Clef;
-    readonly space: number; // 一个间距的像素数，取首个音符字号的四分之一，五线谱高恰为一个字号
+    readonly size: number; // 首个音符的字号，倚音等按它缩放
+    readonly space: number; // 一个间距的像素数，见 SPACE
+    readonly extent: Extent; // 外侧两条谱线（含线宽）相对中线的上下沿，像素
 }
+
+/** 间距与字号之比：五线谱高四个间距，略高于简谱的字身，符头与简谱数字相称 */
+const SPACE = 0.3;
 
 export interface Meter {
     readonly numerator: number;
@@ -42,7 +51,13 @@ export interface Head {
     readonly color?: string;
 }
 
-/** scale 是相对谱表的字号比例，倚音小于 1 */
+/**
+ * 与同一谱表的其他声部同时发声时的角色：0 在上方，1 在下方；单独发声时缺省
+ * 角色看同时发声的对方而不看声部序号，例如三个声部先后两两重叠时，中间的声部先在下方后在上方
+ */
+export type Voice = 0 | 1;
+
+/** scale 是相对谱表的字号比例，倚音小于 1；分声部时上方符干朝上、下方朝下 */
 export interface Chord {
     readonly kind: "chord";
     readonly heads: readonly Head[];
@@ -51,9 +66,15 @@ export interface Chord {
     readonly grace: boolean;
     down: boolean;
     beam?: readonly TemporalNodeBase[]; // 所在的五线谱连梁组
+    voice?: Voice;
+    // 同时起音的另一方声部的和弦：下方声部的升降号排在上方的左侧，相距不到三度时符头让到上方的右侧，上方的附点随之后移
+    beside?: Chord;
 }
-/** duration 缺省表示整小节休止；hidden 只占位不绘制 */
-export interface Rest { readonly kind: "rest"; readonly duration?: Duration; readonly hidden: boolean }
+/**
+ * duration 缺省表示整小节休止；hidden 只占位不绘制
+ * 分声部时上方的休止符上移、下方的下移，并让开 avoid 处另一方的符头
+ */
+export interface Rest { readonly kind: "rest"; readonly duration?: Duration; readonly hidden: boolean; voice?: Voice; avoid?: number }
 export interface Bar { readonly kind: "bar"; readonly type: number }
 export interface MultiRest { readonly kind: "multirest"; readonly count: number; readonly width: number }
 export type Body = Chord | Rest | Bar | MultiRest;
@@ -70,14 +91,28 @@ interface Prefix { readonly fifths: number; readonly meter?: Meter }
 export interface Tie { readonly from: TemporalNodeBase; readonly to: TemporalNodeBase; readonly heads: readonly number[] }
 export interface Slur { readonly from: TemporalNodeBase; readonly to: TemporalNodeBase }
 
+/** 一次排版共享的谱表划分与五线谱语义 */
 export interface StaffModel {
+    staffOf(track: Track): Staff | undefined;
+    /** 有刻印节点的谱表，按首次出现的顺序 */
+    readonly staves: readonly Staff[];
+    /** 这一行为声部画出的谱表；不是声部或本行不画谱表时为 undefined */
+    staffOn(track: Track, line: number): Staff | undefined;
+    /** 谱表在这一行画出：行首有谱号，且它的声部在这一行出现 */
+    drawsOn(staff: Staff, view: LineView): boolean;
     readonly items: ReadonlyMap<TemporalNodeBase, Item>;
+    /** 每行要刻印的节点，即 items 按行分组 */
+    readonly lines: ReadonlyMap<number, readonly TemporalNodeBase[]>;
     readonly prefixes: ReadonlyMap<number, Prefix>;
+    /** 并入所在行行首记号的调号与拍号：写在谱表或包着谱表的轨上（如 @voices 之外），它们不再单独画出 */
+    readonly absorbed: ReadonlySet<TemporalNodeBase>;
     /** 每条简谱连梁拆出的五线谱连梁组 */
     readonly beams: ReadonlyMap<LayoutAttachment, readonly (readonly TemporalNodeBase[])[]>;
     /** 键为所属连音线；null 是跨小节线或行拆分出的延音线 */
     readonly ties: ReadonlyMap<LayoutAttachment | null, readonly Tie[]>;
     readonly slurs: ReadonlyMap<LayoutAttachment, readonly Slur[]>;
+    /** 有一段画不成五线谱的连音线，整条仍画简谱 */
+    readonly partial: ReadonlySet<LayoutAttachment>;
 }
 
 type Fold = TemporalNodeBase & { readonly ast: FoldNode; readonly members: readonly TemporalNodeBase[] };
@@ -98,12 +133,15 @@ const isWrapper = (node?: TemporalNodeBase): node is GraceTemporal | Arpeggio =>
 export const isStaffNode = (node: TemporalNodeBase): boolean =>
     isLeaf(node) || isWrapper(node) || isFold(node) && node.members.some(isStaffNode);
 
+/** 和弦能画在它上面：沿倚音、琶音落到的宿主由五线谱接管（文字等宿主不行） */
+const carriesNotes = (node: TemporalNodeBase): boolean => isWrapper(node) ? carriesNotes(node.host) : isStaffNode(node);
+
 /**
- * 画在内部主体上的复合体：倚音与琶音的宿主；折叠体包住的倚音、琶音或另一个和弦，
+ * 画在内部主体上的复合体：倚音与琶音的宿主；折叠体包住的、能承载和弦的倚音、琶音或另一个和弦，
  * 如 `@grace(2, 3) _ $p`、`{1 ^ 3} _ $p`；折叠体自己的音并入内部的和弦，如 `1 ^ @grace(2, 3)`
  */
 export const innerOf = (node: TemporalNodeBase): TemporalNodeBase | undefined => isWrapper(node) ? node.host
-    : isFold(node) ? node.members.find(member => isWrapper(member) || isFold(member) && isStaffNode(member)) : undefined;
+    : isFold(node) ? node.members.find(member => (isWrapper(member) || isFold(member)) && carriesNotes(member)) : undefined;
 
 /** 绘制 node 所在和弦的节点：复合体落到内部主体，折叠体里的谱面元素随折叠体 */
 export function ownerOf(node: TemporalNodeBase): TemporalNodeBase {
@@ -112,38 +150,61 @@ export function ownerOf(node: TemporalNodeBase): TemporalNodeBase {
     return isLeaf(node) && isFold(node.foldedInto) ? ownerOf(node.foldedInto) : node;
 }
 
-/** 刻在谱面上的音符与整小节休止，倚音不计 */
-const soundsOf = (node: TemporalNodeBase): TemporalNodeBase[] => isWrapper(node) ? soundsOf(node.host)
-    : isFold(node) ? node.members.flatMap(soundsOf) : isNote(node) || node.ast instanceof RestNode ? [node] : [];
+/** 刻在谱面上的音符与整小节休止，倚音不计；追加到 out */
+function soundsOf(node: TemporalNodeBase, out: TemporalNodeBase[] = []) {
+    if (isWrapper(node)) soundsOf(node.host, out);
+    else if (isFold(node)) for (const member of node.members) soundsOf(member, out);
+    else if (isNote(node) || node.ast instanceof RestNode) out.push(node);
+    return out;
+}
 
 /** 倚音成员的 t 与宿主同步，先后取它在倚音内的局部起点 */
 const startOf = (node: TemporalNodeBase) => (isGrace(node.foldedInto) && node.foldedInto.starts.get(node)) || node.t;
 
+/** 倚音块里的分声部：私有轨所在分组的成员，与宿主画在同一套五线里 */
+export function graceVoices(track: Track): readonly Track[] | undefined {
+    return track.parent?.groups.find(group => group.members.includes(track))?.members;
+}
+
 /**
- * 有音符或休止的列级轨各成一行谱，谱号按平均音高在高低音谱号间选择
- * 子域私有轨（倚音）沿父轨归入所在的谱表；只依赖 lowering，接管哪些主体因此在排版前就能确定
+ * 有音符或休止的列级轨是声部，与宿主同分部（Track.part）的分支归入宿主声部的谱表：@stack 的分支画进宿主的五线，@voices 的成员各成谱表
+ * 宿主不是声部（如只有文字）时分支自成谱表，一套五线因此总在一行里
+ * 谱号按全部声部的平均音高在高低音谱号间选择；没有声音的列级轨不画五线谱，子域私有轨（倚音）沿用父轨的谱表
+ * 只依赖 lowering，接管哪些主体因此在排版前就能确定
  */
 export function findStaves(lowering: LoweringResult): (track: Track) => Staff | undefined {
     const columnTracks = new Set<Track>();
-    const pitches = new Map<Track, { sum: number; count: number; size: number }>();
+    const sounds = new Map<Track, TemporalNodeBase[]>();
     for (const column of lowering.columns) {
         for (const node of column) {
             columnTracks.add(node.track);
-            for (const sound of soundsOf(node)) {
-                let entry = pitches.get(node.track);
-                if (!entry) pitches.set(node.track, entry = { sum: 0, count: 0, size: (sound.ast as NoteNode | RestNode).size });
-                const pitch = isNote(sound) && spell(sound);
-                if (pitch) {
-                    entry.sum += pitch.step;
-                    entry.count++;
-                }
+            for (const sound of soundsOf(node)) push(sounds, node.track, sound);
+        }
+    }
+    const headOf = (voice: Track): Track => voice.part !== voice && sounds.has(voice.parent!) ? headOf(voice.parent!) : voice;
+    const entries = new Map<Track, { sum: number; count: number; size: number; voices: Track[] }>();
+    for (const [voice, list] of sounds) {
+        const head = headOf(voice);
+        let entry = entries.get(head);
+        if (!entry) entries.set(head, entry = { sum: 0, count: 0, size: (list[0].ast as NoteNode | RestNode).size, voices: [] });
+        entry.voices.push(voice);
+        for (const sound of list) {
+            const pitch = isNote(sound) && spell(sound);
+            if (pitch) {
+                entry.sum += pitch.step;
+                entry.count++;
             }
         }
     }
-    const staves = new Map([...pitches].map(([track, { sum, count, size }]) => {
+    const staves = new Map<Track, Staff>();
+    for (const [track, { sum, count, size, voices }] of entries) {
         const bass = count > 0 && sum / count < CLEFS.treble.middle - 6;
-        return [track, { track, clef: bass ? "bass" : "treble", space: size / 4 } as Staff];
-    }));
+        voices.sort((a, b) => Number(b === track) - Number(a === track));
+        const space = size * SPACE;
+        const half = (2 + ENGRAVING.staffLineThickness / 2) * space;
+        const staff: Staff = { track, voices, clef: bass ? "bass" : "treble", size, space, extent: { top: -half, bottom: half } };
+        for (const voice of voices) staves.set(voice, staff);
+    }
     const staffOf = (track: Track): Staff | undefined =>
         staves.get(track) ?? (columnTracks.has(track) || !track.parent ? undefined : staffOf(track.parent));
     return staffOf;
@@ -186,8 +247,43 @@ function adjacent(event: SoundEvent | undefined, node: TemporalNodeBase) {
     return last !== undefined && startOf(last).clone().add(last.T).equals(startOf(node));
 }
 
-/** 从固化后的时间列投影出五线谱语义；只读 lowering，行划分取本轮排版 */
-export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => Staff | undefined, lineOf: LineOf): StaffModel {
+/** 第 index 个声部中一个音或休止所占的时间 */
+interface Span { readonly body: Chord | Rest; readonly index: number; readonly start: Fraction; readonly end: Fraction }
+
+/**
+ * 同一套五线上的几个声部同时发声时才分声部：与序号更小的声部同时发声的在下方，其余在上方
+ * 休止符让开另一方的符头；上下两方同时起音的和弦互相记下，刻印时据此错开符头、附点与升降号
+ */
+function separateVoices(spans: Span[]) {
+    spans.sort((a, b) => a.start.compare(b.start));
+    const pairs: [upper: Span, lower: Span][] = [];
+    const sounding: Span[] = [];
+    for (const span of spans) {
+        for (let i = sounding.length - 1; i >= 0; i--) if (sounding[i].end.compare(span.start) <= 0) sounding.splice(i, 1);
+        for (const other of sounding) {
+            if (other.index !== span.index) pairs.push(other.index < span.index ? [other, span] : [span, other]);
+        }
+        sounding.push(span);
+    }
+    for (const [upper, lower] of pairs) {
+        upper.body.voice ??= 0;
+        lower.body.voice = 1;
+    }
+    for (const [{ body: upper, start }, { body: lower, start: lowerStart }] of pairs) {
+        if (upper.kind === "chord" && lower.kind === "chord") {
+            if (upper.voice !== lower.voice && start.equals(lowerStart)) [upper.beside, lower.beside] = [lower, upper];
+        } else if (upper.kind !== lower.kind) {
+            const [rest, chord] = (upper.kind === "rest" ? [upper, lower] : [lower, upper]) as [Rest, Chord];
+            const up = rest.voice === 0;
+            const edge = up ? chord.heads.at(-1)!.position : chord.heads[0].position;
+            rest.avoid = rest.avoid === undefined ? edge : up ? Math.max(rest.avoid, edge) : Math.min(rest.avoid, edge);
+        }
+    }
+}
+
+/** 从固化后的时间列投影出五线谱语义：谱表划分只依赖 lowering，时值按本轮的行划分拆分，在排版开始前投影一次 */
+export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel {
+    const staffOf = findStaves(lowering);
     const items = new Map<TemporalNodeBase, Item>();
     const prefixes = new Map<number, Prefix>();
     const ties = new Map<LayoutAttachment | null, Tie[]>();
@@ -213,7 +309,8 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
     const linksInto = new Map<TemporalNodeBase, Link[]>();
     for (const owner of relations("tie")) {
         const ends = owner.endPoints!;
-        const list = ends.slice(1).map((to, i): Link => ({ owner, from: ends[i], to }));
+        const list: Link[] = [];
+        for (let i = 1; i < ends.length; i++) list.push({ owner, from: ends[i - 1], to: ends[i] });
         links.set(owner, list);
         for (const link of list) push(linksInto, ownerOf(link.to), link);
     }
@@ -230,6 +327,8 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
     let segment: Segment = { measure };
     // 各谱表本小节写出的临时记号，随小节线或写出的调号失效
     const memory = new Map<Staff, Map<number, number>>();
+    // 本列各声部（Track.voiceRoot，倚音随宿主）写出的：同时发声的声部互不影响，列末才并入 memory
+    const written = new Map<Track, Map<number, number>>();
     const events = new Map<Track, SoundEvent>();
     // 书写的先后：倚音成员与宿主的 t 相同，端点排序看这里
     const order = new Map<TemporalNodeBase, number>();
@@ -238,23 +337,46 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
         return { node, value, segment };
     };
 
+    // 谱表的声部与包着谱表的轨（如 @voices 所在的轨）：写在这些轨上的调号与拍号作用于谱表，曲头等其余轨上的照原样画
+    const governing = new Set<Track>();
+    for (const column of lowering.columns) for (const { track } of column) {
+        if (staffOf(track)) for (let at: Track | null = track; at && !governing.has(at); at = at.parent) governing.add(at);
+    }
+    // 本行行首之前、作用于谱表的调号与拍号，本行写出行首时并入其中
+    const early: TemporalNodeBase[] = [];
+    const absorbed = new Set<TemporalNodeBase>();
     const lead = () => {
         if (prefixes.has(line)) return;
         for (const [staff, known] of memory) if (signatureOf(staff) !== fifths) known.clear();
         prefixes.set(line, prefix = { fifths, meter: pendingMeter });
         pendingMeter = undefined;
         shownFifths.clear();
+        for (const node of early) absorbed.add(node);
     };
     const change = (node: TemporalNodeBase, change: Change) => {
         const item = itemOf(node);
         item.change = { ...item.change, ...change };
     };
 
+    // 一套五线上有几个声部时，按声部组记下各声部每个音与休止的时间范围，供判定同时发声：
+    // 谱表的声部，或倚音块里同一分组的分声部（按块内的局部时间）
+    const spans = new Map<readonly Track[], Span[]>();
     const flush = (track: Track) => {
         const event = events.get(track);
         if (!event) return;
         events.delete(track);
         const { pieces, heads } = event;
+        const staff = staffOf(track)!;
+        const voices = staff.voices.includes(track) ? staff.voices : graceVoices(track);
+        // 只占位的隐藏休止不与其他声部错开
+        const index = event.hidden || !voices ? -1 : voices.indexOf(track);
+        const put = (group: readonly Piece[], body: Chord | Rest) => {
+            const { node } = group[0];
+            itemOf(node).body = body;
+            if (index < 0 || voices!.length < 2) return;
+            const last = group.at(-1)!.node;
+            push(spans, voices!, { body, index, start: startOf(node), end: startOf(last).clone().add(last.T) });
+        };
         let previous: TemporalNodeBase | undefined;
         for (let start = 0, end = 1; start < pieces.length; start = end++) {
             const { segment } = pieces[start];
@@ -264,7 +386,7 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
             // 恰好休止一整小节时写全休止符，不论这段时值能否写成单个音符
             if (!heads && segment.measure?.equals(group.reduce((sum, { node }) => sum.add(node.T), new Fraction()))) {
                 for (const { node } of group) merged.set(node, first);
-                itemOf(first).body = { kind: "rest", hidden: event.hidden };
+                put(group, { kind: "rest", hidden: event.hidden });
                 continue;
             }
             // 连音内外、相邻两个连音之间的书写时值不能相加
@@ -272,17 +394,17 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
                 const { node } = group[run.start];
                 for (let k = run.start + 1; k < run.end; k++) merged.set(group[k].node, node);
                 if (!heads) {
-                    itemOf(node).body = { kind: "rest", duration: run.duration, hidden: event.hidden };
+                    put(group.slice(run.start, run.end), { kind: "rest", duration: run.duration, hidden: event.hidden });
                     continue;
                 }
-                itemOf(node).body = {
+                put(group.slice(run.start, run.end), {
                     kind: "chord",
                     heads: previous ? heads.map(({ accidental, ...head }) => head) : heads,
                     duration: run.duration,
                     scale: event.scale,
                     grace: event.grace,
                     down: false,
-                };
+                });
                 if (previous) push(ties, null, { from: previous, to: node, heads: heads.map((_, i) => i) });
                 previous = event.last = node;
             }
@@ -294,7 +416,7 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
         flush(node.track);
         const pitched = notes.filter(note => note.name !== "0" && note.name !== "8");
         const event: SoundEvent = {
-            scale: notes[0].ast.size / (4 * staff.space),
+            scale: notes[0].ast.size / staff.size,
             grace,
             hidden: pitched.length === 0 && notes.every(note => note.name === "8"),
             pieces: [piece(node, value)],
@@ -304,6 +426,8 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
 
         let known = memory.get(staff);
         if (!known) memory.set(staff, known = new Map());
+        let mine = written.get(node.track.voiceRoot);
+        if (!mine) written.set(node.track.voiceRoot, mine = new Map());
         // 前端点属于上一个音（含并入它的增时线）、且两音前后相接的段才可能是延音线
         const from = adjacent(previous, node) ? previous!.last : undefined;
         const fromHeads = previous?.heads ?? [];
@@ -319,14 +443,18 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
             const head: Head = { note, position: pitch.step - CLEFS[staff.clef].middle, alter: pitch.alter, color };
             // 延音线的后继既不写升降，也不改变记忆，除非要求写出
             if (!note.ast.force && incoming.some(link => tiedFrom(link, head) >= 0)) return head;
-            const shown = known.get(head.position) ?? keyAlter(signature, pitch.step);
+            const shown = mine.get(head.position) ?? known.get(head.position) ?? keyAlter(signature, pitch.step);
             return shown === pitch.alter && !note.ast.force ? head : { ...head, accidental: pitch.alter };
         });
-        // 同一和弦的音互不影响，整列判定完再写入记忆
-        for (const head of heads) if (head.accidental !== undefined) known.set(head.position, head.accidental);
+        // 同一和弦的音互不影响，整个和弦判定完再写入
+        for (const head of heads) if (head.accidental !== undefined) mine.set(head.position, head.accidental);
         event.heads = heads.sort((a, b) => a.position - b.position);
         for (const link of incoming) {
-            const tied = heads.map(head => tiedFrom(link, head)).filter(i => i >= 0);
+            const tied: number[] = [];
+            for (const head of heads) {
+                const i = tiedFrom(link, head);
+                if (i >= 0) tied.push(i);
+            }
             if (!tied.length) continue;
             push(ties, link.owner, { from: from!, to: node, heads: tied });
             link.tied = true;
@@ -336,7 +464,9 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
     /** 调号与拍号先于同一列的音生效；行首之前与谱表之外的变更并入下一个行首记号 */
     const changes = (node: TemporalNodeBase) => {
         const staff = staffOf(node.track);
-        for (const { ast } of isFold(node) ? node.members : [node]) {
+        for (const member of isFold(node) ? node.members : [node]) {
+            const { ast } = member;
+            if (!prefixes.has(line) && governing.has(node.track) && (ast instanceof KeyNode || ast instanceof MeterNode)) early.push(member);
             if (ast instanceof KeyNode) {
                 fifths = keyOf(ast.tonality).fifths;
                 if (!staff || !prefixes.has(line)) continue;
@@ -368,10 +498,18 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
         }
         const members = isFold(node) ? node.members : [node];
         const inner = innerOf(node);
-        if (inner) return visit(inner, value, grace, [...extra, ...members.filter(isNote)]);
+        // 承载不了和弦的倚音、琶音（如宿主是文字）照样刻出自己的倚音，和弦归折叠体
+        for (const member of inner ? [] : members) if (isWrapper(member) && !carriesNotes(member)) visit(member, undefined, grace);
+        if (inner) {
+            // extra 只沿一条路径下传，可以就地追加
+            for (const member of members) if (isNote(member)) extra.push(member);
+            return visit(inner, value, grace, extra);
+        }
         const staff = staffOf(node.track);
         if (!staff) return;
-        const notes = [...members.filter(isNote), ...extra];
+        const notes: NoteTemporalNode[] = [];
+        for (const member of members) if (isNote(member)) notes.push(member);
+        notes.push(...extra);
         const kind = members.find(isLeaf)?.ast;
         if (notes.length) {
             lead();
@@ -384,34 +522,65 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
             }
         } else if (kind instanceof BarNode) {
             lead();
-            itemOf(node).body = { kind: "bar", type: kind.type };
+            // 同一谱表的几个声部共用一条小节线，反复记号取各声部的并，其余取更粗的线；倚音内的小节线各画各的
+            const voice = staff.voices.includes(node.track);
+            const shared = voice ? marks.get(staff) : undefined;
+            if (shared?.body?.kind === "bar") {
+                const types = [(shared.body as Bar).type, kind.type];
+                const start = types.some(type => type === 3 || type === 5);
+                const end = types.some(type => type === 4 || type === 5);
+                shared.body = { kind: "bar", type: start && end ? 5 : start ? 3 : end ? 4 : Math.max(...types) };
+                return;
+            }
+            const item = itemOf(node);
+            item.body = { kind: "bar", type: kind.type };
+            if (voice) marks.set(staff, item);
         } else if (kind instanceof RestNode) {
             lead();
             flush(node.track);
-            itemOf(node).body = { kind: "multirest", count: kind.count, width: kind.width / staff.space };
+            // 几个声部同时的多小节休止只写先出现的一个
+            if (marks.get(staff)?.body?.kind === "multirest") return;
+            const item = itemOf(node);
+            item.body = { kind: "multirest", count: kind.count, width: kind.width / staff.space };
+            marks.set(staff, item);
         }
     };
 
+    // 本列各谱表已写出的小节线与整小节休止，同一谱表的几个声部共用一个
+    const marks = new Map<Staff, Item>();
     for (const column of lowering.columns) {
         const next = lineOf(column[0]);
-        if (next !== line) [line, segment] = [next, { measure }];
+        if (next !== line) {
+            [line, segment] = [next, { measure }];
+            early.length = 0;
+        }
         for (const node of column) changes(node);
+        marks.clear();
         for (const node of column) visit(node);
+        for (const [voice, accidentals] of written) {
+            const known = memory.get(staffOf(voice)!)!;
+            for (const [position, alter] of accidentals) known.set(position, alter);
+        }
+        written.clear();
         if (column.mergeKey !== MERGE_KEY_ANCHOR) continue;
         segment = { measure };
         for (const known of memory.values()) known.clear();
     }
-    for (const track of [...events.keys()]) flush(track);
+    for (const track of events.keys()) flush(track);
+    for (const list of spans.values()) separateVoices(list);
 
-    // 简谱的连梁分组就是拍的分组；休止和长音打断五线谱连梁
+    // 简谱的连梁分组就是拍的分组；休止、长音与分声部时上下方的改变打断五线谱连梁
     const beams = new Map<LayoutAttachment, TemporalNodeBase[][]>();
     for (const owner of relations("beam")) {
         const groups: TemporalNodeBase[][] = [];
         let group: TemporalNodeBase[] = [];
+        // 组内首个分声部的音在上方还是下方
+        let role: number | undefined;
         const close = () => {
             if (group.length > 1) groups.push(group);
             else for (const node of group) chordAt(node)!.beam = undefined;
             group = [];
+            role = undefined;
         };
         for (const endpoint of owner.endPoints!) {
             const node = drawn(endpoint);
@@ -420,38 +589,66 @@ export function buildModel(lowering: LoweringResult, staffOf: (track: Track) => 
             if (!chord || chord.duration.log > -1 || chord.beam) close();
             else {
                 const previous = group.at(-1);
-                if (previous && (staffOf(previous.track) !== staffOf(node.track) || lineOf(previous) !== lineOf(node))) close();
+                if (previous && (staffOf(previous.track) !== staffOf(node.track) || lineOf(previous) !== lineOf(node)
+                    || role !== undefined && chord.voice !== undefined && role !== chord.voice)) close();
                 chord.beam = group;
                 group.push(node);
+                role ??= chord.voice;
             }
         }
         close();
         if (groups.length) beams.set(owner, groups);
     }
-    // 离中线最远的音在上方时符干朝下，连梁组整体判定；倚音符干总是朝上。符头自下而上排列
+    // 离中线最远的音在上方时符干朝下，连梁组整体判定；倚音符干总是朝上，分声部时上方朝上、下方朝下。符头自下而上排列
     const orient = (group: readonly Chord[]) => {
-        const high = Math.max(...group.map(({ heads }) => heads.at(-1)!.position));
-        const low = Math.min(...group.map(({ heads }) => heads[0].position));
-        const down = !group[0].grace && high + low >= 0;
+        const voice = group.find(chord => chord.voice !== undefined)?.voice;
+        let high = -Infinity, low = Infinity;
+        for (const { heads } of group) {
+            high = Math.max(high, heads.at(-1)!.position);
+            low = Math.min(low, heads[0].position);
+        }
+        const down = voice !== undefined ? voice === 1 : !group[0].grace && high + low >= 0;
         for (const chord of group) chord.down = down;
     };
     for (const groups of beams.values()) for (const group of groups) orient(group.map(node => chordAt(node)!));
     for (const { body } of items.values()) if (body?.kind === "chord" && !body.beam) orient([body]);
 
-    // 不是延音线的连续几段画成一条圆滑线
+    // 不是延音线的连续几段画成一条圆滑线；每段两端都是同一谱表上的音才画得成，有一段画不成（连到休止、文字或别的谱表）的整条仍画简谱，
+    // 画不成的段也断开圆滑线，其余各段照样记下
     const slurs = new Map<LayoutAttachment, Slur[]>();
+    const partial = new Set<LayoutAttachment>();
     for (const [owner, list] of links) {
-        let start = 0;
-        for (let i = 0; i <= list.length; i++) {
-            if (i < list.length && !list[i].tied) continue;
-            if (i > start) {
-                // 端点可以倒着写，画时按书写先后排序
-                const [from, to] = [drawn(list[start].from), drawn(list[i - 1].to)].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
-                if (from !== to && chordAt(from) && chordAt(to) && staffOf(from.track) === staffOf(to.track)) push(slurs, owner, { from, to });
+        let run: Link[] = [];
+        const close = () => {
+            if (!run.length) return;
+            // 端点可以倒着写，画时按书写先后排序
+            const [from, to] = [drawn(run[0].from), drawn(run.at(-1)!.to)].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+            if (from !== to) push(slurs, owner, { from, to });
+            run = [];
+        };
+        for (const link of list) {
+            const from = drawn(link.from), to = drawn(link.to);
+            if (link.tied) close();
+            else if (chordAt(from) && chordAt(to) && staffOf(from.track) === staffOf(to.track)) run.push(link);
+            else {
+                partial.add(owner);
+                close();
             }
-            start = i + 1;
         }
+        close();
     }
 
-    return { items, prefixes, beams, ties, slurs };
+    const lines = new Map<number, TemporalNodeBase[]>();
+    for (const node of items.keys()) push(lines, lineOf(node), node);
+    return {
+        staffOf,
+        staves: [...new Set([...items.keys()].map(node => staffOf(node.track)!))],
+        // 有谱面元素的行在行首写谱号，每个声部都画出所在的谱表
+        staffOn(track, line) {
+            const staff = staffOf(track);
+            return staff?.voices.includes(track) && prefixes.has(line) ? staff : undefined;
+        },
+        drawsOn: (staff, view) => prefixes.has(view.index) && staff.voices.some(voice => view.trackRuns.has(voice)),
+        items, lines, prefixes, absorbed, beams, ties, slurs, partial,
+    };
 }

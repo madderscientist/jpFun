@@ -42,7 +42,7 @@
 - [`jpfun`](./packages/jpfun/README.md)：核心包，负责编译、排版、基础渲染和播放计划。
 - [`@jpfun/convert`](./packages/convert/README.md)：MIDI JSON 和 MusicXML 根节点到 jpFun 源码的转换，不包含文件解析库。
 - [`@jpfun/editor-tools`](./packages/editor-tools/README.md)：宿主无关的函数文档、参数查询和源码/谱面导航，可用于 Playground 和 VS Code 插件。
-- [`@jpfun/staff`](./packages/staff/README.md)：五线谱记谱法，作为 `notation` 选项传给排版即可把同一份谱排成五线谱。
+- [`@jpfun/staff`](./packages/staff/README.md)：五线谱记谱法，作为 `notation` 选项传给排版即可把同一份谱排成五线谱，或排成五线谱在上的简线谱对照。
 
 都单向依赖 `jpfun`。
 
