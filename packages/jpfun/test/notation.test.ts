@@ -89,8 +89,8 @@ test("改画只影响被改画的附件：共享端点的连音线保留留白�
         .attachments.find(attachment => attachment.kind === "lyrics")!.regions.map(({ x, y, w, h }) => ({ x, y, w, h }));
     const unboxed = () => ({ relation: (attachment: LayoutAttachment) => attachment.kind === "box" ? blank : undefined });
     deepStrictEqual(lyricsOf(`@voice({@box({1 2}) 3}, A, "la la la")`, unboxed), lyricsOf(`@voice({1 2 3}, A, "la la la")`));
-    // 不画的框也不把两个分支的歌词提升到共同的框架
-    deepStrictEqual(lyricsOf(`@voice(@box(@stack(1,2)), , "a b")`, unboxed), lyricsOf(`@voice(@stack(1,2), , "a b")`));
+    // 不画的跨轨框不把本轨歌词提升到共同框架
+    deepStrictEqual(lyricsOf(`@voice(@box(@stack(1,2),padding=20px), , "a")`, unboxed), lyricsOf(`@voice(@stack(1,2), , "a")`));
 });
 
 test("stack 的分支与宿主同分部，voices 的成员各成分部；sameRow 的分支并入宿主的行，歌词让开并入的声部", () => {
@@ -107,13 +107,14 @@ test("stack 的分支与宿主同分部，voices 的成员各成分部；sameRow
     const clearance = (layout: DocumentLayoutResult) => layout.attachments.find(attachment => attachment.kind === "lyrics")!.regions[0].y
         - Math.max(...notes(layout).map(host => getLayoutBounds(host)).map(({ y, h }) => y + h));
     ok(Math.abs(clearance(merged) - clearance(layoutOf(`@voice({1 2}, A, "la la")`))) < 1e-6);
-    // 并入同一行的各声部都有歌词时依次排列，不论歌词属于同一个还是各自的声部，或被框撑低
+    // 并入同一行的各声部都有歌词时依次排列，不论是嵌套还是并列声明，或被框撑低
     for (const source of [
-        `@voice({{1 2} & {3 4}}, A, "la la do do")`,
+        `@voice({{1 2} & @voice({3 4}, , "do do")}, A, "la la")`,
         `@stack(@voice({1 2}, , "la la"), @voice({3 4}, , "do do"))`,
-        `@voice(@stack({5 @box({6 7},padding=30px)}, {3}), , "la la la do")`,
+        `@stack(@voice({5 @box({6 7},padding=30px)}, , "la la la"), @voice({3}, , "do"))`,
     ]) {
         const regions = layoutOf(source).attachments.filter(attachment => attachment.kind === "lyrics").flatMap(attachment => attachment.regions);
+        strictEqual(regions.length, 4, source);
         ok(regions.every(a => regions.every(b => a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y + 1e-6 || b.y + b.h <= a.y + 1e-6)), source);
     }
     // 跨行的括线在下一行从并入行最早的主体开始

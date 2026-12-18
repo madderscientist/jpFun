@@ -45,6 +45,7 @@ import {
     type SourceEdit,
     type SourceSpan,
     type TemporalNodeBase,
+    type Track,
     type LayoutHost,
     type VoiceConnection,
 } from "jpfun";
@@ -402,16 +403,20 @@ function extractStream(
 function extractSystems(src: string, compiled: CompileScoreResult, comments: readonly SourceSpan[], temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[]) {
     const { maskedSource: masked } = compiled, top = compiled.ast.content;
     const lyricObjs: LayoutHost[] = compiled.layout.hosts.filter(o => Boolean(o.ports["lyric"]));
-    // 按源码起点排序后二分，取完全落在 [start, end] 内的歌词，结果仍按 lyricObjs 原顺序
+    // 按源码起点排序后二分，取完全落在 [start, end] 内且属于同一轨的歌词槽，结果仍按 lyricObjs 原顺序
     const lyricOrder = lyricObjs.map(({ node: { ast } }, i) => ({ start: ast.sourceSpan.start, end: ast.sourceSpan.end, i })).sort((a, b) => a.start - b.start);
-    const lyricTimesIn = (start: number, end: number) => {
+    const lyricTimesIn = (start: number, end: number, track: Track | undefined) => {
+        if (!track) return [];
         let k = 0, hi = lyricOrder.length;
         while (k < hi) {
             const m = (k + hi) >>> 1;
             if (lyricOrder[m].start < start) k = m + 1; else hi = m;
         }
         const hits: number[] = [];
-        for (; k < lyricOrder.length && lyricOrder[k].start <= end; k++) if (lyricOrder[k].end <= end) hits.push(lyricOrder[k].i);
+        for (; k < lyricOrder.length && lyricOrder[k].start <= end; k++) {
+            const entry = lyricOrder[k];
+            if (entry.end <= end && lyricObjs[entry.i].node.track === track) hits.push(entry.i);
+        }
         return hits.sort((a, b) => a - b).map(i => lyricObjs[i].node.t.clone());
     };
     const systems: SystemInfo[] = [], gapsOk: boolean[] = [];
@@ -453,12 +458,12 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
                 }
             }
             const voices: VoiceSys[] = vNodes.map(v => {
-                const startT = temporalsOf(v)[0]?.t.clone() ?? new Fraction(), raw = v.content as ASTNodeBase;
+                const nameHost = temporalsOf(v)[0], startT = nameHost?.t.clone() ?? new Fraction(), raw = v.content as ASTNodeBase;
                 const s = extractStream(src, masked, raw instanceof ASTBraceNode ? raw.content : [raw], temporalsOf, startT);
                 const cs = raw.sourceSpan;
                 return {
                     name: v.name, pieces: s.pieces, rels: s.rels, end: s.end, je1: s.je1, blocked: s.blocked,
-                    lyricTimes: lyricTimesIn(cs.start, cs.end),
+                    lyricTimes: lyricTimesIn(cs.start, cs.end, nameHost?.track),
                     lyrics: v.lyrics.map(l => ({ name: l.name, tokens: l.tokens })),
                 };
             });
@@ -504,7 +509,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
             span: { start: b0, end: b1 }, sugar: false, explicitConn: false, specs: [], conns: [], braceSpace: 0, fontSize: 18,
             voices: [{
                 name: "", pieces: s.pieces, rels: [], end: s.end, je1: s.je1, blocked: s.blocked, lyrics: [],
-                lyricTimes: lyricTimesIn(b0, b1),
+                lyricTimes: lyricTimesIn(b0, b1, compiled.lowering.rootTrack),
             }],
             rels: s.rels, finalBar: lastP?.barType === 2,
             ok: hasBar && !hasComment(comments, b0, b1) && !s.blocked,
@@ -530,6 +535,7 @@ function groupSystems(systems: readonly SystemInfo[], gapsOk: readonly boolean[]
             if (!next.ok || vc !== next.voices.length) break;
             if (!prev.sugar && next.sugar && prev.voices.some(v => v.je1 !== 0)) break;
             if (prev.voices.some(v => !v.end.equals(prev.voices[0].end))) break;
+            if (prev.voices.some(v => v.lyrics.some(l => l.tokens.slice(v.lyricTimes.length).some(t => Boolean(t?.length))))) break;
             if (vc > 1 && (prev.conns.length !== next.conns.length || prev.conns.some((a, c) => {
                 const b = next.conns[c];
                 return a.kind !== b.kind || a.from !== b.from || a.to !== b.to || Boolean(b.name && b.name !== gNames[c]);
@@ -613,7 +619,7 @@ function buildBlock(
             for (let r = 0; r < maxRows; r++) {
                 const row = sv.lyrics[r], dst = slotsByRow[r];
                 if (!row) for (let k = 0; k < nSlots; k++) dst.push([]);
-                else if (systems.length === 1) dst.push(...row.tokens);
+                else if (si === systems.length - 1) dst.push(...row.tokens);
                 else {
                     const u = row.tokens.slice(0, nSlots);
                     dst.push(...u);

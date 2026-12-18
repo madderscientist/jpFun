@@ -309,3 +309,20 @@ test("breaks with explicit gaps or forming blank lines are reflow barriers", () 
         assert.deepEqual(runReflow(source, { barsPerLine: 2 }).edits, [], source);
     }
 });
+
+test("reflow counts lyric slots on the voice's own track only when splitting or merging stack/voices", () => {
+    const split = runReflow("N: 1 & 1' 2 | 3 4 |\nL: a b c d", { barsPerLine: 1 });
+    assert.equal(split.next, "N: 1 & 1' 2 |\nL: a b\n\nN: 3 4 |\nL: c d");
+    const merged = runReflow(split.next, { barsPerLine: 2 });
+    assert.equal(merged.next, "N: 1 & 1' 2 | 3 4 |\nL: a b c d");
+
+    const bareMerged = runReflow("1 & 1' 2 |\n\nN: 3 4 |\nL: c d", { barsPerLine: 2 });
+    assert.equal(bareMerged.next, "N: 1 & 1' 2 | 3 4 |\nL: @ @ c d");
+
+    // 超出本轨槽数的尾词在重复重排时不丢失，前系统带超槽词时不与后系统误合并
+    const excess = runReflow("N: 1 | 2 & 3 |\nL: a b c", { barsPerLine: 1 });
+    assert.equal(excess.next, "N: 1 |\nL: a\n\nN: 2 & 3 |\nL: b c");
+    assert.deepEqual(runReflow(excess.next, { barsPerLine: 1 }).edits, []);
+    assert.equal(runReflow(excess.next, { barsPerLine: 2 }).next, "N: 1 | 2 & 3 |\nL: a b c");
+    assert.deepEqual(runReflow("N: 1 & 2 |\nL: a b\n\nN: 3 |\nL: c", { barsPerLine: 2 }).edits, []);
+});

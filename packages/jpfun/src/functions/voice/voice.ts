@@ -10,7 +10,7 @@ import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { TemporalNodeBase } from "../temporal.js";
-import { lyricNameStyle, lyricsAttachments, type LyricSlot, parseLyric, serializeLyric } from "./lyrics.js";
+import { lyricNameStyle, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
 import { VoicesNode } from "./voices.js";
 
 /** 无大括号时标签右侧的空隙，相对声部字号 */
@@ -304,8 +304,9 @@ L: la la la
                 nameHost,
                 nodes: [],
                 frames: [],
+                // 歌词只配给本声部所在轨：@stack 分支与嵌套 @voices 不抢占歌词槽
                 onTemporal(node) {
-                    if (node.visual) group.nodes.push(node);
+                    if (node !== nameHost && node.visual && node.track === nameHost.track) group.nodes.push(node);
                 },
                 onAttachment(attachment) {
                     if (isLayoutAttachment(attachment) && attachment.layer === "background") group.frames.push(attachment);
@@ -318,7 +319,11 @@ L: la la la
 
     override loweringExit(ctx: LoweringContext) {
         if (this.lyrics.length > 0) {
-            for (const attachment of lyricsAttachments(ctx.endLoweringGroup<VoiceLyricsGroup>(this))) ctx.addAttachment(attachment);
+            const { nameHost, nodes, frames } = ctx.endLoweringGroup<VoiceLyricsGroup>(this);
+            if (nodes.length) {
+                const own = frames.filter(frame => frame.endPoints?.some(node => node.track === nameHost.track));
+                ctx.addAttachment(new VoiceLyricsAttachment(nameHost, nodes, own));
+            }
         }
         return [];
     }

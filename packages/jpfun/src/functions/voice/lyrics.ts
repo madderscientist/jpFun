@@ -8,7 +8,6 @@ import type {
     LayoutContext,
     LayoutRegion,
 } from "../../layout/types.js";
-import type { Track } from "../../lowering/track.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { SourceSpan } from "../../parser/types.js";
 import {
@@ -195,79 +194,63 @@ export function serializeLyric(tokens: readonly (readonly RichTextRun[] | null)[
     }).join(" "));
 }
 
-/** 一个声部的歌词：lowering 冻结的目标节点、声部名与背景框 */
-export interface VoiceLyrics {
-    readonly nodes: readonly TemporalNodeBase[];
-    readonly nameHost: VoiceNameTemporal;
-    readonly frames: readonly LayoutAttachment[];
-}
-
-/** 本轮的歌词目标与各行测量结果，全声部共用一份：词按目标的先后分配，不论目标在哪条轨；slots 是各轨的目标下标按谱面行分组 */
+/** 本轮的歌词目标、已测词元与按谱面行分组的目标下标 */
 interface LyricsLayout {
-    targets: LayoutHost[];
-    rows: (ReturnType<typeof measureLyricToken> | undefined)[][];
-    slots: Map<Track, Map<number, number[]>>;
-}
-
-function layoutOf(lyrics: VoiceLyrics, context: LayoutContext) {
-    const { nodes, nameHost } = lyrics;
-    return context.scratch<LyricsLayout>(lyrics, () => {
-        const targets = nodes.map(context.hostOf).filter(host => host.ports["lyric"]);
-        const { lyrics, size, font } = nameHost.ast;
-        const style = lyricNameStyle(size, font);
-        const rows = lyrics.map(({ tokens }) => tokens.slice(0, targets.length)
-            .map(runs => runs?.length ? measureLyricToken(runs, style, context.textMeasurer) : undefined));
-        const slots = new Map<Track, Map<number, number[]>>();
-        targets.forEach(({ node }, index) => {
-            let lines = slots.get(node.track);
-            if (!lines) slots.set(node.track, lines = new Map());
-            const line = context.lineOf(node);
-            const list = lines.get(line);
-            if (list) list.push(index);
-            else lines.set(line, [index]);
-        });
-        return { targets, rows, slots };
-    });
-}
-
-/** 歌词每条轨各成一个附件：各轨的词排在各自的行下，互不牵连；与其他轨共用一行时排在整行已有的占用之下 */
-export function lyricsAttachments(lyrics: VoiceLyrics): VoiceLyricsAttachment[] {
-    return [...new Set(lyrics.nodes.map(node => node.track))].map(track => new VoiceLyricsAttachment(lyrics, track));
+    readonly targets: readonly LayoutHost[];
+    readonly rows: readonly (ReturnType<typeof measureLyricToken> | undefined)[][];
+    readonly lines: ReadonlyMap<number, readonly number[]>;
 }
 
 export class VoiceLyricsAttachment implements LayoutAttachment {
     readonly kind = "lyrics";
     layer = "foreground" as const;
-    /** 包住本轨内容的背景框：跨轨的框使歌词的框架上提到它们的公共轨，歌词随之排到框外 */
-    private readonly frames: readonly LayoutAttachment[];
 
-    get sourceSpan() { return this.lyrics.nameHost.ast.sourceSpan; }
+    get sourceSpan() { return this.nameHost.ast.sourceSpan; }
 
-    constructor(private readonly lyrics: VoiceLyrics, private readonly track: Track) {
-        this.frames = lyrics.frames.filter(frame => frame.endPoints?.some(node => node.track === track));
+    constructor(
+        private readonly nameHost: VoiceNameTemporal,
+        private readonly nodes: readonly TemporalNodeBase[],
+        /** 包住本轨内容的背景框：跨轨的框使歌词的框架上提到它们的公共轨，歌词随之排到框外 */
+        private readonly frames: readonly LayoutAttachment[],
+    ) {}
+
+    private layout(context: LayoutContext) {
+        return context.scratch<LyricsLayout>(this, () => {
+            const targets = this.nodes.map(context.hostOf).filter(host => host.ports["lyric"]);
+            const { lyrics, size, font } = this.nameHost.ast;
+            const style = lyricNameStyle(size, font);
+            const rows = lyrics.map(({ tokens }) => tokens.slice(0, targets.length)
+                .map(runs => runs?.length ? measureLyricToken(runs, style, context.textMeasurer) : undefined));
+            const lines = new Map<number, number[]>();
+            targets.forEach(({ node }, index) => {
+                const line = context.lineOf(node);
+                const list = lines.get(line);
+                if (list) list.push(index);
+                else lines.set(line, [index]);
+            });
+            return { targets, rows, lines };
+        });
     }
 
     /**
-     * 歌词排在本轨的目标音符与背景框之下；歌词行名称跟着声部名所在轨的那一份，各词行都没有名称、名称不可见、或它那一行没有本轨的目标时没有，
-     * 声部名因此只在画出歌词行名称时才读。本轨既没有词也没有歌词行名称时（如 ""、只有空槽 @）本轮不画，什么都不读
+     * 歌词排在本轨的目标音符与背景框之下；歌词行名称跟着声部名，各词行都没有名称、名称不可见、或它那一行没有目标时没有，
+     * 声部名因此只在画出歌词行名称时才读。既没有词也没有歌词行名称时（如 ""、只有空槽 @）本轮不画，什么都不读
      */
     reads(_lines: readonly LineView[], context: LayoutContext) {
-        const { nameHost } = this.lyrics;
-        const slots = this.slotsOf(context);
-        const named = nameHost.visual && nameHost.track === this.track && slots.has(context.lineOf(nameHost))
+        const { targets, rows, lines } = this.layout(context);
+        const { nameHost } = this;
+        const named = nameHost.visual && lines.has(context.lineOf(nameHost))
             && nameHost.ast.lyrics.some(lyric => lyric.name);
-        const { targets, rows } = layoutOf(this.lyrics, context);
-        const own = [...slots.values()].flat();
-        if (!named && !rows.some(row => own.some(i => row[i]))) return [];
-        return [...own.map(i => targets[i].node), ...this.frames, ...named ? [nameHost] : []];
+        if (!named && !rows.some(row => row.some(Boolean))) return [];
+        return [...targets.map(host => host.node), ...this.frames, ...named ? [nameHost] : []];
     }
 
     prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
-        const { targets, rows } = layoutOf(this.lyrics, context);
-        const own = [...this.slotsOf(context).values()].flat();
-        this.lyrics.nameHost.ast.lyrics.forEach(({ tokens }, row) => {
+        const { targets, rows } = this.layout(context);
+        const { track } = this.nameHost;
+        this.nameHost.ast.lyrics.forEach(({ tokens }, row) => {
             const measured = rows[row];
-            for (const i of own) {
+            for (let i = 0; i < measured.length; i++) {
                 if (!measured[i]?.richLine.w) continue;
                 const first = targets[i];
                 const { bodyWidth, prefixWidth, richLine } = measured[i]!;
@@ -289,18 +272,14 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                     });
                     continue;
                 }
-                // 词延续到其后的空槽，不论它们在哪条轨；本轨在同一行的最后一个是词尾
+                // 词延续到同一行内紧随其后的空槽，最后一个是词尾
                 let end = i;
-                for (let j = i + 1; tokens[j] === null; j++) {
-                    if (targets[j]?.node.track === this.track && context.lineOf(targets[j].node) === line) end = j;
-                }
+                for (let j = i + 1; tokens[j] === null && j < targets.length && context.lineOf(targets[j].node) === line; j++) end = j;
                 const leftExtent = first.box.anchor - lyricLeftPortX(first);
                 const rightSpan = Math.max(0, bodyWidth - leftExtent);
                 // 跨槽词从首音符 body.left 向右延伸 rightSpan，扣去不承担的段（见 spanBudget）后按承担的段此刻的自然距离与末音右侧的自然伸展分配：
                 // 1. 词未超过自然宽度（扣去末音右侧的 margin）时，各段的占用按比例撑到分得的距离，自然间距不变；
                 // 2. 词超过自然宽度时，scale > 1 按原距离等比撑开各段，各段的自然距离恰为撑开后的距离，末音右侧保留 keep 的弹性间隙
-                // 词尾在本轨的槽上（可能是占位）
-                const { track } = first.node;
                 view?.registerHorizontalLayoutHook([first.node, targets[end].node], context => {
                     const { start, end, edge, mode, distance, gap, widen, reserve, ink } = context;
                     ink(start, first.node, "L", leftExtent + prefixWidth);
@@ -326,11 +305,6 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         });
     }
 
-    /** 本轨各谱面行上的目标下标，按谱面顺序 */
-    private slotsOf(context: LayoutContext): ReadonlyMap<number, readonly number[]> {
-        return layoutOf(this.lyrics, context).slots.get(this.track) ?? new Map();
-    }
-
     /** 每个词一个区域，与它的排版文本一一对应 */
     createGeometry(context: AttachmentLayoutContext) {
         const { regions, texts } = this.prepareGeometry(context);
@@ -344,22 +318,22 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
 
     private prepareGeometry(context: AttachmentLayoutContext) {
         const { line } = context;
-        const { nameHost } = this.lyrics;
+        const { nameHost } = this;
         const { ast } = nameHost;
         const { lyrics, size, font, lyricGap, lyricRowGap } = ast;
-        const { targets, rows } = layoutOf(this.lyrics, context);
+        const { targets, rows, lines } = this.layout(context);
         const style = lyricNameStyle(size, font);
         const rowAdvance = style.fontSize + lyricRowGap;
         const baselineOffset = context.textMeasurer.measureText("M", style).baseline + lyricGap;
 
-        // 本轨在这一行的每个目标连同它各行的词覆盖的横向范围
-        const own = (this.slotsOf(context).get(line) ?? []).map(index => {
+        // 这一行的每个目标连同它各行的词覆盖的横向范围
+        const own = (lines.get(line) ?? []).map(index => {
             const target = targets[index];
             const { x, w } = getLayoutBounds(target);
             return { target, index, left: x, right: x + w };
         });
         // 歌词行名称与声部名共用左侧那一列，因此只出现在声部名所在的那一行
-        const labelBox = nameHost.visual && nameHost.track === this.track && context.lineOf(nameHost) === line && own.length
+        const labelBox = nameHost.visual && context.lineOf(nameHost) === line && own.length && lyrics.some(lyric => lyric.name)
             ? context.hostOf(nameHost).box : undefined;
         // 先相对基线排好每个词，基线定下后整体下移
         const regions: LayoutRegion[] = [];
@@ -405,7 +379,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
             span = { left, right };
         }
         if (span) lower(span);
-        if (baseline === -Infinity) baseline = context.getRangeExtents(undefined, this.track)?.bottom ?? context.getVisualAxis(this.track);
+        if (baseline === -Infinity) baseline = context.getRangeExtents(undefined, nameHost.track)?.bottom ?? context.getVisualAxis(nameHost.track);
         for (const region of regions) region.y += baseline;
         return { regions, texts };
     }

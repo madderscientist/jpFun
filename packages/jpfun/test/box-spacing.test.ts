@@ -108,7 +108,7 @@ test("box 的后置平移不被占用重排抵消，也不移动邻轨", () => {
 
 test("各轨的多行歌词排在本轨内容与框之下，下方的轨让出空间", () => {
     const { layout } = compileValid(
-        '@voice(@stack(@box({1 2},padding=4px),@box({3 4},padding=15px)),Lead,"la la la la",Row="ho ho ho ho")',
+        '@stack(@voice(@box({1 2},padding=4px),Lead,"la la",Row="ho ho"),@voice(@box({3 4},padding=15px),,"la la","ho ho"))',
     );
     const [lower, upper] = frames(layout);
     const [above, below] = layout.attachments.filter(item => item.kind === "lyrics")
