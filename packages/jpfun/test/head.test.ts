@@ -9,6 +9,7 @@ import { compilePlayback } from "../src/playback/compile.js";
 import {
     assert,
     commandsOfKind,
+    expectLayoutError,
     expectLoweringError,
     layoutOf,
     lower,
@@ -45,8 +46,22 @@ const textObjects = (source: string | Layout) => {
     return found;
 };
 
-const textBoxes = (source: string) =>
+const textBoxes = (source: string | Layout) =>
     Object.fromEntries([...textObjects(source)].map(([text, object]) => [text, object.box]));
+
+test("head 三槽分别合列，所有行共用一个纵向分组，标题与同行正文共轴", () => {
+    const { lowering, layout } = compileScore(`@head(left={"L1" "L2"}, center={"T" "C"}, right="R") 1`);
+    const columns = lowering.columns.filter(column => column[0].kind === "text");
+    assert(columns.length === 3 && columns[0].length === 2 && columns[1].length === 2 && columns[2].length === 1,
+        "同槽的文字对齐，不跨槽合列");
+    const { groups } = lowering.rootTrack;
+    const rows = columns.flat().map(node => node.track);
+    assert(groups.length === 1 && new Set(rows).size === 5 && rows.every((row, i) => row === groups[0].members[i]),
+        "三槽按书写顺序各取独立的行");
+    const title = textBoxes(layout).T;
+    const note = callObject(layout, "note").box;
+    assert(nearly(title.y + title.visualAxis, note.y + note.visualAxis), "没有跨越的附件时沿用宿主轴");
+});
 
 test("head 分开左中右三槽，center 不受两侧宽度影响", () => {
     const source = `@head(
@@ -98,10 +113,13 @@ test("head 侧栏底部对齐且较高侧贴住标题下侧", () => {
 
 test("标题因越过它的连音线让位时，两侧仍贴住标题下侧并共底", () => {
     for (const source of [
-        "1@a @head(left=@text(L),center=@text(T),right=@text(R)) 2@b @tie(a,b)",
+        "1@a @head(left=@text(L,2em),center=@text(T),right=@text(R)) 2@b @tie(a,b)",
         "1@a @head(left=@text(L),center=@text(T,2em),right=@text(R)) @br() 2@b @tie(a,b)",
     ]) {
-        const { L, T, R } = textBoxes(source);
+        const layout = layoutOf(source);
+        const { L, T, R } = textBoxes(layout);
+        const note = getLayoutBounds(callObject(layout, "note"));
+        assert(T.y > note.y + note.h || nearly(T.y, note.y + note.h), source);
         assert(nearly(L.y + L.h, R.y + R.h) && nearly(Math.min(L.y, R.y), T.y + T.h), source);
     }
 });
@@ -187,6 +205,15 @@ test("head 的末边界校验支持多个、嵌套和并行谱头", () => {
     ]) {
         assert(lower(source).duration.isZero(), "zero-duration heads must remain valid");
     }
+});
+
+test("head 铺满所在的行宽：嵌套或与并列的谱头交错时报错，先后排列的谱头照常", () => {
+    for (const source of [
+        "@head(center=@head(right=@text(R)))",
+        "@head(center={@text(A)}, right={@head(right=@text(R))})",
+        "@stack({@head(center=@text(A))}, {@head(center=@text(B))})",
+    ]) expectLayoutError(source, "E_HEAD_OVERLAP");
+    layoutOf("@head(center=@text(A)) @head(center=@text(B))");
 });
 
 test("连续 H 声明合并为一个谱头且一次声明一行，空行分段", () => {

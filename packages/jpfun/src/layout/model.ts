@@ -13,17 +13,15 @@ import type {
 } from "./types.js";
 import { Fraction } from "../fraction.js";
 import type { Track } from "../lowering/track.js";
+import type { TemporalNodeBase } from "../functions/temporal.js";
 
 const DEFAULT_ALPHA = 8;    // 控制无约束时元素的margin; F=alpha*beta:=1
 const DEFAULT_MU = 16;
 const DEFAULT_CROSS_PUNISH = 32;
 const MIN_ALPHA = 1e-6;
 
-/**
- * fixed 的紧排取值：两列之间在求解时锁定为它们此刻的物理距离（两侧占用之和，见 separation）加上列间隔，不留弹性间隙、不交给求解算法；
- * 此前写入的占用照样撑开它，之后与已锁定的一样不被撑满或对齐拉开
- */
-export const SNUG = 2;
+/** fixed 的紧排取值（见 HorizontalLayoutHookContext.snug）：求解时锁定为此刻的物理距离（两侧占用之和，见 separation）加上列间隔 */
+const SNUG = 2;
 
 /** 元素一侧的弹性余量：时值与 alpha 决定的缺省自然间隙，写入占用不改变它（compact 的行以 alpha 为 0 的配置建元素） */
 export function breathOf(el: LayoutElement, side: "L" | "R") {
@@ -73,8 +71,6 @@ function separation(a: readonly LayoutElement[], b: readonly LayoutElement[], ro
     for (const lane of lanes) d = Math.max(d, envelope(a, lane, "R")[k] + envelope(b, lane, "L")[k]);
     return d;
 }
-
-const ignore = () => {};
 
 const MIN_DURATION = 0.01;
 const REGULARIZATION_LAMBDA = 1e-8;
@@ -381,18 +377,17 @@ export function solveSpring(
 }
 
 /**
- * 区间的墙只碰首末列的真实宽度：墙外没有弹性余量，首列的段距元素（见 LayoutElement.segment）是它与区间外前一列的距离，也不算。
- * 因此首列总从墙起排（撑满时末列也贴墙），放得下的区间不会被墙外的余量挤压。需要改动时才复制首末列，不改调用方的矩阵
+ * 区间的墙只碰首末列的真实宽度，墙外没有弹性余量：首列总从墙起排（撑满时末列也贴墙），放得下的区间不会被墙外的余量挤压。
+ * 需要改动时才复制首末列，不改调用方的矩阵
  */
 function walled(columns: LayoutElement[][], rows: number): LayoutElement[][] {
     const last = columns.length - 1;
-    const open = (el: LayoutElement) => el.margin_L > 0 || el.segment && el.WL > 0;
     const head = columns[0].slice(0, rows);
-    const strip = head.some(open);
+    const strip = head.some(el => el.margin_L > 0);
     const tail = columns[last].slice(0, rows).some(el => el.margin_R > 0);
     if (!strip && !tail) return columns;
     const result = columns.slice();
-    if (strip) result[0] = head.map(el => open(el) ? { ...el, WL: el.segment ? 0 : el.WL, margin_L: 0 } : el);
+    if (strip) result[0] = head.map(el => el.margin_L > 0 ? { ...el, margin_L: 0 } : el);
     if (tail) result[last] = result[last].slice(0, rows).map(el => el.margin_R > 0 ? { ...el, margin_R: 0 } : el);
     return result;
 }
@@ -400,7 +395,7 @@ function walled(columns: LayoutElement[][], rows: number): LayoutElement[][] {
 /**
  * 在一段已经归一化的列上排版
  *
- * 三条对调用方成立的契约（`@head` 正是靠第一条声明“本段在外层链上等效于多宽”）：
+ * 三条对调用方成立的契约（锁定的 hook 靠第一条把区间变成刚体）：
  * - 返回时本区间的 fixed 全部置 1；连续固定列在外层合并为一根刚性列，它的物理宽度
  *   **只取首末列**（左取首列 WL，右取末列 WR，首末锚点间的跨度与硬间隔一样不可压缩），
  *   中间列的宽度不参与外层求解，相对位置则原样保留。中间列越出首末列的占用由 layoutHorizontal 在每个 hook 之后投影到首末列。
@@ -411,11 +406,11 @@ function walled(columns: LayoutElement[][], rows: number): LayoutElement[][] {
  * @param rows 参与求解的槽数（含追加的轨）；每列超出 rows 的元素不参与求解
  * @param X 当前区间的 anchor 坐标；通常是全行 X 的 subarray。是求解结果
  * @param fixed 当前区间的 gap 是否已经固定，长度必须为 X.length - 1；通常是全行 fixed 的 subarray。fixed[i]==1 表示第 i、i+1 列只能整体移动，
- * {@link SNUG} 表示按此刻的物理距离（两侧占用之和）锁定，不交给求解算法。既是输入也是输出
+ * 紧排（框架内部的取值）表示按此刻的物理距离（两侧占用之和）锁定，不交给求解算法。既是输入也是输出
  * @param limit 当前区间左右墙之间的可用宽度
  * @param solver 求解算法，只决定自由列
  * @param fillMinRatio 自然宽度至少占可用宽度的比例时才 fill；省略表示不 fill，0 表示无条件 fill。fill 表示是否精确将左右拉到可用宽度，包括宽度不足和弹簧导致的溢出
- * @param gaps 长度为列数 + 1，第 i 项是第 i 列与前一列之间的硬间隔（见 HorizontalLayoutHookContext.gaps）；只用区间内部的，首末两项属于区间外
+ * @param gaps 长度为列数 + 1，第 i 项是第 i 列与前一列之间的硬间隔（见 HorizontalLayoutHookContext.separate）；只用区间内部的，首末两项属于区间外
  * @returns
  * - `extra`：撑满状态与剩余可调宽度：`> 0` 表示无挤压撑满时平摊到自由间隙的剩余宽度（`limit - naturalWidth`），`= 0` 表示已撑满但经过压缩或恰好贴合（无剩余宽度可调），`-1` 表示未撑满
  * - `groupOf`：存在固定间隙时，记录每个原始列所属的合并虚拟列下标（两列的虚拟列下标之差即其间的自由间隙数）；无固定间隙时为 `undefined`
@@ -520,13 +515,28 @@ export function layoutHorizontalRegion(
     return { extra, groupOf };
 }
 
+/** 一个横向布局 hook 的登记：列闭区间，source 是记下墨迹的附件（缺省不记），locks 见 LineView.registerHorizontalLayoutHook */
+export interface HorizontalHookEntry {
+    readonly start: number;
+    readonly end: number;
+    readonly hook: HorizontalLayoutHook;
+    readonly source?: object | null;
+    readonly locks?: boolean;
+}
+
 export interface HorizontalLayoutOptions {
     solver?: HorizontalSolver; // 求解算法，默认弹簧
-    /** 列闭区间上的横向布局，求解前执行，顺序与 locks 见 LineView.registerHorizontalLayoutHook；solve 求解本区间时含同行避让；ink 缺省不记 */
-    hooks?: readonly { start: number; end: number; hook: HorizontalLayoutHook; ink?: HorizontalLayoutHookContext["ink"]; locks?: boolean }[];
-    gaps?: Float64Array; // 长度为列数 + 1 的列间隔，首末两项是与左右墙的间隔，见 HorizontalLayoutHookContext.gaps
+    /** 列闭区间上的横向布局，求解前执行，顺序见 LineView.registerHorizontalLayoutHook */
+    hooks?: readonly HorizontalHookEntry[];
     fillMinRatio?: number; // 见 layoutHorizontalRegion
     rowOf?: (track: Track) => Track; // 轨道所在的行，缺省各轨各成一行；同一行的轨互相避让
+}
+
+/** hook 记在元素一侧的墨迹：只记在画它的真实锚点上，读者按锚点间的距离投影，不随刚性区间转记 */
+interface Ink {
+    readonly source: object;
+    readonly side: "L" | "R";
+    readonly extent: number;
 }
 
 /**
@@ -535,20 +545,21 @@ export interface HorizontalLayoutOptions {
  * @param columns 二维数组，第一维为列，第二维为行，元素包含物理属性和状态属性
  * @param limit 宽度约束
  * @returns 解算并补齐占位后的二维矩阵（所有盒子的 `box.x` 已就地更新），同时在返回数组上附带 {@link layoutHorizontalRegion} 返回的 `extra` 与 `groupOf`，
- * 以及 hook 返回的收尾函数 `finish`（由调用方在横向全部完成后执行）
+ * hook 返回的收尾函数 `finish`（由调用方在横向全部完成后执行），以及与左右墙的间隔 `walls`
  */
 export function layoutHorizontal(
     columns: LayoutElement[][],
     limit: number,
-    { solver = solveSpring, hooks = [], gaps, fillMinRatio, rowOf }: HorizontalLayoutOptions = {},
-): LayoutElement[][] & { extra: number; groupOf?: Uint32Array; finish: (() => void)[] } {
+    { solver = solveSpring, hooks = [], fillMinRatio, rowOf }: HorizontalLayoutOptions = {},
+): LayoutElement[][] & { extra: number; groupOf?: Uint32Array; finish: (() => void)[]; walls: { left: number; right: number } } {
     const { mat, rows, slots } = fillPlaceholders(columns);
     const X = new Float64Array(mat.length);
+    /** 各段：0 自由，1 已锁定，SNUG 紧排 */
     const fixed = new Uint8Array(Math.max(0, mat.length - 1));
-    gaps ??= new Float64Array(mat.length + 1);
-
+    /** 各列之前的硬间隔，首末两项是与左右墙的间隔 */
+    const gaps = new Float64Array(mat.length + 1);
     // 同一行的几条轨互相避让：每次求解时为它们追加一条包络轨，各列取这几条轨左右占用的最大值与自然间隙的最小值，
-    // 不同轨的元素之间因而也留出间隙。各轨元素自身的占用与弹簧不变，钩子读写的仍是它们，占位元素也不重复计宽
+    // 不同轨的元素之间因而也留出间隙。各轨元素自身的占用与弹簧不变，hook 读写的仍是它们，占位元素也不重复计宽
     const byRow = new Map<Track, number[]>();
     if (rowOf) for (const [track, slot] of slots) {
         const row = rowOf(track);
@@ -557,17 +568,34 @@ export function layoutHorizontal(
         else byRow.set(row, [slot]);
     }
     const lanes = [...byRow.values()].filter(lane => lane.length > 1);
-    /** 各段锚点距离的下界（含 gaps）：实宽与自然距离，见 HorizontalLayoutHookContext.widen；首次加宽时才建 */
+    /** 各段锚点距离的下界（含间隔）：实宽与自然距离；首次加宽时才建 */
     let spans: { hard: Float64Array; natural: Float64Array } | undefined;
+    /** 由首末边界代表、不再投影的锁定块内部各列（见 HorizontalLayoutHookContext.lock）；首次代表时才建 */
+    let represented: Uint8Array | undefined;
+    let inks: Map<LayoutElement, Ink[]> | undefined;
+    let locked = false;
+    let entry!: HorizontalHookEntry;
+
+    /** 列中目标的元素：轨取它的槽，节点取它自己的元素 */
+    const element = (column: number, target: TemporalNodeBase | Track) => {
+        const slot = slots.get(target as Track);
+        return slot === undefined ? mat[column].find(el => el.time === target) : mat[column][slot];
+    };
     /** 段距在本次求解里还要兑现的部分：扣去求解时另加的列间隔；已锁定的不再读取，紧排的只兑现实宽 */
     const owed = (c: number): [hard: number, natural: number] => {
         if (!spans || fixed[c] === 1) return [0, 0];
         const gap = gaps[c + 1], hard = Math.max(0, spans.hard[c] - gap);
         return [hard, fixed[c] === SNUG ? hard : Math.max(hard, spans.natural[c] - gap)];
     };
+    const distance = (c: number, natural = false) => {
+        if (fixed[c] === 1) return X[c + 1] - X[c];
+        const elastic = natural && fixed[c] !== SNUG;
+        const span = spans ? (elastic ? spans.natural : spans.hard)[c] : 0;
+        return Math.max(span, gaps[c + 1] + separation(mat[c], mat[c + 1], rows, elastic, lanes));
+    };
     /**
-     * 在列闭区间上求解，求解算法只决定自由列。追加的槽只参与求解，钩子读写的仍是各轨的元素：
-     * 同一行的几条轨各追加一条包络轨；有段距要兑现时再追加一条段距轨（见 LayoutElement.segment），每段以实宽为占用、其余到自然距离为弹性余量
+     * 在列闭区间上求解，求解算法只决定自由列。追加的槽只参与求解，hook 读写的仍是各轨的元素：
+     * 同一行的几条轨各追加一条包络轨；有段距要兑现时再追加一条段距轨，每段的实宽是后一列的左侧占用、其余到自然距离为弹性余量
      */
     const region = (start: number, end: number, width: number, ratio?: number) => {
         const columns = start === 0 && end === mat.length - 1 ? mat : mat.slice(start, end + 1);
@@ -576,16 +604,14 @@ export function layoutHorizontal(
         const augmented = !lanes.length && !spanned ? columns : columns.map((col, i) => {
             const slots = col.slice(0, rows);
             const { time } = col[0];
-            for (let k = 0; k < lanes.length; k++) {
-                const [WL, NL] = envelope(col, lanes[k], "L");
-                const [WR, NR] = envelope(col, lanes[k], "R");
+            for (const lane of lanes) {
+                const [WL, NL] = envelope(col, lane, "L");
+                const [WR, NR] = envelope(col, lane, "R");
                 slots.push(slack(time, WL, WR, NL, NR));
             }
             if (spanned) {
                 const [hard, natural] = i ? owed(start + i - 1) : [0, 0];
-                const el = slack(time, hard, 0, natural, 0);
-                el.segment = true;
-                slots.push(el);
+                slots.push(slack(time, hard, 0, natural, 0));
             }
             return slots;
         });
@@ -594,35 +620,11 @@ export function layoutHorizontal(
             X.subarray(start, end + 1), fixed.subarray(start, end), width, solver, ratio, gaps.subarray(start, end + 2),
         );
     };
-    const distance = (c: number, natural = false) => {
-        if (fixed[c] === 1) return X[c + 1] - X[c];
-        const elastic = natural && fixed[c] !== SNUG;
-        const span = spans ? (elastic ? spans.natural : spans.hard)[c] : 0;
-        return Math.max(span, gaps[c + 1] + separation(mat[c], mat[c + 1], rows, elastic, lanes));
-    };
-    const widen = (c: number, hard: number, natural = hard) => {
-        if (fixed[c] === 1 || Math.max(hard, natural) <= 0) return;
-        spans ??= { hard: new Float64Array(fixed.length), natural: new Float64Array(fixed.length) };
-        spans.hard[c] = Math.max(spans.hard[c], hard);
-        spans.natural[c] = Math.max(spans.natural[c], natural, hard);
-    };
-
-    // 见 LineView.registerHorizontalLayoutHook：跨入锁定区间的 hook 推迟到它的末列；末列相同时首列靠右的先、原区间短的先，原区间相同按登记顺序
-    let ordered = hooks;
-    if (hooks.length > 1) {
-        const deferred = new Map<(typeof hooks)[number], number>();
-        for (const l of hooks) if (l.locks && l.start < l.end) for (const h of hooks) {
-            if (!h.locks && h.start < l.start && l.start <= h.end && h.end < l.end) deferred.set(h, Math.max(deferred.get(h) ?? 0, l.end));
-        }
-        const due = (h: (typeof hooks)[number]) => deferred.get(h) ?? h.end;
-        ordered = [...hooks].sort((a, b) => due(a) - due(b) || b.start - a.start || a.end - b.end);
-    }
     /**
      * 锁定区间是刚体，外层只读首末列（见 layoutHorizontalRegion）：每个 hook 之后，把它碰到的锁定区间里越出首（末）列的占用连同各自的弹性余量
      * 按已解的距离投影到首（末）列，锁后写进内侧的占用（推迟的跨入者、之后的 hook）因此照样推开区间外的邻居。没越出的列的余量只对内侧的邻居；
-     * 一侧没有占用的列不投影，锁的持有者清空内侧各列的占用即让它们不在链上占位（如谱头侧槽）。没有锁定时不做
+     * 一侧没有占用的列与由边界代表的列不投影
      */
-    let locked = false;
     const project = (start: number, end: number) => {
         while (start > 0 && fixed[start - 1] === 1) start--;
         while (end < fixed.length && fixed[end] === 1) end++;
@@ -633,42 +635,113 @@ export function layoutHorizontal(
                 continue;
             }
             for (let r = 0; r < rows; r++) for (let c = a; c <= b; c++) {
+                if (represented?.[c]) continue;
                 const el = mat[c][r], dl = X[c] - X[a], dr = X[b] - X[c];
                 if (el.WL > Math.max(0, dl)) reserveSide(mat[a][r], "L", el.WL - dl, el.WL + el.margin_L - dl);
                 if (el.WR > Math.max(0, dr)) reserveSide(mat[b][r], "R", el.WR - dr, el.WR + el.margin_R - dr);
             }
         }
     };
+
+    /** 各 hook 共用一份上下文，start、end 随正在执行的 hook 更新 */
+    const context = {
+        start: 0,
+        end: 0,
+        edge(column, side, target, measure) {
+            const extent = (el: LayoutElement) => measure === "breath" ? breathOf(el, side)
+                : side === "L" ? el.WL + (measure ? el.margin_L : 0) : el.WR + (measure ? el.margin_R : 0);
+            if (target) {
+                const el = element(column, target);
+                return el ? extent(el) : 0;
+            }
+            let reach = -Infinity;
+            for (let r = 0; r < rows; r++) reach = Math.max(reach, extent(mat[column][r]));
+            return reach;
+        },
+        distance,
+        gap: column => gaps[column],
+        mode: c => fixed[c] === 1 ? "locked" : fixed[c] === SNUG ? "snug" : "free",
+        reserve(column, target, side, hard, natural) {
+            const el = element(column, target);
+            if (el) reserveSide(el, side, hard, natural);
+        },
+        widen(c, hard, natural = hard) {
+            if (fixed[c] === 1 || Math.max(hard, natural) <= 0) return;
+            spans ??= { hard: new Float64Array(fixed.length), natural: new Float64Array(fixed.length) };
+            spans.hard[c] = Math.max(spans.hard[c], hard);
+            spans.natural[c] = Math.max(spans.natural[c], natural, hard);
+        },
+        separate(column, gap) {
+            gaps[column] = Math.max(gaps[column], gap);
+        },
+        snug(c) {
+            if (!fixed[c]) fixed[c] = SNUG;
+        },
+        lock(width, fillMinRatio, represent) {
+            const { start, end, locks } = entry;
+            if (!locks) throw new Error("Only locking horizontal layout hooks may lock their range");
+            // 已解的区间只能整体移动：与它部分交叉的求解会改写它锁定的距离
+            if (fixed[start - 1] === 1 || fixed[end] === 1) throw new Error("Horizontal layout regions must nest or be disjoint");
+            region(start, end, width, fillMinRatio);
+            locked = true;
+            const offsets = new Float64Array(end - start + 1);
+            for (let c = start; c <= end; c++) offsets[c - start] = X[c] - X[start];
+            if (represent) {
+                const [first, last] = represent(offsets);
+                const base = X[start];
+                X[start] = base + first;
+                X[end] = base + last;
+                offsets[end - start] = last - first;
+                for (let c = start + 1; c < end; c++) offsets[c - start] -= first;
+                (represented ??= new Uint8Array(mat.length)).fill(1, start + 1, end);
+            }
+            return offsets;
+        },
+        ink(column, node, side, extent) {
+            const { source } = entry;
+            const el = source && element(column, node);
+            if (!el) return;
+            const list = (inks ??= new Map()).get(el);
+            if (list) list.push({ source, side, extent });
+            else inks.set(el, [{ source, side, extent }]);
+        },
+        inkOf(column, node, side, scope) {
+            const el = element(column, node);
+            let extent = -Infinity;
+            for (const ink of el && inks?.get(el) || []) if (ink.side === side && scope.has(ink.source)) extent = Math.max(extent, ink.extent);
+            return extent;
+        },
+    } satisfies HorizontalLayoutHookContext;
+
+    // 见 LineView.registerHorizontalLayoutHook：跨入锁定区间的 hook 推迟到它的末列；末列相同时首列靠右的先、原区间短的先，原区间相同按登记顺序
+    let ordered = hooks;
+    if (hooks.length > 1) {
+        const deferred = new Map<HorizontalHookEntry, number>();
+        for (const l of hooks) if (l.locks && l.start < l.end) for (const h of hooks) {
+            if (!h.locks && h.start < l.start && l.start <= h.end && h.end < l.end) deferred.set(h, Math.max(deferred.get(h) ?? 0, l.end));
+        }
+        const due = (h: HorizontalHookEntry) => deferred.get(h) ?? h.end;
+        ordered = [...hooks].sort((a, b) => due(a) - due(b) || b.start - a.start || a.end - b.end);
+    }
     const finish: (() => void)[] = [];
-    for (const { start, end, hook, ink = ignore, locks } of ordered) {
-        if (start < 0 || end < start || end >= mat.length) {
+    for (entry of ordered) {
+        if (entry.start < 0 || entry.end < entry.start || entry.end >= mat.length) {
             throw new Error("Horizontal layout registration references invalid columns");
         }
-        const then = hook({
-            columns: mat, rows,
-            start, end,
-            X, fixed, gaps,
-            distance, widen,
-            solve: (width, ratio) => {
-                if (!locks) throw new Error("Only locking horizontal layout hooks may solve their range");
-                // 已解的区间只能整体移动：与它部分交叉的求解会改写它锁定的距离
-                if (fixed[start - 1] === 1 || fixed[end] === 1) throw new Error("Horizontal layout regions must nest or be disjoint");
-                region(start, end, width, ratio);
-                locked = true;
-            },
-            ink,
-        });
-        if (locked) project(start, end);
+        context.start = entry.start;
+        context.end = entry.end;
+        const then = entry.hook(context);
+        if (locked) project(entry.start, entry.end);
         if (typeof then === "function") finish.push(then);
     }
     // 与左右墙的间隔等于把墙向内移；放不下时压缩到零宽，列序不反转
-    const left = gaps[0];
-    const result = region(0, mat.length - 1, Math.max(0, limit - left - gaps[mat.length]), fillMinRatio);
+    const left = gaps[0], right = gaps[mat.length];
+    const result = region(0, mat.length - 1, Math.max(0, limit - left - right), fillMinRatio);
     if (left) for (let c = 0; c < X.length; c++) X[c] += left;
 
     // 坐标写回
     for (let c = 0; c < mat.length; c++) {
         for (const el of mat[c]) el.box.x = X[c] - el.box.anchor;
     }
-    return Object.assign(mat, result, { finish });
+    return Object.assign(mat, result, { finish, walls: { left, right } });
 }

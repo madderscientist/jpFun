@@ -3,7 +3,7 @@ import { WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import { adjustLayout, type Sides } from "../../layout/host.js";
-import { isLayoutAttachment } from "../../layout/types.js";
+import { isLayoutAttachment, type LayoutAttachment } from "../../layout/types.js";
 
 export class AdjustNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -14,7 +14,7 @@ export class AdjustNode extends ASTFunctionNode {
 @adjust(1, dx=2px, dy=-1px, dl=0.1em, dr=0.1em)
 ~~~
 
-位置偏移在排版后应用，相邻对象保持原位；四边的尺寸增减在排版前应用，相邻对象随之让开，框也随之包住，目标自身的图形不变。作用域里的关系对象随作用域里的端点移动，端点都不在作用域里时平移关系对象本身。`,
+位置偏移在排版后应用，相邻对象保持原位；四边的尺寸增减在排版前应用，相邻对象随之让开，框也随之包住，目标自身的图形不变。关系对象随它读到的对象移动；作用域里没有可见对象时平移关系对象本身。`,
         args: [
             {
                 type: "content" as const,
@@ -66,19 +66,18 @@ export class AdjustNode extends ASTFunctionNode {
     readonly resize: Sides;
     override get children() { return [this.target]; }
 
-    /** 微调不创建时间事件，只给作用域内的可见对象与关系对象声明同一 scope 的微调 */
+    /** 微调不创建时间事件，只收集作用域内的可见对象与关系对象 */
     override loweringEnter(ctx: LoweringContext) {
         const group: AdjustGroup = {
-            found: false,
+            temporals: 0,
+            attachments: [],
             onTemporal: node => {
                 if (!node.visual) return;
-                group.found = true;
-                adjustLayout(node, { ...this.resize, x: this.dx, y: this.dy }, this);
+                group.temporals++;
+                adjustLayout(node, { ...this.resize, x: this.dx, y: this.dy });
             },
             onAttachment: attachment => {
-                if (!isLayoutAttachment(attachment)) return;
-                group.found = true;
-                adjustLayout(attachment, { x: this.dx, y: this.dy }, this);
+                if (isLayoutAttachment(attachment)) group.attachments.push(attachment);
             },
         };
         ctx.beginLoweringGroup(this, group);
@@ -86,12 +85,16 @@ export class AdjustNode extends ASTFunctionNode {
     }
 
     override loweringExit(ctx: LoweringContext) {
-        if (!ctx.endLoweringGroup<AdjustGroup>(this).found) {
+        const { temporals, attachments } = ctx.endLoweringGroup<AdjustGroup>(this);
+        if (temporals === 0 && attachments.length === 0) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_ADJUST_NO_TARGET",
                 "@adjust 没有找到可调整的对象",
                 this.sourceSpan,
             ));
+        } else if (temporals === 0) {
+            // 作用域里有可见对象时，关系对象已随它们移动，不能再平移本身
+            for (const attachment of attachments) adjustLayout(attachment, { x: this.dx, y: this.dy });
         }
         return [];
     }
@@ -114,8 +117,9 @@ export class AdjustNode extends ASTFunctionNode {
 
 AdjustNode satisfies ASTFunctionClass;
 
-/** loweringExit 据此判断这次微调是否落空 */
+/** loweringExit 据此判断这次微调是否落空，以及是否平移关系对象本身 */
 interface AdjustGroup extends LoweringGroup {
-    found: boolean;
+    temporals: number;
+    readonly attachments: LayoutAttachment[];
 }
 

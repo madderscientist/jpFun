@@ -19,28 +19,23 @@ type StackMeasure = MeasureFn & { gap: number };
  * 分支是宿主谱表里的临时声部：简谱在上方另起一行，五线谱画进宿主的五线
  */
 function stackTracks(gap: number): TrackArrangement {
-    // 成员在局部坐标中按书写顺序自下而上排列
-    const measure: StackMeasure = Object.assign((members: readonly (Extent | null)[]) => {
+    // 从宿主上沿起，按书写顺序自下而上排列
+    const measure: StackMeasure = Object.assign((members: readonly (Extent | null)[], host?: Extent) => {
         const placements: (TrackPlacement | null)[] = [];
-        let cursor = 0;
+        let cursor = host!.top;
         for (const extent of members) {
             // 临时伴奏在本行没有内容就不占位，避免共用音轨白白抬高行高
             if (!extent) {
                 placements.push(null);
                 continue;
             }
-            const offset = cursor - extent.bottom;
+            const offset = cursor - measure.gap - extent.bottom;
             placements.push({ offset, extent });
-            cursor = offset + extent.top - measure.gap;
+            cursor = offset + extent.top;
         }
         return placements;
     }, { gap });
-    return {
-        laneKey: STACK_LANE,
-        samePart: true,
-        measure,
-        place: (host, group) => host.top - measure.gap - group.bottom,
-    };
+    return { laneKey: STACK_LANE, samePart: true, outside: true, measure };
 }
 
 export class StackNode extends ASTFunctionNode {

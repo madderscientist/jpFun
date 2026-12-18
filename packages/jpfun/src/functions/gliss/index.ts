@@ -186,20 +186,14 @@ class GlissAttachment implements LayoutAttachment {
             const lastRight = Math.max(...fromLine.columns[lastCol].map(h => h.box.w - h.box.anchor));
             reserveSpan(fromLine, fromNode, fromLine.columns[lastCol][0].node, { width: right - lastRight });
         } else {
-            fromLine.registerHorizontalLayoutHook([fromNode, fromNode], ({ columns }) => {
-                const element = columns[start].find(item => item.time === fromNode);
-                if (element) padSide(element, "R", right);
-            });
+            fromLine.registerHorizontalLayoutHook([fromNode, fromNode], context => padSide(context, start, fromNode, "R", right));
         }
         const left = to.box.anchor + span;
         const entry = toLine.trackRuns.get(target.track)?.find(item => !item.node.T.isZero());
         if (entry && toLine.columnOf(entry.node) < end) {
             reserveSpan(toLine, entry.node, toNode, { width: left - entry.box.anchor });
         } else {
-            toLine.registerHorizontalLayoutHook([toNode, toNode], ({ columns }) => {
-                const element = columns[end].find(item => item.time === toNode);
-                if (element) padSide(element, "L", left);
-            });
+            toLine.registerHorizontalLayoutHook([toNode, toNode], context => padSide(context, end, toNode, "L", left));
         }
     }
 

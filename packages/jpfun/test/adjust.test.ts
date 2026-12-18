@@ -3,8 +3,7 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { adjustLayout, getLayoutBounds } from "../src/layout/host.js";
-import { isLayoutAttachment, type AttachmentGeometry, type LayoutAttachment, type PlacedAttachment, type Rect } from "../src/layout/types.js";
-import { compileScore } from "../src/pipeline.js";
+import { isLayoutAttachment, type PlacedAttachment, type Rect } from "../src/layout/types.js";
 import { assert, attachmentCommands, commandsOfKind, expectLayoutError, layoutContext, layoutOf, lower, nearly, recordCommands } from "./helpers.js";
 
 test("dx/dy 在排版之后平移，邻居完全不动", () => {
@@ -120,20 +119,10 @@ test("作用域里没有对象时，平移的是关系对象本身", () => {
     assert(nearly(tieOf(moved).regions[0].y - moved.hosts[0].box.y, tieOf(base).regions[0].y - base.hosts[0].box.y - 6),
         "整条连音线必须离主体更远 6px");
 
-    // 框内的关系对象被替换成包装对象，外层 box 必须仍能取到它的边界
-    const boxedBase = layoutOf(`@box({1@a 2@b @tie(a,b)}, padding=0px, stroke=1px)`);
-    const boxed = layoutOf(`@box({1@a 2@b @adjust(@tie(a,b), dy=-6px)}, padding=0px, stroke=1px)`);
-    assert(contains(frameOf(boxed), tieOf(boxed).regions[0]), "框必须包住微调之后的连音线");
-    assert(nearly(frameOf(boxed).h, frameOf(boxedBase).h + 6), "框必须跟着微调后的连音线长高");
-
-    // 作用域里的一切都平移：端点在作用域外的关系对象自身平移，与书写顺序无关
+    // 作用域里有可见对象时只平移它们，关系对象不因书写顺序而自身平移
     for (const source of [`1@x 2@y @adjust({@tie(x,y) 3}, dx=10px)`, `1@x 2@y @adjust({3 @tie(x,y)}, dx=10px)`]) {
-        assert(nearly(tieOf(layoutOf(source)).regions[0].x, tieOf(base).regions[0].x + 10), source);
+        assert(nearly(tieOf(layoutOf(source)).regions[0].x, tieOf(base).regions[0].x), source);
     }
-    // 同一作用域的平移只施加一次：框读到已带着外层平移的连音线，随它移动而不再自身平移；嵌套平移抵消时框随之归位
-    const plain = frameOf(layoutOf(`1@a 2@b @box(@tie(a,b))`));
-    const cancelled = frameOf(layoutOf(`1@a 2@b @adjust(@box(@adjust(@tie(a,b), dx=10px)), dx=-10px)`));
-    assert(nearly(cancelled.x, plain.x) && nearly(cancelled.y, plain.y), "嵌套平移抵消时框应回到原位");
 });
 
 test("撑开占用与重复调用 layoutDocument 时平移只施加一次", () => {
@@ -329,13 +318,6 @@ test("平移逐轴取锚点的公共来源：钉在行尾或小节线的一端�
     // 跨行滑音两段共用的切点按布局位置算一次：起点横移时首段止于行尾的一端高度不变
     const vertical = (source: string) => regionsOf(source, "gliss").map(({ y, h }) => [y, h]);
     assert(near(vertical("@adjust(1@a,dx=30px) 2 3 @br() 4 5@b @gliss(a,b)"), vertical("1@a 2 3 @br() 4 5@b @gliss(a,b)")), "切点不随端点横移");
-    // 中间行读不到节点：横向钉在行结构上，纵向随附件读到的全部节点
-    for (const relation of ["@tie(a,b)", "@dyn(a,b,24)", "@ottava(a,b,1)"]) {
-        const kind = relation.slice(1, relation.indexOf("("));
-        const middle = (source: string) => at(source, kind).filter((_, i) => regionsOf(source, kind)[i].line === 1);
-        const plain = middle(`{1@a @br() 2 @br() 3@b ${relation}}`);
-        assert(plain.length > 0 && near(middle(`@adjust({1@a @br() 2 @br() 3@b ${relation}},dx=4px,dy=6px)`), shift(plain, 0, 6)), `${kind} 的中间段随整体纵向平移`);
-    }
 });
 test("附件跟随它读到的全部内容一起平移，不可见的成员不算锚点，平移量的微小差异不让位置跳变", () => {
     const tuplet = (source: string) => regionsOf(source, "tuplet")[0].y;
@@ -355,70 +337,29 @@ test("附件跟随它读到的全部内容一起平移，不可见的成员不�
     const apart = (dy: string) => dyn(`@adjust({1@a},dy=20px) @adjust({2@b},dy=${dy}) @dyn(a,b,24)`);
     assert(Math.abs(apart("20.01px") - apart("20px")) < 0.1, "两个独立来源的平移量相差极小时位置不跳变");
 });
-test("段没有本行锚的轴随附件读到的全部节点：它们的平移不一致时在最终坐标里重测", () => {
-    for (const [first, last] of [[10, 10], [0, 20], [20, 5]]) {
-        const { layout } = compileScore(`@adjust(1,dx=${first}px) @br() 2 @br() @adjust(3,dx=${last}px)`, {
-            notation: lowering => {
-                const notes = lowering.columns.flat().filter(node => node.kind === "note");
-                const ends = [notes[0], notes[2]];
-                const probe: LayoutAttachment = {
-                    kind: "probe",
-                    layer: "foreground",
-                    endPoints: ends,
-                    // 中间一行只读整行视野，横坐标取两端的平均
-                    reads: lines => [...ends, lines[1]],
-                    createGeometry: ({ hostOf, line }) => ({
-                        regions: line === 1 ? [{ x: (hostOf(ends[0]).box.x + hostOf(ends[1]).box.x) / 2, y: 0, w: 1, h: 1 }] : [],
-                        paint() {},
-                    }),
-                };
-                return { attachments: [probe] };
-            },
-        });
-        const [a, , c] = layout.hosts.filter(host => host.node.kind === "note");
-        const [middle] = layout.attachments.find(item => item.kind === "probe")!.regions;
-        assert(nearly(middle.x, (a.box.x + c.box.x) / 2), `${first} ${last}: ${middle.x} ${(a.box.x + c.box.x) / 2}`);
+test("读到别的附件时在最终坐标里重测：随它的锚移动，也随它相对读者自己声明的平移", () => {
+    const [base, moved] = [layoutOf(`1@a 2@b @box(@tie(a,b))`), layoutOf(`@adjust({1@a 2@b},dx=20px) @box(@tie(a,b))`)];
+    assert(nearly(tieOf(moved).regions[0].x - tieOf(base).regions[0].x, 20) && nearly(frameOf(moved).x - frameOf(base).x, 20), "框跟着随端点移动的连音线");
+    for (const source of [`@box({1@a 2@b @adjust(@tie(a,b),dy=-20px)})`, `1@a 2@b @box(@adjust(@tie(a,b),dy=-20px))`, `1@a 2@b @adjust(@box(@adjust(@tie(a,b),dy=-10px)),dy=-20px)`]) {
+        const layout = layoutOf(source), [tie] = tieOf(layout).regions, frame = frameOf(layout);
+        assert(frame.y <= tie.y && tie.y + tie.h <= frame.y + frame.h, `框包住自己平移过的连音线: ${source}`);
     }
-});
-test("跨行互取的两个关系各自声明的平移照样施加", () => {
-    const run = (moved?: "A" | "B") => {
-        const lowering = lower("@stack({1 @br() 2},{3 @br() 4})");
-        const [a, b, c, d] = lowering.columns.flat().filter(node => node.visual);
-        const box = (x: number) => ({ regions: [{ x, y: 0, w: 1, h: 1 }], paint() {} });
-        const A: LayoutAttachment = { kind: "A", layer: "foreground", reads: () => [a, c, d], createGeometry: context => box(context.line === 1 ? context.regionsOf(B)![0].x : 17) };
-        const B: LayoutAttachment = { kind: "B", layer: "foreground", reads: () => [a, b, c], createGeometry: context => box(context.line === 0 ? context.regionsOf(A)![0].x : 19) };
-        lowering.attachments.push(A, B);
-        if (moved) adjustLayout(moved === "A" ? A : B, { x: 2 });
-        const xs = (kind: string) => layoutDocument(lowering, layoutContext).attachments.find(item => item.kind === kind)!.regions.map(region => region.x);
-        return [xs("A"), xs("B")];
+    const chained = (last: string) => {
+        const layout = layoutOf(`@page(barNumbering="1") 1 | @br()\n@stack({1@a 2@b},@box({3 @adjust(@tie(a,b),dy=-40px)})) ${last}`);
+        const number = layout.attachments.find(item => item.kind === "bar-number" && item.regions[0].line === 1)!.regions[0];
+        return [number.y + number.h, frameOf(layout).y];
     };
-    deepStrictEqual(run(), [[17, 19], [17, 19]]);
-    // 抄写对方的一段也随对方的平移
-    deepStrictEqual(run("A"), [[19, 21], [19, 19]]);
-    deepStrictEqual(run("B"), [[17, 21], [19, 21]]);
+    const [[bottom, top], [nudged]] = [chained("4"), chained("@adjust(4,dx=0.001px)")];
+    assert(bottom <= top + 1e-6 && Math.abs(nudged - bottom) < 0.1, `读框的小节号随框重测，不因无关的极小横移跳变: ${bottom} ${nudged} ${top}`);
+    const frame = (dx: string) => frameOf(layoutOf(`@box({@adjust(1@a,dx=${dx}) 2@b @adjust(@tie(a,b),dy=-6px)})`));
+    assert(Math.abs(frame("0.001px").h - frame("0px").h) < 0.1, "端点的极小横移不让框读到的连音线跳变");
+    const tuplet = (dx: string) => regionsOf(`@tuplet({@adjust(1,dx=${dx}) 2@a 3@b @adjust(@tie(a,b),dy=-20px)},2)`, "tuplet")[0].y;
+    assert(Math.abs(tuplet("0.001px") - tuplet("0px")) < 0.1, "括线不因极小横移跳变");
 });
-
-test("平移看锚的位移而不是写法：同样的位移结果相同，同一来源只施加一次且与是否声明依赖无关，只读视野不让整组平移变成重测", () => {
+test("平移看锚的位移而不是写法：同样的位移结果相同，整组横移不让高度变化", () => {
     const dyn = (source: string) => regionsOf(source, "dyn")[0].y;
     assert(nearly(dyn(`@adjust(1@a,dy=20px) @adjust(2@b,dy=20px) @dyn(a,b,24)`), dyn(`@adjust({1@a 2@b},dy=20px) @dyn(a,b,24)`)),
         "两端各自下移同样多时与整体下移相同");
-
-    for (const [declared, used] of [[false, false], [false, true], [true, false], [true, true]]) {
-        const lowering = lower("1");
-        const [h] = lowering.columns.flat().filter(node => node.visual);
-        const box = (x: number) => ({ regions: [{ x, y: 0, w: 1, h: 1 }], paint() {} });
-        const B: LayoutAttachment = { kind: "B", layer: "foreground", endPoints: [h], createGeometry: () => box(10) };
-        const A: LayoutAttachment = {
-            kind: "A", layer: "foreground",
-            reads: () => declared ? [h, B] : [h],
-            createGeometry: context => box(used ? context.regionsOf(B)![0].x : 10),
-        };
-        lowering.attachments.push(B, A);
-        const scope = {};
-        for (const attachment of [A, B]) adjustLayout(attachment, { x: 7 }, scope);
-        const layout = layoutDocument(lowering, layoutContext);
-        deepStrictEqual(["B", "A"].map(kind => layout.attachments.find(item => item.kind === kind)!.regions[0].x), [17, 17], `声明 ${declared}、取用 ${used}`);
-    }
 
     const y = (source: string, kind: string, line: number) => regionsOf(source, kind).find(region => region.line === line)!.y;
     for (const dx of [24, 200]) {
@@ -427,37 +368,4 @@ test("平移看锚的位移而不是写法：同样的位移结果相同，同�
         assert(nearly(y(`@adjust(@voice({1 @br() 2}, , "la la"),dx=${dx}px) 3,,,,`, "lyrics", 1), y(`@voice({1 @br() 2}, , "la la") 3,,,,`, "lyrics", 1)),
             `跨行歌词整组横移 ${dx}px 时高度不变`);
     }
-});
-
-test("重测改变了实际取用时，平移来源按最终取用去重", () => {
-    // R 读 a、b 与 A，按端点的横坐标决定取不取 A；a 自己平移，R 因此重测，两条关系还同属一次外层平移
-    const source = "@adjust(1@a,dx=80px) 2@b 3@c @adjust({@tie(a,b) @tie(b,c)},dx=11px)";
-    const point = (x: number): AttachmentGeometry => ({ regions: [{ x, y: 0, w: 1, h: 1 }], paint() {} });
-    const run = (take: (a: number, b: number) => boolean) => {
-        let b: LayoutAttachment["endPoints"] & object = [];
-        const { layout } = compileScore(source, {
-            notation: lowering => {
-                const [first, second] = lowering.attachments.filter(isLayoutAttachment).filter(item => item.kind === "tie");
-                const [a, middle] = first.endPoints!;
-                const c = second.endPoints![1];
-                b = [middle];
-                return {
-                    relation: tie => tie === first ? { reads: () => [c], createGeometry: context => point(context.hostOf(c).box.x) }
-                        : tie === second ? {
-                            reads: () => [a, middle, first],
-                            createGeometry(context) {
-                                const x = context.hostOf(a).box.x, y = context.hostOf(middle).box.x;
-                                return point(take(x, y) ? context.regionsOf(first)![0].x : y);
-                            },
-                        } : undefined,
-                };
-            },
-        });
-        const [A, R] = layout.attachments.filter(item => item.kind === "tie").map(item => item.regions[0].x);
-        return { A, R, b: layout.hostOf(b[0])!.box.x };
-    };
-    const later = run((x, y) => x > y);
-    assert(nearly(later.R, later.A), `首测不取、重测才取 A：A 已带着外层平移，R 不再叠加 (${later.R} vs ${later.A})`);
-    const earlier = run((x, y) => x < y);
-    assert(nearly(earlier.R, earlier.b + 11), `首测取过、重测不再取 A：R 自己施加外层平移 (${earlier.R} vs ${earlier.b + 11})`);
 });

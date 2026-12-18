@@ -1,6 +1,6 @@
-import type { Extent, Track, TrackGroup, TrackPlacement } from "../lowering/track.js";
+import type { Extent, Track, TrackGroup } from "../lowering/track.js";
 import { localBounds } from "./host.js";
-import type { LayoutHost, Rect, Scratch } from "./types.js";
+import type { LayoutHost, Rect } from "./types.js";
 
 /** 把新的上下界原地并入已有纵向占用范围；尚无占用时新建 */
 export function includeExtent(extent: Extent | null | undefined, top: number, bottom: number): Extent {
@@ -11,10 +11,8 @@ export function includeExtent(extent: Extent | null | undefined, top: number, bo
 }
 
 /**
- * 一行上的主体及其占用：相对行轴的整体纵向范围，以及按列排列的各主体、所在列与完整占用的左沿（全局坐标，取自横排之后、后置平移之前；
- * 宽高与相对行轴的纵向范围由 localBounds 读取，它们不随平移变化）；横向查询的二分索引由 reachOf 在首次查询时建立。
- * spans 表示行上并入了与宿主同时发声的成员，内容贯穿整行。
- * start 是首个占时值主体的墨迹左沿（只有声部名等前缀时为 undefined），end 是墨迹的最大右沿：行结构（AttachmentLayoutContext.lineSpan）取它们
+ * 一行上的主体及其占用：相对行轴的纵向范围，按列排列的主体、所在列与完整占用的左沿（后置平移之前的全局坐标）。
+ * spans 表示行上并入了与宿主同时发声的成员；start 是首个占时值主体的左沿，end 是最大右沿，供 lineSpan
  */
 export interface RowHosts extends Extent {
     spans?: true;
@@ -67,11 +65,8 @@ export function indexHosts(columns: readonly (readonly LayoutHost[])[], rowOf: (
 }
 
 /**
- * 一条谱面行上的附件框架，纵向求解沿 Track 后序逐轨测量它们；占用都相对键轨的视觉轴
- *
- * row 在轨的分组排列之前测本行的附件：它们撑开轨所在的行，分组随之排到外面；through 表示有附件贯穿这一行。
- * tree 在分组排好之后测跨分组的附件，axes 给出子树各轨相对它的轴：它们只扩大整体外沿，内部不动；之后 regions 含两者的占用，
- * 居中分组是否让位（见 solveVerticalAxes）读它们的横向区间
+ * 一条谱面行上的附件框架，纵向求解沿 Track 后序逐轨测量；占用相对键轨的视觉轴。
+ * row 在分组排列之前测行框架，撑开轨所在的行；tree 在分组排好之后测分组框架，只扩大整体外沿
  */
 export interface LineFrames {
     row(track: Track): { readonly extent?: Extent; readonly regions: readonly Rect[]; readonly through: boolean } | undefined;
@@ -86,25 +81,13 @@ export interface VerticalSolution {
 }
 
 /**
- * 沿 Track 树自内向外求出一条谱面行里所有音轨的纵向轴，附件框架也在这次后序里测量
- *
- * 引擎只做三件通用的事：递归求出每个成员的子树高度、调用该分组自己声明的 measure、
- * 再用完整宿主占用调可选的 place 定位整组。上方叠放还是局部居中完全由函数决定，
- * 因此这里不需要认识 stack、voices 或任何将来新增的排版函数。
- * 每条轨先排完成员，再测本行的附件，再排分组，最后测跨分组的附件：内部总是先于外部确定，附件推不动它读到的行。
- * rows 以行首轨为键：并入宿主行的成员没有自己的占用，主体落在行轴上，
- * 它的分组仍以分组给它排出的位置为基线，与没有并入时一样
- *
- * 居中分组落在宿主轴上，是因为宿主自己的内容与它在时间上错开，同一宿主上的几个居中分组彼此也是这样。
- * 宿主行并入了同时发声的成员（RowHosts.spans）、有附件贯穿宿主行，或一方的附件与另一方的主体或附件横向相交
- * （如越过分组的连音线、从分组延伸到行尾的连音线；只比横向，因为纵向此时还没定；主体之间本就错开，不比）时这不再成立：
- * 宿主行与先前留在宿主轴上的分组为一方，分组连同它的子树为另一方，按声明顺序逐个判断。
- * 让位的分组的 measure 改为收到宿主的完整占用，把成员排在它之外，宿主留在原位：间距仍由分组决定
+ * 沿 Track 树自内向外求出一条谱面行里所有音轨的纵向轴：每条轨先排完成员，再测行框架，再排分组，最后测分组框架。
+ * 每组只调一次 measure；居中组落在宿主轴上（宿主的内容与它在时间上错开），外贴组贴到宿主的完整占用之外。
+ * 宿主行并入了同时发声的成员、被贯穿，或一方的附件与另一方的内容横向相交时居中不再成立，这个分组也让位到外面
  */
 export function solveVerticalAxes(
     rows: ReadonlyMap<Track, RowHosts>,
     rootTrack: Track,
-    scratch: Scratch,
     rowOf: (track: Track) => Track,
     frames?: LineFrames,
 ): VerticalSolution {
@@ -146,30 +129,22 @@ export function solveVerticalAxes(
             for (let at = first; at < end; at++) centered.push(sides[at]);
             return false;
         };
-        /** 整组并入宿主的占用，成员记下相对宿主基线的偏移；place 由完整的宿主占用给出整组的偏移，整组不占位时跳过 */
-        const apply = (group: TrackGroup, placements: readonly (TrackPlacement | null)[]) => {
-            let span: Extent | null = null;
-            for (const placement of placements) {
-                if (placement) span = includeExtent(span, placement.offset + placement.extent.top, placement.offset + placement.extent.bottom);
-            }
-            if (!span) return;
-            const offset = group.place?.(extent ?? { top: 0, bottom: 0 }, span, scratch) ?? 0;
-            placements.forEach((placement, i) => placement && offsets.set(group.members[i], offset + placement.offset));
-            extent = includeExtent(extent ?? { top: 0, bottom: 0 }, offset + span.top, offset + span.bottom);
+        const apply = ({ group, members }: Solved, host?: Extent) => {
+            group.measure(members, host).forEach((placement, i) => {
+                if (!placement) return;
+                const { offset, extent: { top, bottom } } = placement;
+                offsets.set(group.members[i], offset);
+                extent = includeExtent(extent ?? { top: 0, bottom: 0 }, offset + top, offset + bottom);
+            });
         };
-
-        // 先完成不依赖宿主的局部布局，依赖宿主的分组（外贴的与让位的）再按声明顺序贴到完整占用之外
-        const later: { group: TrackGroup; members: readonly (Extent | null)[]; placements?: readonly (TrackPlacement | null)[] }[] = [];
-        for (const { group, members, first, end } of solved) {
+        const outside: Solved[] = [];
+        for (const item of solved) {
             // 整组在本行没有任何内容时不占位，避免共用音轨的分组在空行上浪费高度
-            if (members.every(member => member === null)) continue;
-            if (group.place) later.push({ group, members, placements: group.measure(members, scratch) });
-            else if (yields(first, end)) later.push({ group, members });
-            else apply(group, group.measure(members, scratch));
+            if (item.members.every(member => member === null)) continue;
+            if (item.group.outside || yields(item.first, item.end)) outside.push(item);
+            else apply(item);
         }
-        for (const { group, members, placements } of later) {
-            apply(group, placements ?? group.measure(members, scratch, extent ?? { top: 0, bottom: 0 }));
-        }
+        for (const item of outside) apply(item, extent ?? { top: 0, bottom: 0 });
         return extent;
     };
 

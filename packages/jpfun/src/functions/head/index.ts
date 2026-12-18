@@ -1,7 +1,7 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { getLayoutBounds } from "../../layout/host.js";
 
-import type { HorizontalLayoutHookContext, LineView, LayoutContext, LayoutHost, Extent, Scratch } from "../../layout/types.js";
+import type { LineView, LayoutContext, LayoutHost, Extent } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
 import { TemporalNodeBase } from "../temporal.js";
@@ -23,7 +23,6 @@ import { TextNode } from "../text/index.js";
 
 // 语法糖的预设对齐
 type SlotName = "left" | "center" | "right";
-type SideName = Exclude<SlotName, "center">;
 const FIELD_SLOT = {
     title: "center", subtitle: "center", author: "right",
     signature: "left", tempo: "left", left: "left", center: "center", right: "right",
@@ -49,54 +48,12 @@ function findLineEnd(source: string, start: number, end = source.length) {
     return start;
 }
 
-/**
- * 让一个槽的两个边界代表它在弹簧链上应占的横向范围
- *
- * 先在本区间自然求解（宽度不限，因此更窄的 hook 已固化的布局原样保留），再移动边界：
- * 侧槽的两个边界重合成一个点，center 的两个边界贴住内容的几何左右沿。
- * 整段随即固化，最终求解合并成一根刚性列，中间列的相对布局原样保留。
- * 刚性列对外取各列占用的包络，所以随后清空中间列的占用（见 clearSlot），由边界代表整槽
- */
-function layoutHeadSlot(
-    { columns, rows, start, end, X, solve }: HorizontalLayoutHookContext,
-    occupiesWidth: boolean,
-) {
-    solve(Infinity);
-
-    let left = Infinity;
-    let right = -Infinity;
-    for (let c = start + 1; c < end; c++) {
-        for (let r = 0; r < rows; r++) {
-            left = Math.min(left, X[c] - columns[c][r].WL);
-            right = Math.max(right, X[c] + columns[c][r].WR);
-        }
-    }
-
-    if (occupiesWidth && left <= right) {
-        X[start] = left;
-        X[end] = right;
-    } else X[end] = X[start];
-}
-
-/** 槽内各列不在弹簧链上占位：侧槽求解后另行排行，center 由贴住内容的边界代表 */
-function clearSlot({ columns, start, end }: HorizontalLayoutHookContext) {
-    for (let c = start + 1; c < end; c++) {
-        for (const element of columns[c]) element.WL = element.WR = element.margin_L = element.margin_R = 0;
-    }
-}
-
 /** 首边界横排时协调整块 Head 的工作表，只活到侧栏收尾 */
 interface HeadLayout {
-    /** 侧栏各主体在横排时的左右占用（相对 anchor），含更内层 hook 加上的留白，如框的内边距；以墨迹盒为键 */
-    reach: Map<object, { WL: number; WR: number }>;
+    /** 侧栏各主体在横排时的左右占用（相对 anchor），含更内层 hook 加上的留白，如框的内边距 */
+    reach: Map<TemporalNodeBase, { WL: number; WR: number }>;
     /** 侧栏各行的顶层单元及其主体；复合节点内部成员归回同一单元 */
     cells: Map<ASTNodeBase, LayoutHost[]>;
-}
-
-/** 纵向求解时三槽共享的中间量：标题首行底边与两侧整组范围 */
-interface HeadRows {
-    titleBottom: number;
-    sideExtents: Record<SideName, Extent | null>;
 }
 
 function stretch({ springConfig }: LayoutHost, side: "L" | "R") {
@@ -122,45 +79,37 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
 
     onTemporal(node: TemporalNodeBase) { this.members.push(node); }
 
-    createTracks(slot: HeadSlotNode): TrackArrangement {
-        const { name, owner } = slot;
-        const rowsOf = (scratch: Scratch) => scratch<HeadRows>(this, () => ({
-            titleBottom: 0,
-            sideExtents: { left: null, right: null },
-        }));
+    createTracks(): TrackArrangement {
+        const { slots, gap } = this.ast.owner;
         return {
             // 首边界的序号标识这一次出现：同一处源码（如宏）的多次展开各有自己的行
-            laneKey: `head/rows/${this.order}/${name}`,
+            laneKey: `head/rows/${this.order}`,
             hostIndex: null,
-            measure: (members, scratch) => {
-                // 行从上到下排列，同一遍取得标题首行底边和侧栏整组范围
-                const rows = rowsOf(scratch);
-                let top: number | undefined;
-                let bottom: number | undefined;
-                if (name === "center") rows.titleBottom = 0;
-                const placements = members.map(extent => {
-                    if (!extent) return null;
-                    const offset = bottom === void 0 ? 0 : bottom + owner.gap - extent.top;
-                    if (bottom === void 0 && name === "center") rows.titleBottom = extent.bottom;
-                    top ??= offset + extent.top;
-                    bottom = offset + extent.bottom;
-                    return { offset, extent };
+            measure(members, host) {
+                // 各槽从首个在场行的轴起向下排，空行不占高度和间距
+                let index = 0;
+                const columns = slots.map(slot => {
+                    let first: Extent | undefined;
+                    let bottom = 0;
+                    const rows = slot.rows.map(() => {
+                        const extent = members[index++];
+                        if (!extent) return null;
+                        const offset = first ? bottom + gap - extent.top : 0;
+                        first ??= extent;
+                        bottom = offset + extent.bottom;
+                        return { offset, extent };
+                    });
+                    return { rows, first, bottom, height: bottom - (first?.top ?? 0) };
                 });
-                if (name !== "center") {
-                    rows.sideExtents[name] = top === void 0 || bottom === void 0 ? null : { top, bottom };
-                }
-                return placements;
-            },
-            place: name === "center" ? undefined : (_host, _group, scratch) => {
-                const { titleBottom, sideExtents } = rowsOf(scratch);
-                const extent = sideExtents[name];
-                if (!extent) return titleBottom;
-                const { left, right } = sideExtents;
-                const leftHeight = left ? left.bottom - left.top : 0;
-                const rightHeight = right ? right.bottom - right.top : 0;
-                // 两侧共享底边；以较高侧定总高度，使它的顶部恰好贴标题底边
-                const targetBottom = titleBottom + Math.max(leftHeight, rightHeight);
-                return targetBottom - extent.bottom;
+                // 标题首行与宿主共轴；有连音线等越过时，三槽一起让到宿主下方
+                const [left, center, right] = columns;
+                const axis = host ? host.bottom - (center.first?.top ?? 0) : 0;
+                const bottom = axis + (center.first?.bottom ?? 0) + Math.max(left.height, right.height);
+                return columns.flatMap(slot => {
+                    const shift = slot === center ? axis : bottom - slot.bottom;
+                    for (const row of slot.rows) if (row) row.offset += shift;
+                    return slot.rows;
+                });
             },
         };
     }
@@ -181,6 +130,11 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
             if (hosts) hosts.push(hostOf(node));
             else data.cells.set(cell, [hostOf(node)]);
         }
+        // 三槽各锁一段、两侧铺满整行：别的 Head 落在本块的列区间里（嵌套或并列交错）时两者争同一段行宽
+        for (let c = line.columnOf(this.slots[0].start), end = line.columnOf(this.slots[2].end); c <= end; c++) {
+            const other = line.columns[c].find(({ node }) => node instanceof HeadBoundaryTemporal && node.ast.owner !== this.ast.owner);
+            if (other) throw new ErrorDiagnostic("E_HEAD_OVERLAP", "@head 不能嵌套，也不能与并列的 @head 交错", (other.node as HeadBoundaryTemporal).ast.owner.sourceSpan);
+        }
         const slots = this.slots.map(slot => ({ start: hostOf(slot.start), end: hostOf(slot.end) }));
         const [left, center, right] = slots;
         // 最外侧不受墙的推力，两个点才能落在纸面边缘
@@ -189,17 +143,26 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         // 串联弹簧的静长是两端之和、刚度由软端主导，所以只需 center 自己向两侧撑开
         stretch(center.start, "L");
         stretch(center.end, "R");
+        // 每个槽先在本区间自然求解（宽度不限，更内层已锁定的布局原样保留），再由两个边界代表整槽：
+        // 侧槽的边界重合成一点，之后另行排行；center 的边界贴住内容的几何左右沿，槽内各列随它整体移动
         this.slots.forEach((slot, index) => {
-            line.registerHorizontalLayoutHook([slot.start, slot.end], hook => {
-                layoutHeadSlot(hook, index === 1);
-                if (index !== 1) for (let c = hook.start; c <= hook.end; c++) {
-                    for (const { box, WL, WR } of hook.columns[c]) data.reach.set(box, { WL, WR });
+            const side = index !== 1;
+            line.registerHorizontalLayoutHook([slot.start, slot.end], ({ start, end, edge, lock }) => {
+                lock(Infinity, undefined, offsets => {
+                    let left = Infinity, right = -Infinity;
+                    for (let c = start + 1; c < end; c++) {
+                        left = Math.min(left, offsets[c - start] - edge(c, "L"));
+                        right = Math.max(right, offsets[c - start] + edge(c, "R"));
+                    }
+                    return side || left > right ? [0, 0] : [left, right];
+                });
+                if (!side) return;
+                for (let c = start; c <= end; c++) {
+                    for (const { node } of line.columns[c]) data.reach.set(node, { WL: edge(c, "L", node), WR: edge(c, "R", node) });
                 }
-                clearSlot(hook);
-                if (index === 1) return;
                 // 全局列求解之后侧栏各行从槽边界向内重排：不改 TimeColumn，只覆盖成员的 box.x；center 继续使用全局列坐标
-                const { start, end } = slots[index];
-                return () => this.packRows(this.ast.owner.slots[index], index === 0 ? start.box.x : end.box.x, data);
+                const { start: from, end: to } = slots[index];
+                return () => this.packRows(this.ast.owner.slots[index], index === 0 ? from.box.x : to.box.x, data);
             }, true);
         });
     }
@@ -224,7 +187,7 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
                 for (const member of members) {
                     const { x, w } = getLayoutBounds(member);
                     const anchor = member.box.x + member.box.anchor;
-                    const { WL, WR } = reach.get(member.box) ?? { WL: -Infinity, WR: -Infinity };
+                    const { WL, WR } = reach.get(member.node) ?? { WL: -Infinity, WR: -Infinity };
                     left = Math.min(left, x, anchor - WL);
                     right = Math.max(right, x + w, anchor + WR);
                 }
@@ -270,16 +233,14 @@ class HeadSlotNode extends ASTNodeBase {
 
     override timeFlowModel(ctx: LoweringContext) {
         if (this.rows.length === 0) return null;
-        const head = ctx.getTemporalNodes(this.owner.slots[0])[0] as HeadBoundaryTemporal;
-        if (this.name === "left") {
-            // 两侧的 place 读标题首行的底边：标题组先声明，它因让位而晚测量时也先于两侧定位（见 PlaceFn）；左槽为空时它本来就先于右槽
-            const center = this.owner.slots[1];
-            head.track.group(head.createTracks(center), center.rows.length);
-        }
+        const [left, center] = this.owner.slots;
+        const head = ctx.getTemporalNodes(left)[0] as HeadBoundaryTemporal;
         return {
             mode: "parallel" as const,
             children: this.rows,
-            tracks: head.createTracks(this),
+            tracks: head.createTracks(),
+            // 三槽分别合列，在同一纵向分组里各取连续的几条轨
+            memberOffset: this === left ? 0 : this === center ? left.rows.length : left.rows.length + center.rows.length,
         };
     }
 
@@ -304,10 +265,9 @@ class HeadSlotNode extends ASTNodeBase {
  * Head 布局建立在全局时序与布局协议上：
  *
  * 1. Head 是 left -> center -> right 的 sequence，保证三槽在全局列中的先后顺序；
- *    每个槽再把第一层节点作为一组 parallel Track，形成多行。三槽使用不同 laneKey
- *    独立测量行距；center 第一行的求解轴与宿主轴相同，left/right 整组在 place 阶段
- *    平移到同一个底边，较高侧的顶部贴住 center 第一行的下侧。center 的分组在两侧之前声明，
- *    两侧定位时总能读到它的测量。
+ *    每个槽内的第一层节点分轨并行，形成多行。三槽共用一个 laneKey，一次 measure
+ *    决定所有行的位置：center 首个在场行与宿主共轴，left/right 共底，较高侧的顶部
+ *    贴住标题下沿。若有附件横跨，三槽一起让到宿主下方。
  *
  *    例如 `@head(left={L1 L2 L3}, center={C1 C2}, right={R1})` 会形成：
  *
@@ -322,7 +282,7 @@ class HeadSlotNode extends ASTNodeBase {
  *    `-- right (independent parallel Tracks)
  *        `-- Track R1
  *
- *    left/right 是两组不同 Track，但最终拥有相同的包围盒底边；任一侧的行高只影响
+ *    left/right 各有自己的 Track，但最终拥有相同的包围盒底边；任一侧的行高只影响
  *    自己后续各行。槽参数的一层内容表示多行；若要让多个对象留在同一行，需再包
  *    一层 brace，如 `left={{@key(C) @meter(4,4)}}`。center 为空时，较高侧从宿主轴
  *    开始向下排列。
@@ -330,7 +290,7 @@ class HeadSlotNode extends ASTNodeBase {
  * 2. 每个槽在真实内容前后各产生一个零尺寸 Temporal。边界和每个真实 Temporal
  *    都进入全局 TimeColumn；同一时刻只有 mergeKey 相同的跨轨事件才会合列，
  *    key、meter 等默认仍各自占列，并非一个 Head 槽只有一列。Track 只表达纵向行，
- *    不取代横向列。Head 因此仍可行内使用或嵌套，box、tie 等 attachment 也沿用
+ *    不取代横向列。Head 因此仍可行内使用（不能嵌套或与并列的 Head 交错），box、tie 等 attachment 也沿用
  *    正常生命周期。
  * 3. 横向求解前，left.start 的回调把最外侧设为自由边、让 center 向两侧撑开，
  *    并为三个槽各注册一个 layoutHeadSlot。每个槽的两个边界因此代表本块在弹簧链上

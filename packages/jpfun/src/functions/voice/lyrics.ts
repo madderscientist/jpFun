@@ -1,6 +1,5 @@
 import { getLayoutBounds } from "../../layout/host.js";
 import { padSide, spanBudget, widenSpan } from "../../layout/horizontal.js";
-import { reserveSide } from "../../layout/model.js";
 import type {
     AttachmentLayoutContext,
     LineView,
@@ -278,16 +277,15 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 const view = lines[line];
                 if (tokens[i + 1] !== null) {
                     // 只扩大求解占用；视觉盒和端口不动，音符内部几何因此保持原位。
-                    view?.registerHorizontalLayoutHook([first.node, first.node], ({ columns, start, ink }) => {
-                        const element = columns[start].find(item => item.time === first.node);
-                        if (!element) return;
+                    view?.registerHorizontalLayoutHook([first.node, first.node], context => {
+                        const { start, ink } = context;
                         const lyricOffset = first.ports["lyric"].x - first.box.anchor;
                         const left = bodyWidth / 2 - lyricOffset, right = bodyWidth / 2 + lyricOffset;
-                        ink(element, "L", left + prefixWidth);
-                        ink(element, "R", right + suffix);
+                        ink(start, first.node, "L", left + prefixWidth);
+                        ink(start, first.node, "R", right + suffix);
                         if (!bodyWidth) return;
-                        padSide(element, "L", left);
-                        padSide(element, "R", right);
+                        padSide(context, start, first.node, "L", left);
+                        padSide(context, start, first.node, "R", right);
                     });
                     continue;
                 }
@@ -301,29 +299,28 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 // 跨槽词从首音符 body.left 向右延伸 rightSpan，扣去不承担的段（见 spanBudget）后按承担的段此刻的自然距离与末音右侧的自然伸展分配：
                 // 1. 词未超过自然宽度（扣去末音右侧的 margin）时，各段的占用按比例撑到分得的距离，自然间距不变；
                 // 2. 词超过自然宽度时，scale > 1 按原距离等比撑开各段，各段的自然距离恰为撑开后的距离，末音右侧保留 keep 的弹性间隙
-                view?.registerHorizontalLayoutHook([first.node, targets[end].node], input => {
-                    const { columns, start, end, fixed, gaps, distance, widen, ink } = input;
-                    const row = columns[start].findIndex(item => item.time === first.node);
-                    if (row < 0) return;
-                    const head = columns[start][row], tail = columns[end][row];
-                    ink(head, "L", leftExtent + prefixWidth);
-                    ink(head, "R", bodyWidth - leftExtent + suffix);
+                // 词尾在本轨的槽上（可能是占位）
+                const { track } = first.node;
+                view?.registerHorizontalLayoutHook([first.node, targets[end].node], context => {
+                    const { start, end, edge, mode, distance, gap, widen, reserve, ink } = context;
+                    ink(start, first.node, "L", leftExtent + prefixWidth);
+                    ink(start, first.node, "R", bodyWidth - leftExtent + suffix);
                     if (!bodyWidth) return;
-                    padSide(head, "L", leftExtent);
-                    if (fixed[end] === 1) {
+                    padSide(context, start, first.node, "L", leftExtent);
+                    if (mode(end) === "locked") {
                         // 词跨入了锁定区间（推迟到它之后），末音推不开下一列：词尾只能伸到下一列在本行的占用之前，其余由锁定之前的段承担
-                        const next = columns[end + 1][row], room = distance(end) - gaps[end + 1] - next.WL;
-                        return widenSpan(input, start, end, rightSpan - room, rightSpan - room + next.margin_L);
+                        const next = edge(end + 1, "L", track), room = distance(end) - gap(end + 1) - next;
+                        return widenSpan(context, start, end, rightSpan - room, rightSpan - room + edge(end + 1, "L", track, "natural") - next);
                     }
-                    const { need, weights, total } = spanBudget(input, rightSpan, start, end);
+                    const { need, weights, total } = spanBudget(context, rightSpan, start, end);
                     if (need <= 0) return;
-                    const natural = tail.WR + tail.margin_R, all = total + natural;
-                    const keep = Math.max(0, Math.min(tail.margin_R, need - (all - tail.margin_R)));
+                    const natural = edge(end, "R", track, "natural"), margin = natural - edge(end, "R", track), all = total + natural;
+                    const keep = Math.max(0, Math.min(margin, need - (all - margin)));
                     const scale = all > 0 ? (need + keep) / all : 0;
                     for (let c = start; c < end; c++) widen(c, weights[c - start] * scale);
                     // 词尾之外留下 keep 的弹性余量：末音右侧的自然伸展同样按 scale 撑开
                     const reach = all > 0 ? natural * scale - keep : need;
-                    reserveSide(tail, "R", reach, reach + keep);
+                    reserve(end, track, "R", reach, reach + keep);
                 });
             }
         });

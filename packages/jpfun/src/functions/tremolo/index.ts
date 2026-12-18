@@ -2,7 +2,6 @@ import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
 import { reserveHost } from "../../layout/host.js";
 import { widenSpan } from "../../layout/horizontal.js";
-import { breathOf } from "../../layout/model.js";
 import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, AttachmentRead, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -310,9 +309,8 @@ class TremoloAttachment implements LayoutAttachment {
         const { box } = hostOf(from);
         const need = box.w - box.anchor + Math.max(sizeOf(from), sizeOf(to)) * 0.84 + hostOf(to).box.anchor;
         line.registerHorizontalLayoutHook([from, to], context => {
-            const { columns, start, end } = context;
-            const head = columns[start].find(item => item.time === from), tail = columns[end].find(item => item.time === to);
-            if (head && tail) widenSpan(context, start, end, need, need + breathOf(head, "R") + breathOf(tail, "L"));
+            const { start, end, edge } = context;
+            widenSpan(context, start, end, need, need + edge(start, "R", from, "breath") + edge(end, "L", to, "breath"));
         });
     }
 

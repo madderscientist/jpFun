@@ -10,7 +10,7 @@ export * from "./functions/beam/index.js";
 export * from "./functions/box/index.js";
 export * from "./functions/br/index.js";
 export * from "./functions/dash/index.js";
-export { DivNode } from "./functions/div/index.js";
+export { claimDivLine, DivNode, divLinePortName, divLineRuns, divLineWidth } from "./functions/div/index.js";
 export * from "./functions/dot/index.js";
 export * from "./functions/dyn/index.js";
 export * from "./functions/gliss/index.js";
@@ -90,7 +90,6 @@ export {
     layoutElement,
     layoutHorizontal,
     layoutHorizontalRegion,
-    SNUG,
     solveSpring,
     type SpringSolverOptions,
 } from "./layout/model.js";
@@ -104,7 +103,8 @@ export {
     type PageStart,
 } from "./layout/page.js";
 export * from "./layout/engine.js";
-export { getLayoutBounds, liftHost, reserveHost, unionLayoutBoxes } from "./layout/host.js";
+export { adjustLayout, contentReads, getContentBounds, getEnclosingBounds, getLayoutBounds, liftHost, reserveHost, unionLayoutBoxes } from "./layout/host.js";
+export { padSide, reserveSpan } from "./layout/horizontal.js";
 export { type AttachmentPainter, type Notation, type NotationFactory } from "./layout/notation.js";
 export * from "./layout/lineBreak.js";
 export * from "./layout/path.js";

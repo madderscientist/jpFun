@@ -5,6 +5,7 @@ import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.
 import { getLayoutBounds } from "../src/layout/host.js";
 import type { AttachmentPainter, NotationFactory } from "../src/layout/notation.js";
 import { isLayoutAttachment, type HostPainter, type LayoutAttachment, type LayoutDecorationHandler, type LayoutHost } from "../src/layout/types.js";
+import { divLinePortName } from "../src/functions/div/index.js";
 import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import { lowerScore } from "../src/pipeline.js";
 import { layoutContext, nearly, recordCommands } from "./helpers.js";
@@ -302,12 +303,15 @@ test("记谱法不给主体的节点不占列也不占行：其余排版与没�
     const notation: NotationFactory = () => ({ host: node => node.kind === "text" ? null : undefined });
     const shape = (layout: DocumentLayoutResult) => ({
         hosts: layout.hosts.map(({ box: { x, y, w, h } }) => [x, y, w, h]),
-        regions: layout.attachments.map(({ kind, regions }) => [kind, regions.map(({ x, y, w, h }) => [x, y, w, h])]),
+        regions: layout.attachments.filter(({ regions }) => regions.length).map(({ kind, regions }) => [kind, regions.map(({ x, y, w, h }) => [x, y, w, h])]),
         commands: recordCommands(layout),
     });
     for (const [plain, source] of [
         ["@box({1 2}, width=60px) 3", "@box({@text(Hi) 1 2 @text(Hi)}, width=60px) 3"],
         ["@voices(@voice(1),@voice(2))", "@text(Hi) @voices(@voice(1),@voice(2))"],
+        // 零尺寸的点不经准备：尺寸增减与框的预留都不作用于它
+        ["1", "@box(@adjust(@text(Hi),dr=1px),padding=4px) 1"],
+        ["@box({1 2}, padding=4px) 3", "@box({@adjust(@text(Hi),dr=1px) 1 2}, padding=4px) 3"],
     ]) {
         const layout = layoutDocument(lowerScore(source).lowering, layoutContext, { notation });
         deepStrictEqual(shape(layout), shape(layoutDocument(lowerScore(plain).lowering, layoutContext)), source);
@@ -318,6 +322,21 @@ test("记谱法不给主体的节点不占列也不占行：其余排版与没�
     const layout = layoutDocument(lowering, layoutContext, { notation });
     const [, text, two] = lowering.columns.flat().map(node => layout.hostOf(node)!);
     deepStrictEqual([text.box.x, text.box.y, text.box.w, text.box.h], [two.box.x + two.box.anchor, two.box.y + two.box.visualAxis, 0, 0]);
+});
+test("只给坐标的减时线端口没有可接管的局部线：默认连梁照样按它们连线", () => {
+    const layout = layoutDocument(lowerScore("1/ 2/").lowering, layoutContext, {
+        notation: () => ({
+            host: node => node.kind === "note" ? {
+                prepareLayout(host, context) {
+                    square.prepareLayout(host, context);
+                    host.addon = undefined;
+                    host.ports[divLinePortName(0, "left")] = { x: 0, y: 9 };
+                    host.ports[divLinePortName(0, "right")] = { x: 10, y: 9 };
+                },
+            } : undefined,
+        }),
+    });
+    strictEqual(layout.attachments.filter(attachment => attachment.kind === "beam").flatMap(attachment => attachment.regions).length, 1);
 });
 test("只横排、不画的关系不撑框：本轮画法没有几何时它的 hook 不记墨迹，让位照旧", () => {
     const source = `@box(@voices(@voice(1),@voice(2),connect="{1-2:LongGroup}"),width=80px,stroke=0px)`;

@@ -41,32 +41,25 @@ const NO_RELATIONS: readonly Relation[] = Object.freeze([]);
 
 /** lowering 声明的微调，见 adjustLayout */
 const ADJUSTMENT = Symbol("layout.adjustment");
-/** 一次平移；scope 相同的平移出自同一次声明 */
-export interface LayoutMove extends LayoutPoint {
-    readonly scope: object;
-}
-type Adjusted = { [ADJUSTMENT]?: { resize: Sides; moves: LayoutMove[] } };
+type Adjusted = { [ADJUSTMENT]?: { resize: Sides; x: number; y: number } };
 
 /**
- * 在 lowering 中为节点或附件声明微调，多次声明累加；排版只读
- *
- * 四边（只对可见节点）增减排版尺寸：装饰排列之后、附件预留之前施加，墨迹、端口与装饰不动，
- * 横排、占用与内容边界都按新尺寸计算，邻居随之让开，框也随之包住，内缩不越过锚点与视觉轴。
- * x/y 是定位之后施加的平移，只移动绘制几何：不推开邻居，避让它的附件也不跟着让（范围查询读的是平移前的布局）。
- * 附件由读到的主体与附件派生，随它们一起移动；同一 scope（如同一个 @adjust）的平移因此只对作用域里最内层的输入生效，
- * 读到的对象已带着这个 scope 平移的附件不再重复平移。scope 缺省为本次调用独有
+ * 在 lowering 中为节点或附件声明微调，多次声明累加。四边（只对可见节点）在装饰排列之后、附件预留之前增减排版尺寸：
+ * 邻居随之让开、框随之包住，内缩不越过锚点与视觉轴，墨迹不动。x/y 在定位之后只平移绘制几何，不推开邻居；附件随读到的节点移动（见 motion.ts），
+ * 读到别的附件时看到它相对自己的平移，因此平移一个附件时，它读到的附件至少也要声明同样的平移（@adjust 的作用域里没有可见对象时平移其中全部附件）
  */
-export function adjustLayout(target: TemporalNodeBase | LayoutAttachment, delta: Partial<Sides & LayoutPoint>, scope: object = {}) {
-    const adjustment = (target as Adjusted)[ADJUSTMENT] ??= { resize: { left: 0, right: 0, top: 0, bottom: 0 }, moves: [] };
+export function adjustLayout(target: TemporalNodeBase | LayoutAttachment, delta: Partial<Sides & LayoutPoint>) {
+    const adjustment = (target as Adjusted)[ADJUSTMENT] ??= { resize: { left: 0, right: 0, top: 0, bottom: 0 }, x: 0, y: 0 };
     accumulate(adjustment.resize, delta);
-    if (delta.x || delta.y) adjustment.moves.push({ scope, x: delta.x ?? 0, y: delta.y ?? 0 });
+    adjustment.x += delta.x ?? 0;
+    adjustment.y += delta.y ?? 0;
 }
 
-const STILL: readonly LayoutMove[] = Object.freeze([]);
+const STILL: Readonly<LayoutPoint> = Object.freeze({ x: 0, y: 0 });
 
-/** 声明的全部平移 */
-export function movesOf(target: TemporalNodeBase | LayoutAttachment): readonly LayoutMove[] {
-    return (target as Adjusted)[ADJUSTMENT]?.moves ?? STILL;
+/** 声明的平移之和 */
+export function offsetOf(target: TemporalNodeBase | LayoutAttachment): Readonly<LayoutPoint> {
+    return (target as Adjusted)[ADJUSTMENT] ?? STILL;
 }
 
 /** 内容边界不含纯留白，完整占用含纯留白；两者都计入尺寸增减。每次返回新矩形 */
@@ -205,6 +198,9 @@ export function getContentBounds(context: AttachmentLayoutContext, content: Lowe
     return enclose(boxes);
 }
 
+/** 记谱法不给主体的节点（见 Notation.host）也有主体供查询：零尺寸的点，不经准备，因此不画、不装饰、不增减也不为关系预留 */
+export const ABSENT: HostPainter = Object.freeze<HostPainter>({ prepareLayout() {} });
+
 /** 本轮主体的初值：几何全部归零，修饰取自节点 */
 export function createHost(node: TemporalNodeBase, painter: HostPainter): LayoutHost {
     const host: ExtendedHost = {
@@ -232,8 +228,12 @@ export function createHost(node: TemporalNodeBase, painter: HostPainter): Layout
 export function prepareLayoutHost(host: LayoutHost, context: LayoutPrepareContext, query: LayoutContext, relations: readonly Relation[] = NO_RELATIONS, inColumn = false): number {
     const extended = host as ExtendedHost;
     if (extended[BOUNDS] !== undefined) throw new Error("Layout host is prepared twice");
-    extended[BOUNDS] = null;
     const { painter, decorations } = host;
+    if (painter === ABSENT) {
+        extended[BOUNDS] = extended[CONTENT] = measureBounds(host, false);
+        return 0;
+    }
+    extended[BOUNDS] = null;
     painter.prepareLayout(host, context); // 计算大小等 layout 需要的参数
 
     // 画法可能已把修饰转交给成员，因此在 prepareLayout 之后读取

@@ -20,13 +20,14 @@ export function divLinePortName(level: number, edge: "left" | "right"): string {
 }
 
 interface DivLinePort extends LayoutPoint {
-    /** 当前 layout 中该级局部线的接管状态，由平移后的端口副本共享 */
-    state: { claimed: boolean };
+    /** 当前 layout 中该级局部线的接管状态，由平移后的端口副本共享；只给坐标的端口没有可接管的局部线 */
+    state?: { claimed: boolean };
 }
 
+/** 连线的一方接管这一级的局部线，div 不再独立画它 */
 export function claimDivLine(host: LayoutHost, level: number) {
-    const port = host.ports[divLinePortName(level, "left")] as DivLinePort | undefined;
-    if (port) port.state.claimed = true;
+    const state = (host.ports[divLinePortName(level, "left")] as DivLinePort | undefined)?.state;
+    if (state) state.claimed = true;
 }
 
 /** 接管绘制的函数必须用同一条公式，否则同一条减时线会因为谁画而粗细不一 */
@@ -180,8 +181,7 @@ export class DivNode extends ASTFunctionNode {
                 const w = lineRight - lineLeft;
                 const top = host.box.y + firstLine - strokeWidth / 2;
                 for (let i = 0; i < count; i++) {
-                    const leftPort = host.ports[divLinePortName(i, "left")] as DivLinePort;
-                    if (leftPort.state.claimed) continue;
+                    if ((host.ports[divLinePortName(i, "left")] as DivLinePort).state!.claimed) continue;
                     painter.drawRect(x, top + i * lineGap, w, strokeWidth, { fill: "#000" });
                 }
             },

@@ -1,40 +1,32 @@
 import type { Track } from "../lowering/track.js";
 import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../functions/temporal.js";
 import { localBounds } from "./host.js";
-import { breathOf, layoutElement, layoutHorizontal, reserveSide, type HorizontalLayoutOptions } from "./model.js";
+import { layoutElement, layoutHorizontal, type HorizontalHookEntry } from "./model.js";
 import type { AttachmentPainter } from "./notation.js";
-import type { HorizontalLayoutHook, HorizontalLayoutHookContext, HorizontalSolver, LayoutContext, LayoutElement, LayoutHost, LineView } from "./types.js";
+import type { HorizontalLayoutHook, HorizontalLayoutHookContext, HorizontalSolver, LayoutContext, LayoutHost, LineView } from "./types.js";
 
 /**
- * 本域横向准备的登记窗口，准备期间本域各行共用一个，只有这时接受横向约束：source 是正在准备的附件（主体准备时为 null），
- * 它画在这一行时，登记的 hook 记下的墨迹归它；painterOn 见同名导出
+ * 一个域横向准备的登记窗口，本域各行共用：只在横向准备期间打开（source 不是 undefined），这时才接受横向约束。
+ * source 是正在准备的附件（主体准备时为 null），它画在这一行时登记的 hook 记下的墨迹归它；painterOn 给出附件本轮画在某一行的画法
  */
-const OPEN = Symbol("layout.open");
-interface Window {
-    source: object | null;
-    readonly painterOn: (attachment: object, line: number) => AttachmentPainter | undefined;
-}
-type GatedView = LineView & { [OPEN]?: Window };
-
-/** 横向准备期间：附件本轮画在这一行时的画法；不画的、已知在这一行没有段的为 undefined，还不知道在哪些行有段时照样给出 */
-export function painterOn(view: LineView, attachment: object) {
-    const window = (view as GatedView)[OPEN];
-    if (!window) throw new Error("Attachment painters are only known during horizontal preparation");
-    return window.painterOn(attachment, view.index);
+export interface HorizontalWindow {
+    source?: object | null;
+    painterOn?: (attachment: object, line: number) => AttachmentPainter | undefined;
 }
 
 /**
  * 为一行的列建立横向视图：拓扑只取决于列与轨，主体准备之前就已确定；
- * 主体与附件只在本域的横向准备（prepareHorizontal）中注册约束，调用 layout 时才创建输入、执行 hook 并用 solver（缺省弹簧）求解
+ * 主体与附件只在本域的横向准备（prepareHorizontal）中经 window 登记约束，调用 layout 时才创建输入、执行 hook 并用 solver（缺省弹簧）求解
  * rowOf 把轨归入它所在的行，同一行的轨互相避让；compact 只清零本轮自然间隙，保留时值和弹簧配置；局部列顺序由调用方提供
  */
 export function prepareHorizontalLine(
     columns: readonly (readonly LayoutHost[])[],
     index: number,
     rowOf: (track: Track) => Track,
+    window: HorizontalWindow,
     compact = false,
 ) {
-    const hooks: NonNullable<HorizontalLayoutOptions["hooks"]>[number][] = [];
+    const hooks: HorizontalHookEntry[] = [];
     const columnIndex = new Map<TemporalNodeBase, number>();
     const trackRuns = new Map<Track, LayoutHost[]>();
     let trackIndex: Map<TemporalNodeBase, number> | undefined;
@@ -47,9 +39,12 @@ export function prepareHorizontalLine(
             else trackRuns.set(host.node.track, [host]);
         }
     }
+    const opened = () => {
+        if (window.source === undefined) throw new Error("Horizontal layout constraints and attachment painters are only available during horizontal preparation");
+        return window;
+    };
 
-    const view: GatedView = {
-        [OPEN]: undefined,
+    const view: LineView = {
         index,
         columns,
         trackRuns,
@@ -64,23 +59,20 @@ export function prepareHorizontalLine(
             return trackIndex.get(node) ?? -1;
         },
         registerHorizontalLayoutHook(range, hook, locks) {
-            const window = view[OPEN];
-            if (!window) throw new Error("Horizontal layout constraints must be registered during horizontal preparation");
+            const { source, painterOn } = opened();
             const start = columnIndex.get(range[0]);
             const end = columnIndex.get(range[1]);
             if (start === void 0 || end === void 0) return;
-            const { source } = window;
-            const ink = source && window.painterOn(source, index) ? (element: LayoutElement, side: "L" | "R", extent: number) => markInk(element, side, extent, source) : undefined;
-            hooks.push({ start: Math.min(start, end), end: Math.max(start, end), hook, ink, locks });
+            hooks.push({ start: Math.min(start, end), end: Math.max(start, end), hook, locks, source: source && painterOn?.(source, index) && source });
         },
-
+        painterOf: attachment => opened().painterOn?.(attachment, index),
     };
     return {
         view,
         layout(limit: number, solver?: HorizontalSolver, fillMinRatio?: number) {
             // 纯留白只推开本轨的邻居：元素先取内容占用，补齐缺轨占位之后由最先执行的 hook 换成完整范围，占位的自然间距因此只看内容
-            const spaced: [LayoutElement, number, number][] = [];
-            const elements = columns.map(column => column.map(host => {
+            const spaced: [TemporalNodeBase, number, number, number][] = [];
+            const elements = columns.map((column, c) => column.map(host => {
                 const element = layoutElement(host.springConfig, host.box, host.node);
                 // compact 的元素没有弹性余量（见 breathOf），时值与其余弹簧参数照旧
                 if (compact) {
@@ -92,25 +84,21 @@ export function prepareHorizontalLine(
                 const full = localBounds(host);
                 element.WL = anchor - content.x;
                 element.WR = content.x + content.w - anchor;
-                if (full.x !== content.x || full.w !== content.w) spaced.push([element, anchor - full.x, full.x + full.w - anchor]);
+                if (full.x !== content.x || full.w !== content.w) spaced.push([host.node, c, anchor - full.x, full.x + full.w - anchor]);
                 return element;
             }));
-            const space: HorizontalLayoutHook = () => {
-                for (const [element, left, right] of spaced) {
-                    padSide(element, "L", left);
-                    padSide(element, "R", right);
+            const space: HorizontalLayoutHook = context => {
+                for (const [node, c, left, right] of spaced) {
+                    padSide(context, c, node, "L", left);
+                    padSide(context, c, node, "R", right);
                 }
             };
-            const gaps = new Float64Array(columns.length + 1);
-            const result = layoutHorizontal(elements, limit, {
+            return layoutHorizontal(elements, limit, {
                 solver,
                 hooks: spaced.length ? [{ start: 0, end: 0, hook: space }, ...hooks] : hooks,
-                gaps,
                 fillMinRatio,
                 rowOf,
             });
-            // 与左右墙的间隔属于这一行，自然排版的块也要算进去
-            return Object.assign(elements, { extra: result.extra, groupOf: result.groupOf, finish: result.finish, walls: { left: gaps[0], right: gaps[columns.length] } });
         },
     };
 }
@@ -118,17 +106,18 @@ export function prepareHorizontalLine(
 /**
  * 一个域的横向准备：先主体，再按登记顺序的附件（attachment 是 lowering 里的身份，painter 是本轮画法；views 是按行号索引的本域行）。
  * 横向约束只能在这期间登记：先于它的读集只读结构与已备主体的测量；登记的 hook 在求解时按区间先后执行、写入约束，之后的收尾与几何不再改变求解的输入。
- * 附件登记的 hook 记下的墨迹归 attachment，只记在它画到的行上（见 painterOn）
+ * 附件登记的 hook 记下的墨迹归 attachment，只记在它画到的行上
  */
 export function prepareHorizontal(
+    window: HorizontalWindow,
     lines: readonly LineView[],
     views: readonly LineView[],
     context: LayoutContext,
     attachments: Iterable<{ readonly attachment: object; readonly painter: AttachmentPainter }>,
-    painterOn: Window["painterOn"],
+    painterOn: NonNullable<HorizontalWindow["painterOn"]>,
 ) {
-    const window: Window = { source: null, painterOn };
-    for (const view of lines as readonly GatedView[]) view[OPEN] = window;
+    window.painterOn = painterOn;
+    window.source = null;
     try {
         for (const view of lines) for (const column of view.columns) for (const host of column) host.painter.prepareHorizontal?.(host, view, context);
         for (const { attachment, painter } of attachments) {
@@ -136,44 +125,21 @@ export function prepareHorizontal(
             painter.prepareHorizontal!(views, context);
         }
     } finally {
-        for (const view of lines as readonly GatedView[]) view[OPEN] = undefined;
+        window.source = undefined;
     }
 }
 
-/** 一侧的墨迹伸到 extent，并在它之外留出元素自己的弹性余量（如纯留白、框线、歌词） */
-export function padSide(el: LayoutElement, side: "L" | "R", extent: number) {
-    reserveSide(el, side, extent, extent + breathOf(el, side));
-}
-
-/**
- * hook 记在元素一侧的墨迹（见 HorizontalLayoutHookContext.ink）：只记在画它的真实锚点上，读者按锚点间的距离投影，
- * 不随刚性区间转记；source 是 lowering 的附件身份
- */
-const INK = Symbol("layout.ink");
-interface Ink {
-    readonly source: object;
-    readonly side: "L" | "R";
-    readonly extent: number;
-}
-type Inked = LayoutElement & { [INK]?: Ink[] };
-
-function markInk(el: LayoutElement, side: "L" | "R", extent: number, source: object) {
-    ((el as Inked)[INK] ??= []).push({ source, side, extent });
-}
-
-/** 作用域 scope 里的附件记在元素一侧的墨迹最远到哪里，没有时为 -Infinity */
-export function inkOf(el: LayoutElement, side: "L" | "R", scope: ReadonlySet<object>) {
-    let extent = -Infinity;
-    for (const ink of (el as Inked)[INK] ?? []) if (ink.side === side && scope.has(ink.source)) extent = Math.max(extent, ink.extent);
-    return extent;
+/** 节点一侧的墨迹伸到 extent，并在它之外留出元素自己的弹性余量（如纯留白、框线、歌词） */
+export function padSide(context: HorizontalLayoutHookContext, column: number, node: TemporalNodeBase, side: "L" | "R", extent: number) {
+    context.reserve(column, node, side, extent, extent + context.edge(column, side, node, "breath"));
 }
 
 /** 跨轨的图形在一列一侧是一道连续的墙：root 子树里的各轨（含占位）都为它让出 extent，只是让位，不加弹性余量 */
-export function reserveTree(column: readonly LayoutElement[], root: Track, side: "L" | "R", extent: number) {
-    for (const element of column) {
-        for (let track: Track | null = element.time.track; track; track = track.parent) {
-            if (track !== root) continue;
-            reserveSide(element, side, extent);
+export function reserveTree(context: HorizontalLayoutHookContext, line: LineView, column: number, root: Track, side: "L" | "R", extent: number) {
+    for (const track of line.trackRuns.keys()) {
+        for (let t: Track | null = track; t; t = t.parent) {
+            if (t !== root) continue;
+            context.reserve(column, track, side, extent);
             break;
         }
     }
@@ -184,14 +150,14 @@ export function reserveTree(column: readonly LayoutElement[], root: Track, side:
  * 全是紧排时才由紧排的段承担（只兑现实宽）。不承担的段扣去此刻的距离，need 是承担的段合计至少要多远；
  * weights 是承担的段此刻的自然距离（见 HorizontalLayoutHookContext.distance），供按比例分配，first 是首个承担的段（没有时为 -1）
  */
-export function spanBudget({ fixed, distance }: HorizontalLayoutHookContext, need: number, from: number, to: number) {
+export function spanBudget({ mode, distance }: HorizontalLayoutHookContext, need: number, from: number, to: number) {
     const weights = new Float64Array(to - from);
     let free = false;
-    for (let c = from; c < to && !free; c++) free = !fixed[c];
+    for (let c = from; c < to && !free; c++) free = mode(c) === "free";
     let total = 0, first = -1;
     for (let c = from; c < to; c++) {
-        const d = distance(c, true);
-        if (fixed[c] === 1 || free && fixed[c]) need -= d;
+        const d = distance(c, true), state = mode(c);
+        if (state === "locked" || free && state === "snug") need -= d;
         else {
             if (first < 0) first = c;
             total += weights[c - from] = d;
@@ -205,14 +171,13 @@ export function spanBudget({ fixed, distance }: HorizontalLayoutHookContext, nee
  * 实宽按同样的占比；都没有自然距离时整段交给首个承担的段。分得的不超过已有距离的段不受影响
  */
 export function widenSpan(context: HorizontalLayoutHookContext, from: number, to: number, hard: number, natural = hard) {
-    const { widen } = context;
     const { need, weights, total, first } = spanBudget(context, natural, from, to);
     if (need <= 0 || first < 0) return;
     const ratio = Math.max(0, need - natural + hard) / need;
-    if (total <= 0) return widen(first, need * ratio, need);
+    if (total <= 0) return context.widen(first, need * ratio, need);
     for (let c = from; c < to; c++) {
         const share = need * weights[c - from] / total;
-        if (share > 0) widen(c, share * ratio, share);
+        if (share > 0) context.widen(c, share * ratio, share);
     }
 }
 
@@ -224,20 +189,15 @@ export function widenSpan(context: HorizontalLayoutHookContext, from: number, to
 export function reserveSpan(line: LineView, from: TemporalNodeBase, to: TemporalNodeBase, { left = 0, right = 0, width = 0 }) {
     if (left <= 0 && right <= 0 && width <= 0) return;
     line.registerHorizontalLayoutHook([from, to], context => {
-        const { columns, start, end, ink } = context;
-        const row = columns[start].findIndex(element => element.time.track === from.track);
-        if (row < 0) return;
-        const own = (column: number, node: TemporalNodeBase) => columns[column].find(element => element.time === node) ?? columns[column][row];
+        const { start, end } = context;
         const reach = start === end ? Math.max(right, width - left) : right;
         if (left > 0) {
-            const head = own(start, from);
-            padSide(head, "L", left);
-            ink(head, "L", left);
+            padSide(context, start, from, "L", left);
+            context.ink(start, from, "L", left);
         }
         if (reach > 0) {
-            const tail = own(end, to);
-            padSide(tail, "R", reach);
-            ink(tail, "R", reach);
+            padSide(context, end, to, "R", reach);
+            context.ink(end, to, "R", reach);
         }
         if (start < end) widenSpan(context, start, end, width - left - right);
     });

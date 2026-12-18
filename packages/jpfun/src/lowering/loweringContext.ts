@@ -249,22 +249,17 @@ export class LoweringContext {
                 } break;
                 case "parallel": {
                     // 具体函数只声明音轨复用方式和纵向排列策略
-                    const spec = model.tracks;
-                    const children = model.children;
-                    const hostIndex = spec.hostIndex === void 0 ? 0 : spec.hostIndex;
-                    const group = track.group(
-                        spec,
-                        hostIndex === null ? children.length : children.length - 1,
-                    );
+                    const { tracks: spec, children, memberOffset = 0 } = model;
+                    const { hostIndex = 0 } = spec;
+                    const count = hostIndex === null ? children.length : children.length - 1;
+                    const group = track.group(spec, memberOffset + count);
 
                     const branches: TimeColumn[][] = [];
                     const ends: Fraction[] = [];
-                    for (let i = 0; i < children.length; i++) {
+                    for (let i = 0, member = memberOffset; i < children.length; i++) {
                         const c = children[i];
                         // 宿主成员就地留在当前轨，其余成员按书写顺序拿分支音轨
-                        const branchTrack = i === hostIndex
-                            ? track
-                            : group.members[hostIndex === null || i < hostIndex ? i : i - 1];
+                        const branchTrack = i === hostIndex ? track : group.members[member++];
                         // 每个分支从头开始
                         const branchTime = timeOffset.clone();
                         const branch = this.trackedEvents(c, branchTime, branchTrack);

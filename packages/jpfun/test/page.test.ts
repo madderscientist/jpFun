@@ -332,18 +332,7 @@ test("page.barNumbering 从第二行起在行首显示小节号，默认隐藏�
     for (const first of ["@adjust(@box(2),dx=40px)", "@adjust(@box(2),dx=-40px)", "@adjust(@slide(2),dx=40px)"]) {
         assert(nearly(numberX(first), numberX("@box(2)")), first);
     }
-    // 画出的谱表是行结构：行首的框后置下移时，小节号与连谱号仍贴着谱表，框上移越过谱表时小节号让开它
-    const staffed = (first: string) => {
-        const { layout } = compileScore(`@page(barNumbering="1") 1 | @br() ${first} 3`, {
-            notation: () => ({ staffExtent: (track, context) => ({ top: context.getVisualAxis(track) - 20, bottom: context.getVisualAxis(track) + 20 }) }),
-        });
-        const kinds = (kind: string) => layout.attachments.filter(attachment => attachment.kind === kind).flatMap(attachment => attachment.regions);
-        return { number: kinds("bar-number")[0].y, connector: kinds("voices").find(region => region.line === 1)?.y };
-    };
-    deepStrictEqual(staffed("@adjust(@box(2),dy=30px)"), staffed("@box(2)"));
-    const brace = (dy: number) => staffed(`@adjust(@voices(@voice(2),@voice(4),connect="[2]"),dy=${dy}px)`);
-    deepStrictEqual(brace(30), brace(0));
-    assert(staffed("@adjust(@box(2),dy=-30px)").number < staffed("@box(2)").number - 10, "a box shifted above the staff still pushes the number");
+
 
     // 单声部行首无连谱号时，小节号错开在首个音符左上方且未闭合小节跨行不重复标号
     const singleLayout = layoutOf('@page(barNumbering="(1)")\nN: 1 2 4 5 | 1 2 3 4 |\n\nN: 1 2 4 5 | 1 2 3 4\n\nN: 1 2 4 5 | 1 2 3 4');

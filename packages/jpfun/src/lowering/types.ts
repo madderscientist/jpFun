@@ -57,8 +57,8 @@ export interface LoweringGroup {
  * 当父节点展开子节点时，时间指针如何推进：
  * - sequence: 子节点串行，后一个子节点从前一个子节点结束位置开始
  * - parallel: 子节点并行，所有子节点都从同一个时间点开始，父节点结束时间取最大值，
- *   并且要额外声明分轨与纵向排列方式
+ *   并且要额外声明分轨与纵向排列方式。memberOffset 指定本次分支从分组的第几条轨开始取，缺省为 0
  */
 export type TimeFlowModel =
     | { mode: "sequence"; children: ASTNodeBase[] }
-    | { mode: "parallel"; children: ASTNodeBase[]; tracks: TrackArrangement };
+    | { mode: "parallel"; children: ASTNodeBase[]; tracks: TrackArrangement; memberOffset?: number };

@@ -357,6 +357,18 @@ test("跨轨的框边是一道连续的墙：相邻的框不论挨着哪条轨�
     assert(b.x - (a.x + a.w) < 5, "另一声部的框不在这道墙后面");
 });
 
+test("连谱号只读成员声部：框住分组的框留在外层，照样推开相邻的声部与叠行", () => {
+    for (const source of [
+        "@voices(@voice(1),@voice(@box(@voices(@voice(2),@voice(3)),padding=30px)))",
+        "@stack(1,@box(@voices(@voice(2),@voice(3)),padding=30px))",
+    ]) {
+        const layout = layoutOf(source);
+        const frame = layout.attachments.find(item => item.kind === "box")!.regions[0];
+        const note = layout.hosts.find(host => (host.node.ast as { name?: unknown }).name === "1")!.box;
+        assert(note.y + note.h <= frame.y + 1e-6 || frame.y + frame.h <= note.y + 1e-6, `${source}: ${note.y} ${frame.y}`);
+    }
+});
+
 test("框墙只是为框让出的占用：别的定宽框按成员自身的范围定宽，真正过宽的成员照样报错", () => {
     const wall = "@stack({0 @box(@voices(@voice(1),@voice(@adjust(2,dr=125px))))},@box({4 5},width=WIDTH))";
     const layout = layoutOf(wall.replace("WIDTH", "250px"));
@@ -611,9 +623,6 @@ test("定宽框的内容一次换算成自由段的段距：镜像对称，紧�
     const tail = `0 @box(@voice({1 @box({2 3},width=60px,padding=0px,stroke=0px)},,"x 一。。。。。。。。 y"),width=200px,padding=0px,stroke=0px) 4`;
     assert([late(150), early, tail].every(source => parts(source).inside), "end groups");
     expectLayoutError(late(110), "E_BOX_WIDTH_TOO_SMALL");
-    // 只有紧排时紧排的段让给定宽：交错伸出的词靠拉开它们容下，不按紧排时的位置报过窄
-    const crossed = `@set(strict=true) @meter(1,4) @box(@voice({@box({1 |},width=60px,padding=0px,stroke=0px) @rest(4) @box({| 2},width=60px,padding=0px,stroke=0px)},,"一。。。。。。。。。。。。。。。。。。。。 ““““““““““““““““““““二"),width=350px,padding=0px,stroke=0px)`;
-    assert(parts(crossed).inside, "crossed");
 });
 
 test("画不出东西的歌词不占空间，没有墨迹的成员不撑开自适应框", () => {

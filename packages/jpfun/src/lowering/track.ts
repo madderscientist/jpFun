@@ -1,5 +1,3 @@
-import type { Scratch } from "../layout/types.js";
-
 /**
  * 纵向占用的上下沿；相对某条基线时约定 top <= 0 <= bottom
  */
@@ -8,7 +6,7 @@ export interface Extent {
     bottom: number;
 }
 
-/** measure 给出的单个成员的局部位置 */
+/** measure 给出的单个成员相对宿主的位置 */
 export interface TrackPlacement {
     /**
      * 成员在本行实际占用的范围
@@ -20,29 +18,18 @@ export interface TrackPlacement {
 }
 
 /**
- * 测量一组成员在分组局部坐标中的位置
+ * 计算一组成员相对宿主基线的位置
  *
  * 间距属于声明分组的函数自己（如 stack、voices 的 gap 参数），引擎不提供
  *
  * @param members 每个成员的完整子树占用；null 表示该成员本行没有任何内容
- * @param scratch 本轮排版的暂存，供 measure 与 place 之间传递中间量
- * @param host    没有 place 的分组缺省落在宿主轴上；宿主行的内容与分组同时出现（如贯穿整行的谱表、越过分组的连线）时给出宿主行的完整占用，
- *                成员应排在它之外，不理会它就是选择照旧重叠
+ * @param host    居中时省略；外贴（outside）或因相交而让位时给出宿主的完整占用，成员应排在它之外
  * @returns       与 members 等长；null 表示该成员本行不占位
  */
 export type MeasureFn = (
     members: readonly (Extent | null)[],
-    scratch: Scratch,
     host?: Extent,
 ) => readonly (TrackPlacement | null)[];
-
-/**
- * 宿主与分组都完成测量后，决定整个分组相对宿主基线的偏移
- *
- * 声明了 place 的分组先测量成员，再按声明顺序与让位的分组一起贴到宿主之外；让位的分组到这时才测量。
- * 因此调用时先声明的分组都已测量并定位，后声明的不一定：经 scratch 读别的分组的测量结果时，那个分组须先声明
- */
-export type PlaceFn = (host: Extent, group: Extent, scratch: Scratch) => number;
 
 /**
  * parallel 节点的分轨与纵向排列声明
@@ -62,14 +49,13 @@ export interface TrackArrangement {
      */
     hostIndex?: number | null;
     /**
-     * 成员是宿主分部里的临时声部，与宿主同属一个分部（stack 设 true），在某一行缺席时不占位，measure 对它返回 null；
-     * 缺省各成分部，分部在分组出现的行上都占位，measure 给缺席的成员一个空槽（如 voices）
+     * 成员是宿主分部里的临时声部（stack 设 true），缺席时落回宿主；
+     * 缺省各成分部，measure 可给缺席的成员保留空槽（如 voices）
      */
     samePart?: boolean;
-    /** 成员在分组局部坐标中怎么排列 */
+    /** 总是贴在宿主的完整占用之外（stack）；缺省居中，只有与宿主相交时才让位（voices） */
+    outside?: true;
     measure: MeasureFn;
-    /** 需要完整宿主占用才能定位时声明；缺省表示分组直接落在宿主基线上 */
-    place?: PlaceFn;
 }
 
 /** 一组由同一个 parallel 函数派生出来的分支音轨 */
@@ -78,7 +64,7 @@ export interface TrackGroup {
     /** 只含分支音轨，不含宿主；顺序即书写顺序 */
     readonly members: Track[];
     readonly measure: MeasureFn;
-    readonly place?: PlaceFn;
+    readonly outside?: true;
 }
 
 /**
@@ -128,7 +114,7 @@ export class Track {
     group(spec: TrackArrangement, count: number): TrackGroup {
         let group = this.groups.find(group => group.laneKey === spec.laneKey);
         if (!group) {
-            group = { laneKey: spec.laneKey, members: [], measure: spec.measure, place: spec.place };
+            group = { laneKey: spec.laneKey, members: [], measure: spec.measure, outside: spec.outside };
             if (count > 0) this.groups.push(group);
         }
         // 分部归属随首批成员定下，扩充时沿用

@@ -68,7 +68,7 @@ class BarNumberAttachment implements LayoutAttachment {
 
     /**
      * 落在整行之上，读各个整行（谱身可能由其中的记谱法附件画出）、行首列各声部的参照主体与只挂在行首列上的附件；
-     * 还读行结构，横向固定在页边：行首的主体或框后置平移时，小节号按最终位置重测，不跟着离开页边
+     * 还读行结构，横向固定在页边：行首的主体或框后置横移时，小节号不跟着离开页边
      */
     reads(lines: readonly LineView[], context: LayoutContext) {
         const starts = this.startsOf(lines, context);

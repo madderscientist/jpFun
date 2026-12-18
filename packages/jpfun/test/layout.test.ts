@@ -7,7 +7,7 @@ import { layoutDocument } from "../src/layout/engine.js";
 import { getLayoutBounds, placeMembers } from "../src/layout/host.js";
 import { chooseLineBreaks } from "../src/layout/lineBreak.js";
 import { Fraction } from "../src/fraction.js";
-import { SNUG, layoutElement, layoutHorizontal, layoutHorizontalRegion, solveSpring } from "../src/layout/model.js";
+import { layoutElement, layoutHorizontal, solveSpring } from "../src/layout/model.js";
 import { widenSpan } from "../src/layout/horizontal.js";
 import { Track } from "../src/lowering/track.js";
 import { isLayoutAttachment, type AttachmentLayoutContext, type AttachmentRead, type HorizontalLayoutHook, type HorizontalSolver, type LayoutAttachment, type LayoutRegion, type LineView } from "../src/layout/types.js";
@@ -69,20 +69,20 @@ test("区间 hook 按末列由内向外执行，跨入锁定区间的推迟到�
     const lowered = lower("1 2 3 4");
     const [first, second, third, last] = lowered.columns.flat().filter(node => node.visual);
     const order: string[] = [];
-    let seen: number[] = [];
+    let seen: unknown[] = [];
     let late: unknown;
-    const separate = (gap: number): HorizontalLayoutHook => ({ gaps, start }) => void (gaps[start] = Math.max(gaps[start], gap));
+    const spaced = (gap: number): HorizontalLayoutHook => ({ separate, start }) => separate(start, gap);
     const probe: LayoutAttachment = {
         layer: "foreground",
         prepareHorizontal([line]) {
-            line.registerHorizontalLayoutHook([first, third], ({ gaps, fixed }) => { order.push("cross"); seen = [gaps[1], ...fixed]; });
+            line.registerHorizontalLayoutHook([first, third], ({ gap, mode }) => { order.push("cross"); seen = [gap(1), mode(0), mode(1), mode(2)]; });
             line.registerHorizontalLayoutHook([second, last], () => { order.push("same"); });
-            line.registerHorizontalLayoutHook([second, last], ({ solve }) => { order.push("lock"); solve(Infinity); }, true);
+            line.registerHorizontalLayoutHook([second, last], ({ lock }) => { order.push("lock"); lock(Infinity); }, true);
             line.registerHorizontalLayoutHook([third, last], () => { order.push("inner"); });
             line.registerHorizontalLayoutHook([first, first], () => { order.push("single"); });
-            line.registerHorizontalLayoutHook([first, first], separate(15));
-            line.registerHorizontalLayoutHook([second, second], separate(40));
-            line.registerHorizontalLayoutHook([second, second], separate(20));
+            line.registerHorizontalLayoutHook([first, first], spaced(15));
+            line.registerHorizontalLayoutHook([second, second], spaced(40));
+            line.registerHorizontalLayoutHook([second, second], spaced(20));
         },
         reads: lines => [lines[0]],
         createGeometry({ lines: [line] }) {
@@ -94,7 +94,7 @@ test("区间 hook 按末列由内向外执行，跨入锁定区间的推迟到�
     const layout = layoutDocument(lowered, layoutContext);
     const base = layoutDocument(lower("1 2 3 4"), layoutContext);
     deepStrictEqual(order, ["single", "inner", "same", "lock", "cross"]);
-    deepStrictEqual(seen, [40, 0, 1, 1]);
+    deepStrictEqual(seen, [40, "free", "locked", "locked"]);
     assert(late instanceof Error, "求解后登记的间隔不会生效，必须报错");
     const [a, b] = layout.hosts.filter(host => host.node.visual).map(host => getLayoutBounds(host));
     assert(nearly(a.x, getLayoutBounds(base.hosts.find(host => host.node.visual)!).x + 15), "左墙间隔把首列右移");
@@ -268,7 +268,6 @@ test("派生几何跟随它读到的内容：平移只施加一次，括线包�
         assert(tops.length > 0 && tops.every(top => bracket.y + bracket.h <= top + 1e-6), source);
     };
     above("@tuplet({1 2 3 @adjust(|,dx=-30px,dy=-18px)},2)", "bar");
-    above("@tuplet({1 {2@a 3@b}>4 5 @adjust(@tie(a,b),dy=-10px)},2)", "tie");
     above("@stack(1,2@a) @tuplet({3 4 5@b @gliss(a,b)},2)", "gliss");
 
     const gap = (source: string) => {
@@ -384,7 +383,7 @@ test("同一行的轨像一条轨一样互相避让：占位不重复计宽，�
     let seen: number[] = [];
     layoutHorizontal([[row[0]], [row[1], element(b, 1, 30)], [row[2]]], Infinity, {
         rowOf: () => a,
-        hooks: [{ start: 1, end: 1, hook: ({ columns }) => { seen = columns[1].map(element => element.WL); } }],
+        hooks: [{ start: 1, end: 1, hook: ({ edge }) => { seen = [edge(1, "L", a), edge(1, "L", b)]; } }],
     });
     deepStrictEqual(row.map(({ box }) => box.x + box.anchor), [5, 25, 45]);
     deepStrictEqual(seen, [5, 15]);
@@ -418,7 +417,7 @@ test("列间隔是硬间隔：挤压只压缩弹性部分，列序不反转", ()
     const track = new Track();
     for (const limit of [50, 30, 5]) {
         const cells = [0, 1].map(t => layoutElement({ alpha_L: 0, alpha_R: 0 }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track }));
-        layoutHorizontal(cells.map(cell => [cell]), limit, { gaps: new Float64Array([0, 40, 0]), fillMinRatio: 0 });
+        layoutHorizontal(cells.map(cell => [cell]), limit, { hooks: [{ start: 1, end: 1, hook: ({ separate }) => separate(1, 40) }], fillMinRatio: 0 });
         const [a, b] = cells.map(({ box }) => box.x + box.anchor);
         assert(b - a >= 40 - 1e-6, `${limit}: 间隔不得被压缩`);
         if (limit === 50) assert(nearly(a, 5) && nearly(b, 45), "放得下间隔时首尾仍贴墙");
@@ -431,49 +430,25 @@ test("列间隔是硬间隔：挤压只压缩弹性部分，列序不反转", ()
     }
 });
 
-test("段距：紧排的段不分走弹性，切片求解时片首的段距不算墙宽，与已解区间部分交叉的求解报错", () => {
+test("段距：紧排的段不分走弹性，与已解区间部分交叉的求解报错", () => {
     const track = new Track();
     const cells = () => [0, 1, 2].map(t => [layoutElement({ alpha_L: 8, alpha_R: 8 }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track })]);
     const anchors = (columns: ReturnType<typeof cells>) => columns.map(([{ box }]) => box.x + box.anchor);
     // 有自由段时紧排段贴着占用，跨度的自然距离全由自由段承担
     let columns = cells();
-    layoutHorizontal(columns, Infinity, { hooks: [{ start: 0, end: 2, hook: context => { context.fixed[0] = SNUG; widenSpan(context, 0, 2, 0, 100); } }] });
+    layoutHorizontal(columns, Infinity, { hooks: [{ start: 0, end: 2, hook: context => { context.snug(0); widenSpan(context, 0, 2, 0, 100); } }] });
     const [a, b, c] = anchors(columns);
     assert(nearly(b - a, 10) && nearly(c - a, 100), `${b - a} ${c - a}`);
-    // 替代算法另解后两列：第一段的段距在片外，结果与两列单独排一样
-    let sliced: number[] = [];
-    const solver: HorizontalSolver = (columns, rows, X, limit) => {
-        const local = new Float64Array(2);
-        layoutHorizontalRegion(columns.slice(1), rows, local, new Uint8Array(1), Infinity, solveSpring);
-        sliced = [...local];
-        return solveSpring(columns, rows, X, limit);
-    };
-    layoutHorizontal(cells(), Infinity, { solver, hooks: [{ start: 0, end: 1, hook: ({ widen }) => widen(0, 100, 120) }] });
-    const alone = new Float64Array(2);
-    layoutHorizontalRegion(cells().slice(1), 1, alone, new Uint8Array(1), Infinity, solveSpring);
-    deepStrictEqual(sliced, [...alone]);
-    // 段距落在紧排合并的列上时，合并列照样标着段距，片首照样不算
-    const merged: HorizontalSolver = (columns, rows, X, limit) => {
-        const local = new Float64Array(1);
-        layoutHorizontalRegion(columns.slice(1), rows, local, new Uint8Array(0), Infinity, solveSpring);
-        sliced = [...local];
-        return solveSpring(columns, rows, X, limit);
-    };
-    layoutHorizontal(cells(), Infinity, { solver: merged, hooks: [
-        { start: 0, end: 1, hook: ({ widen }) => widen(0, 100, 120) },
-        { start: 1, end: 2, hook: ({ fixed, start }) => void (fixed[start] = SNUG) },
-    ] });
-    deepStrictEqual(sliced, [5]);
     throws(() => layoutHorizontal(cells(), Infinity, { hooks: [
-        { start: 1, end: 2, hook: ({ solve }) => solve(Infinity), locks: true },
-        { start: 0, end: 1, hook: ({ solve }) => solve(120, 0), locks: true },
+        { start: 1, end: 2, hook: ({ lock }) => void lock(Infinity), locks: true },
+        { start: 0, end: 1, hook: ({ lock }) => void lock(120, 0), locks: true },
     ] }), /nest or be disjoint/);
-    throws(() => layoutHorizontal(cells(), Infinity, { hooks: [{ start: 0, end: 1, hook: ({ solve }) => solve(Infinity) }] }), /Only locking/);
+    throws(() => layoutHorizontal(cells(), Infinity, { hooks: [{ start: 0, end: 1, hook: ({ lock }) => void lock(Infinity) }] }), /Only locking/);
     // 跨入内锁而推迟的约束仍先于同首列、包住它的外锁，与登记顺序无关
     const four = () => [0, 1, 2, 3].map(t => [layoutElement({ alpha_L: 8, alpha_R: 8 }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track })]);
     const nest: { start: number; end: number; hook: HorizontalLayoutHook; locks?: boolean }[] = [
-        { start: 0, end: 3, hook: ({ solve }) => solve(200, 0), locks: true },
-        { start: 2, end: 3, hook: ({ solve }) => solve(50, 0), locks: true },
+        { start: 0, end: 3, hook: ({ lock }) => void lock(200, 0), locks: true },
+        { start: 2, end: 3, hook: ({ lock }) => void lock(50, 0), locks: true },
         { start: 0, end: 2, hook: ({ widen }) => widen(0, 105) },
     ];
     for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {

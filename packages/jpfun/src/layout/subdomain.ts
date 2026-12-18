@@ -2,7 +2,7 @@ import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { Track } from "../lowering/track.js";
 import type { LoweringAttachment } from "../lowering/types.js";
 import { createHost, placeHost } from "./host.js";
-import { prepareHorizontalLine } from "./horizontal.js";
+import { prepareHorizontalLine, type HorizontalWindow } from "./horizontal.js";
 import type { createMeasurement } from "./measure.js";
 import type { BoundNotation } from "./notation.js";
 import { DEFAULT_PAGE_CONFIG, type PageConfig } from "./page.js";
@@ -33,19 +33,15 @@ export function createSubdomains(
         declared: readonly LoweringAttachment[],
     ): LayoutHost {
         const members = columns.flat();
-        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), rowOf, true);
+        const window: HorizontalWindow = {};
+        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), rowOf, window, true);
         const { view } = line;
         for (const member of members) prepare(member, true);
         // 块是子域的版心，块内的布局位置就是成员的位置
         const block = createHost(owner, BLOCK);
-        const page: Readonly<PageConfig> = {
-            ...DEFAULT_PAGE_CONFIG,
-            get width() { return block.box.x + block.box.w; },
-            get marginLeft() { return block.box.x; },
-            marginRight: 0,
-        };
+        const pageOfLine = (): Readonly<PageConfig> => ({ ...DEFAULT_PAGE_CONFIG, width: block.box.x + block.box.w, marginLeft: block.box.x, marginRight: 0 });
         // 候选是写在块内的附件与首端点在块内的关系
-        const size = measurement.prepareDomain({ lines: [view], root, block, pageOfLine: () => page }, declared);
+        const size = measurement.prepareDomain({ lines: [view], window, root, block, pageOfLine }, declared);
 
         // 按正文规则排版：零间隙自然横排，块的左右沿取最外的占用连同与左右墙的间隔
         const solved = line.layout(Infinity, solver);

@@ -1,17 +1,15 @@
 import { Diagnostic } from "../diagnostic.js";
 import { sizeOf, type TemporalNodeBase } from "../functions/temporal.js";
 import type { LoweringResult } from "../lowering/types.js";
-import { createHost, isSettled, localBounds, movesOf, placeHost } from "./host.js";
-import { alignHorizontalBars, prepareHorizontalLine } from "./horizontal.js";
+import { ABSENT, createHost, isSettled, localBounds, offsetOf, placeHost } from "./host.js";
+import { alignHorizontalBars, prepareHorizontalLine, type HorizontalWindow } from "./horizontal.js";
 import { createMeasurement } from "./measure.js";
 import { bindNotation, type NotationFactory } from "./notation.js";
 import { paginateLayoutLines, PageLayoutError, placePageNumbers, splitLayoutLines, type DocumentLayoutPage } from "./page.js";
 import { createSubdomains } from "./subdomain.js";
-import type { HorizontalSolver, HostPainter, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
+import type { HorizontalSolver, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
 import type { VerticalSolution } from "./vertical.js";
 
-/** 记谱法不给主体的节点（见 Notation.host）也有主体供查询：零尺寸，不画，也不带装饰 */
-const ABSENT: HostPainter = Object.freeze<HostPainter>({ prepareLayout(host) { host.addon = undefined; } });
 
 /** 零尺寸的主体落在 to 的锚点上 */
 function settleAt({ box }: LayoutHost, to: LayoutHost) {
@@ -77,7 +75,7 @@ export function layoutDocument(
         const host = createHost(node, hostPainter(node) ?? ABSENT);
         hosts.set(node, host);
         if (host.painter === ABSENT) absent.push(host);
-        else if (movesOf(node).length) displaced.push(host);
+        else if (offsetOf(node).x || offsetOf(node).y) displaced.push(host);
         return host;
     };
     const placed = (host: LayoutHost) => host.painter !== ABSENT;
@@ -109,7 +107,8 @@ export function layoutDocument(
     const lineColumns = lines.map(line => line.columns.map(column => column.map(create)));
     if (absent.length) for (const [i, columns] of lineColumns.entries()) lineColumns[i] = columns.map(column => column.filter(placed)).filter(column => column.length);
     for (const host of absent) measurement.prepareHost(host, context);
-    const horizontal = lineColumns.map((columns, index) => prepareHorizontalLine(columns, index, rowOf));
+    const window: HorizontalWindow = {};
+    const horizontal = lineColumns.map((columns, index) => prepareHorizontalLine(columns, index, rowOf, window));
     const views = horizontal.map(line => line.view);
     const lineHosts: LayoutHost[][] = [];
     const visible: LayoutHost[] = [];
@@ -129,7 +128,7 @@ export function layoutDocument(
 
     // 2. 横向弹簧布局，得到 box.x；两个显式页首之间的行共用版心宽度并对齐小节线
     // 子域已认领的附件之外都归正文
-    const size = measurement.prepareDomain({ lines: views, root: result.rootTrack, pageOfLine: i => lines[i].config });
+    const size = measurement.prepareDomain({ lines: views, window, root: result.rootTrack, pageOfLine: i => lines[i].config });
     const finish: (() => void)[] = [];
     if (options.horizontalOnly === "natural") {
         for (const line of horizontal) finish.push(...line.layout(Infinity, options.solver).finish);

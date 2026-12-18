@@ -1,6 +1,5 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import { SNUG } from "../../layout/model.js";
 import type { HorizontalLayoutHook, LineView, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { TimeColumn, type LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
@@ -206,17 +205,13 @@ class RestTemporal extends TemporalNodeBase {
         if (column < 0) return;
         const barAt = (index: number) => line.columns[index]?.find(
             host => host.node.track === node.track && host.node.mergeKey === MERGE_KEY_ANCHOR)?.node ?? node;
-        // 休止与相邻的小节线紧排（见 SNUG），两侧各是一条缝：各声部都不留弹性间隙，撑满行宽时也不拉开；之后的占用（如休止上的房子）照样撑开。
+        // 休止与相邻的小节线紧排，两侧各是一条缝：各声部都不留弹性间隙，撑满行宽时也不拉开；之后的占用（如休止上的房子）照样撑开。
         // 右侧留隙已在休止盒内，左侧与小节线之间补同样的列间隔，由只含休止一列的 hook 写入，跨过它的都看得见
-        const snug: HorizontalLayoutHook = ({ start, fixed }) => {
-            if (!fixed[start]) fixed[start] = SNUG;
-        };
+        const snug: HorizontalLayoutHook = ({ start, snug }) => snug(start);
         const before = barAt(column - 1);
         if (before !== node) {
             const gap = this.ast.size * 0.25;
-            line.registerHorizontalLayoutHook([node, node], ({ start, gaps }) => {
-                gaps[start] = Math.max(gaps[start], gap);
-            });
+            line.registerHorizontalLayoutHook([node, node], ({ start, separate }) => separate(start, gap));
             line.registerHorizontalLayoutHook([before, node], snug);
         }
         const after = barAt(column + 1);

@@ -68,7 +68,7 @@ type VoicesMeasure = MeasureFn & { size: number; gap: number; minGap: number };
 
 function makeVoicesMeasure(size: number, gap: number, minGap: number): VoicesMeasure {
     const measure: VoicesMeasure = Object.assign(
-        (members: readonly (Extent | null)[], _scratch: unknown, host?: Extent) => {
+        (members: readonly (Extent | null)[], host?: Extent) => {
             const half = measure.size / 2;
             const floor = Math.min(measure.gap, measure.minGap);
             // 不能落在宿主轴上时，宿主行像首个声部一样排在最上方，各声部按同样的间距排在它下面
@@ -405,12 +405,11 @@ class VoicesBraceAttachment implements LayoutAttachment {
         context.scratch(this, () => labels);
         if (maxLeftWidth <= 0) return;
         // 组名画在首声部名左侧、纵跨所连的声部：墨迹与弹性余量在首声部名上，所在子树的其余各轨只为它让位
-        line.registerHorizontalLayoutHook([first, first], ({ columns, start, ink }) => {
-            const element = columns[start].find(item => item.time === first);
-            if (!element) return;
-            reserveTree(columns[start], first.track.parent ?? first.track, "L", maxLeftWidth);
-            padSide(element, "L", maxLeftWidth);
-            ink(element, "L", maxLeftWidth);
+        line.registerHorizontalLayoutHook([first, first], context => {
+            const { start } = context;
+            reserveTree(context, line, start, first.track.parent ?? first.track, "L", maxLeftWidth);
+            padSide(context, start, first, "L", maxLeftWidth);
+            context.ink(start, first, "L", maxLeftWidth);
         });
     }
 
