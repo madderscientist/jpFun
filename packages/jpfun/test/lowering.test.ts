@@ -173,4 +173,8 @@ test("同 laneKey 的分组扩充成员时沿用创建时的分部归属", () =>
     assert(host.group({ laneKey: "lane", measure }, 2) === group, "相同 laneKey 必须复用同一分组");
     assert(group.members.length === 2 && group.members.every(member => member.part === host.part && member.voiceRoot === member),
         "后扩充的成员必须与首批一样留在宿主分部、各成声部");
+    const [a, b] = group.members;
+    const priv = new Track(a);
+    assert(host.within(host) && a.within(host) && priv.within(host) && priv.within(a), "within 含自身、分组分支与未入组私有子轨");
+    assert(!host.within(a) && !a.within(b) && !a.within(new Track()), "反向、兄弟与异根轨不在子树内");
 });

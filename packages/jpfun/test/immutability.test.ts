@@ -35,7 +35,7 @@ test("默认函数注册表、内置函数的定义、音名表、诊断工厂�
     throws(() => { padding.px += 5; }, TypeError);
     throws(() => { (BoxNode as { def: unknown }).def = { ...BoxNode.def }; }, TypeError);
     throws(() => { (NoteNameMap as Record<string, number>).C = 1; }, TypeError);
-    throws(() => { (Diagnostic.error as Record<string, unknown>).Bug = undefined; }, TypeError);
+    throws(() => { (Diagnostic.error as Record<string, unknown>).MissingArg = undefined; }, TypeError);
     throws(() => { (Diagnostic as { warning: unknown }).warning = {}; }, TypeError);
     // 样式取自 lowering 结果，画笔与测量器拿到的都是借用
     for (const source of ["#1 b2", "@tempo(84)", "@grace(1,{2})", "@meter(0,0)", "@voices(@voice(1),@voice(2))", "@key(D) @meter(4,4) @rest(3) @tuplet({1 2 3},2) $fine"]) {

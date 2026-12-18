@@ -1,7 +1,7 @@
 import { deepStrictEqual, throws } from "node:assert/strict";
 import { test } from "node:test";
 
-import { Diagnostic } from "../src/diagnostic.js";
+import { Diagnostic, ErrorDiagnostic } from "../src/diagnostic.js";
 import { ASTLabelNode, type ASTNodeBase, ASTTextNode, type FunctionDef } from "../src/functions/ASTtypes.js";
 import { DashNode } from "../src/functions/dash/index.js";
 import { defaultFunctions } from "../src/functions/default.js";
@@ -360,7 +360,7 @@ test("必填 content 参数解析失败时抛出真正的内部错误而非缺�
 });
 
 test("内容解析恢复时不重复记录内部错误", () => {
-    const failure = Diagnostic.error.Bug("atom", { start: 4, end: 5 });
+    const failure = new ErrorDiagnostic("E_TEST_ATOM", "atom", { start: 4, end: 5 });
     class Fail extends DashNode {
         static override def: FunctionDef = { name: "fail", description: "", details: "", args: [] };
         static override deSugarAtom(source: string, start: number) {

@@ -37,7 +37,7 @@ export class AccidentalMemory {
     clear(track?: Track) {
         this.events.push({ time: [...this.now], run: () => {
             if (!track) return this.memory.clear();
-            for (const owner of this.memory.keys()) if (within(owner, track)) this.memory.delete(owner);
+            for (const owner of this.memory.keys()) if (owner.within(track)) this.memory.delete(owner);
         } });
     }
 
@@ -76,10 +76,4 @@ function compareTime(a: readonly number[], b: readonly number[]) {
         if (diff) return diff;
     }
     return 0;
-}
-
-function within(track: Track, root: Track) {
-    for (let current: Track | null = track; current; current = current.parent) {
-        if (current === root) return true;
-    } return false;
 }

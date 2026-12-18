@@ -228,7 +228,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
 
         const visible = (row: Track) => {
             const { track, tier } = current!;
-            return tier === ROW ? row === track : under(track, row);
+            return tier === ROW ? row === track : row.within(track);
         };
         /** 按轨查询的行；须在正在测量的段的框架之内 */
         const check = (track: Track) => {
@@ -332,7 +332,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 for (const [lane, hosts] of rows) {
                     first = Math.min(first, hosts.start ?? Infinity);
                     right = Math.max(right, hosts.end);
-                    if (group && group.members.some(member => under(member, lane))) {
+                    if (group && group.members.some(member => lane.within(member))) {
                         slot = Math.min(slot, hosts.start ?? Infinity);
                         prefix = Math.max(prefix, hosts.end);
                     }
@@ -634,19 +634,13 @@ function endPointsOf({ endPoints = [] }: LayoutAttachment, lineOf: (node: Tempor
     return reads ?? endPoints;
 }
 
-/** outer 是 track 自己或它的祖先 */
-function under(outer: Track, track: Track) {
-    for (let lane: Track | null = track; lane; lane = lane.parent) if (lane === outer) return true;
-    return false;
-}
-
 /** 两条轨最近的公共祖先 */
 function common(left: Track, right: Track) {
     let lane = left;
-    while (!under(lane, right)) lane = lane.parent!;
+    while (!right.within(lane)) lane = lane.parent!;
     return lane;
 }
 
 /** inner 段的框架在 outer 段的框架之内 */
 const inside = (inner: Fragment, outer: Fragment) =>
-    outer.tier === ROW ? inner.tier === ROW && inner.track === outer.track : under(outer.track, inner.track);
+    outer.tier === ROW ? inner.tier === ROW && inner.track === outer.track : inner.track.within(outer.track);

@@ -114,12 +114,6 @@ export function isStackOverflow(e: unknown): boolean {
 }
 
 const errors = {
-    Bug: (message: string, span: SourceSpan) =>
-        new ErrorDiagnostic(
-            "E_BUG",
-            "解析器错误：{message}，请联系开发者修复这个问题", span,
-            { message }
-        ),
     MissingArg: (functionName: string, argumentName: string | number, span: SourceSpan, name?: string) =>
         new ErrorDiagnostic(
             "E_MISSING_REQUIRED_ARG",

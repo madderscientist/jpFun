@@ -137,11 +137,7 @@ export function padSide(context: HorizontalLayoutHookContext, column: number, no
 /** 跨轨的图形在一列一侧是一道连续的墙：root 子树里的各轨（含占位）都为它让出 extent，只是让位，不加弹性余量 */
 export function reserveTree(context: HorizontalLayoutHookContext, line: LineView, column: number, root: Track, side: "L" | "R", extent: number) {
     for (const track of line.trackRuns.keys()) {
-        for (let t: Track | null = track; t; t = t.parent) {
-            if (t !== root) continue;
-            context.reserve(column, track, side, extent);
-            break;
-        }
+        if (track.within(root)) context.reserve(column, track, side, extent);
     }
 }
 

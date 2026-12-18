@@ -102,6 +102,14 @@ export class Track {
         this.part = parent && starts !== "part" ? parent.part : this;
     }
 
+    /** 本轨是否是 ancestor 自身，或沿 parent 链从它分出的后代轨（含未挂入 groups 的私有子轨） */
+    within(ancestor: Track): boolean {
+        for (let current: Track | null = this; current; current = current.parent) {
+            if (current === ancestor) return true;
+        }
+        return false;
+    }
+
     /**
      * 申请一组分支音轨
      *
