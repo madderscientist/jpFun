@@ -642,3 +642,24 @@ test("画不出东西的歌词不占空间，没有墨迹的成员不撑开自�
     const [before, , , after] = layout.hosts.map(host => getLayoutBounds(host));
     assert(nearly(frame.x - (before.x + before.w), after.x - (frame.x + frame.w)), `${frame.x - (before.x + before.w)} ${after.x - (frame.x + frame.w)}`);
 });
+
+test("占列的单主体框不提前在主体上留白：框内歌词与房子不被多推，框外照常避让，复合体成员仍留白", () => {
+    const gap = (source: string, kind: "lyrics" | "volta") => {
+        const layout = layoutOf(source);
+        const note = layout.hosts[0].box;
+        const att = layout.attachments.find(item => item.kind === kind)!.regions[0];
+        return kind === "lyrics" ? att.y - (note.y + note.h) : note.y - (att.y + att.h);
+    };
+    assert(nearly(gap(`@box(@voice(1,,"Longestword"),padding=24px)`, "lyrics"), gap(`@voice(1,,"Longestword")`, "lyrics")), "框内歌词与旋律间距不变");
+    assert(nearly(gap(`@box({1@a @volta(a,a,1)},padding=24px)`, "volta"), gap(`1@a @volta(a,a,1)`, "volta")), "框内房子与旋律间距不变");
+    // 框外歌词仍被框的占用推到框底之外
+    const outer = layoutOf(`@voice(@box(1,padding=24px),,"Longestword")`);
+    const frame = outer.attachments.find(item => item.kind === "box")!.regions[0];
+    const lyric = outer.attachments.find(item => item.kind === "lyrics")!.regions[0];
+    assert(lyric.y >= frame.y + frame.h - 1e-6, "框外歌词落在框外");
+    // 复合体内部不占列的成员仍在预留时留白，和弦下音不压进内框
+    const chord = layoutOf(`@up(1,@box(3,padding=10px))`);
+    const chordFrame = chord.attachments.find(item => item.kind === "box")!.regions[0];
+    const lower = chord.hosts[0].members![0].host.box;
+    assert(lower.y >= chordFrame.y + chordFrame.h - 1e-6, "和弦下音避让成员上的框");
+});

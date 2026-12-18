@@ -22,17 +22,17 @@ const square: HostPainter = {
 };
 
 test("覆盖画法后，关系的留白与微调的占位照常生效，且不影响默认排版", () => {
-    const { lowering } = lowerScore("@box(1) @adjust({2}, dr=10px) 3");
+    const { lowering } = lowerScore("@box(1@a) @adjust({2@b}, dr=10px) 3 @tie(a,b)");
     const before = recordCommands(layoutDocument(lowering, layoutContext));
     const notation: NotationFactory = () => ({ host: node => node.kind === "note" ? square : undefined });
     const layout = layoutDocument(lowering, layoutContext, { notation });
     const [boxed, , next] = notes(layout);
 
     strictEqual(boxed.box.w, 10);
-    ok(getLayoutBounds(boxed).h > boxed.box.h, "box 的留白应作用于覆盖画法");
+    ok(getLayoutBounds(boxed).h > boxed.box.h, "tie 的留白应作用于覆盖画法");
     const [frame] = layout.attachments.find(attachment => attachment.kind === "box")!.regions;
     ok(frame.x < boxed.box.x && frame.y < boxed.box.y);
-    const plain = notes(layoutDocument(lowerScore("@box(1) 2 3").lowering, layoutContext, { notation }));
+    const plain = notes(layoutDocument(lowerScore("@box(1@a) 2@b 3 @tie(a,b)").lowering, layoutContext, { notation }));
     ok(nearly(next.box.x, plain[2].box.x + 10), "微调的占位应作用于覆盖画法");
     deepStrictEqual(recordCommands(layoutDocument(lowering, layoutContext)), before);
 });

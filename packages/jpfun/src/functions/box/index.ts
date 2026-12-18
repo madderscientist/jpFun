@@ -160,9 +160,9 @@ class BoxLayoutAttachment implements LayoutAttachment {
 
     /**
      * 框要包住的是成员的内容与作用域内报给成员的墨迹（含先预留的嵌套框），在复合体收走成员之前就已确定，记下供横排时留边。
-     * 单主体的框上下沿此时已定，在内容之外留出内边距，报出框自身的墨迹供包住它的框容下；左右沿还要等横排时作用域里的附件记下墨迹（如歌词的标点），
-     * 主体占列时由横排一次定下（报出的墨迹只有内容的横向范围），复合体自己排列、不占列的成员没有横排，这里按已知内容定下，复合体排成员时因此看得见它。
-     * 多主体的框边都在横排时才定。内容没有墨迹时与绘制一样没有框
+     * 主体占列时，左右沿由横排一次定下、上下沿由纵向测量时的占用推开外部，不在这里提前留白（否则会推开框内后测的歌词、房子等附件）；
+     * 复合体自己排列、不占列的单主体成员没有横排，这里按已知内容定下四边并报出自身墨迹，复合体排成员与外层框因此看得见它。
+     * 内容没有墨迹时与绘制一样没有框
      */
     reserve(host: LayoutHost, context: LayoutContext, inColumn: boolean): Rect | undefined {
         const { box } = host;
@@ -172,15 +172,11 @@ class BoxLayoutAttachment implements LayoutAttachment {
         const anchor = box.x + box.anchor, axis = box.y + box.visualAxis;
         const left = anchor - bounds.x, right = bounds.x + bounds.w - anchor;
         state.reach.set(host.node, { left, right });
-        if (this.content.nodes.length !== 1) return;
+        if (inColumn || this.content.nodes.length !== 1) return;
         const { width, padding, stroke } = this.owner;
         const inset = padding + stroke / 2;
         const top = axis - bounds.y, bottom = bounds.y + bounds.h - axis;
         const vertical = Math.max(0, inset);
-        if (inColumn) {
-            reserveHost(host, { top: top + vertical, bottom: bottom + vertical });
-            return { x: box.anchor - left, y: box.visualAxis - top - inset, w: left + right, h: top + bottom + 2 * inset };
-        }
         let extra = 0;
         if (width > 0) {
             this.checkWidth(left + right);
