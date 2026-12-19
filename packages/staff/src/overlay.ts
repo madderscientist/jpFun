@@ -1,10 +1,14 @@
 import {
+    paintRichLine,
     reserveHost,
+    VoiceNameTemporal,
     type AttachmentLayoutContext,
+    type HostPainter,
     type LayoutAttachment,
     type LayoutHost,
     type LineView,
     type NotationFactory,
+    type PreparedRichLine,
     type TemporalNodeBase,
 } from "jpfun";
 import type { Ink } from "./engrave.js";
@@ -14,6 +18,15 @@ import { engraving, geometry, staffLines, type Placement } from "./relations.js"
 
 /** 谱表墨迹与正下方简谱的最小间隙，以间距为单位 */
 const GAP = 1.5;
+
+/** 声部名上移到五线谱绘制时，原主体只保留横向占位与排版好的文本，不再画在简谱行 */
+const voiceNameHolder: HostPainter<PreparedRichLine | null> = {
+    prepareLayout(host, context) {
+        (host.node as VoiceNameTemporal).prepareLayout(host, context);
+        host.box.h = 0;
+        host.box.visualAxis = 0;
+    },
+};
 
 /**
  * 简线谱对照：`compileScore(source, { notation: staffOverJianpu })`
@@ -104,7 +117,37 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
             },
         };
     });
+    // 本行画有五线谱的主轨声部名上移到五线谱垂直居中；纯文字行或 @stack 子轨的名称留在原行
+    const movedNames = new Set<VoiceNameTemporal>();
+    for (const node of lowering.columns.flat()) {
+        if (!(node instanceof VoiceNameTemporal) || !node.visual || !node.ast.name) continue;
+        const line = lineOf(node);
+        const staff = model.staffOn(node.track, line);
+        const staffOverlay = staff && node.track === staff.track ? overlays[model.staves.indexOf(staff)] : undefined;
+        if (!staffOverlay) continue;
+        movedNames.add(node);
+        overlays.push({
+            kind: "voice",
+            layer: "foreground",
+            sourceSpan: node.ast.sourceSpan,
+            reads: () => [node, staffOverlay],
+            createGeometry(context) {
+                if (context.line !== line) return { regions: [], paint() {} };
+                const [lines] = context.regionsOf(staffOverlay) ?? [];
+                const host = context.hostOf(node) as LayoutHost<PreparedRichLine | null>;
+                const name = host.data;
+                if (!lines || !name) return { regions: [], paint() {} };
+                const x = host.box.x + host.box.anchor;
+                const y = lines.y + (lines.h - name.h) / 2;
+                return {
+                    regions: [{ x: x - name.w, y, w: name.w, h: name.h }],
+                    paint(painter) { paintRichLine(painter, name, x, y + name.baseline); },
+                };
+            },
+        });
+    }
     return {
+        host: node => movedNames.has(node as VoiceNameTemporal) ? voiceNameHolder : undefined,
         overlays,
         // 谱身从叠在上方的谱线到简谱的字身；reads 跨出谱表框架的附件（连谱号、小节号）在谱表之后测量，高度此时已定。
         // 谱表这一行画出、高度却还没定，是读者留在了谱表的框架里：首测与重测会看到不同的谱身，直接报错

@@ -561,3 +561,44 @@ test("同一行的几个声部为跨列括线让位时写在对面余量最小�
     const [c, d] = anchorsOf("{1@a 1@b} @volta(a,b,1,2,3)");
     ok(Math.abs(b - a - (d - c)) < 1e-6, `${b - a} ${d - c}`);
 });
+
+test("简线谱对照：有五线谱的主轨声部名上移到五线谱垂直居中，无谱行与子轨名称留在原行", () => {
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+    const render = (source: string) => {
+        const result = compileScore(source, { notation: staffOverJianpu });
+        const painter = new RecordingPainter();
+        paintLayout(result.layout, painter);
+        const byKind = (kind: string) => result.layout.attachments.filter(a => a.kind === kind).map(a => a.regions[0]);
+        return { ...result, byKind, texts: painter.commands.flatMap(c => c.kind === "text" ? [c] : []) };
+    };
+
+    const multi = render(`@voices(@voice({1 2 3 4}, "女高", 词="你 好 世 界"), @voice({5 6 7 1'}, "男低"), connect="{-:合唱}")`);
+    const staves = multi.byKind("staff"), voices = multi.byKind("voice");
+    const boxes = multi.lowering.columns.flat().filter(n => n instanceof VoiceNameTemporal).map(n => multi.layout.hostOf(n)!.box);
+    ok(staves.length === 2 && voices.length === 2);
+    for (const [i, label] of ["女高", "男低"].entries()) {
+        const hits = multi.texts.filter(c => c.text === label);
+        const anchor = boxes[i].x + boxes[i].anchor;
+        ok(hits.length === 1 && near(voices[i].y + voices[i].h / 2, staves[i].y + staves[i].h / 2));
+        ok(near(voices[i].x + voices[i].w, anchor) && near(hits[0].x, anchor) && hits[0].y > staves[i].y && hits[0].y < staves[i].y + staves[i].h);
+    }
+    const lyricName = multi.layout.attachments.find(a => a.kind === "lyrics")!.regions.at(-1)!;
+    ok(near(lyricName.x + lyricName.w, boxes[0].x + boxes[0].anchor) && lyricName.y > boxes[0].y);
+
+    for (const [source, moved, labels] of [
+        [`@voice({@text(序言) @br() 1 2}, "S")`, 0, ["S"]],
+        [`@voices(@voice({@text(台词)}, "旁白"), @voice({1 2}, "主"))`, 1, ["旁白", "主"]],
+    ] as const) {
+        const res = render(source);
+        ok(res.byKind("voice").length === moved && labels.every(l => res.texts.filter(c => c.text === l).length === 1), source);
+    }
+
+    const nested = render(`@voice({@stack(1, @voice({2}, "副"))}, "主")`);
+    const [shared] = nested.byKind("staff"), [main] = nested.byKind("voice");
+    ok(nested.byKind("voice").length === 1 && near(main.y + main.h / 2, shared.y + shared.h / 2) && nested.texts.find(c => c.text === "副")!.y > shared.y + shared.h);
+
+    const plain = render(`@voice({1 2 @br() 3 4}, "S")`);
+    const shifted = render(`@adjust(@voice({1 2 @br() 3 4}, "S"), dx=20px, dy=12px)`);
+    const [moved] = shifted.byKind("voice"), [line] = shifted.byKind("staff");
+    ok(plain.texts.filter(c => c.text === "S").length === 1 && near(moved.x, plain.byKind("voice")[0].x + 20) && near(moved.y + moved.h / 2, line.y + line.h / 2));
+});
