@@ -6,16 +6,21 @@
  */
 import {
     ASTBraceNode,
+    ASTFunctionNode,
     type ASTNodeBase,
     DivNode,
     ErrorDiagnostic,
     Fraction,
+    type SymbolNode,
     analyzeScoreSyntax,
     callArgName,
     compileScore,
+    isQuotedString,
     needsBraces,
     parseNoteName,
     preprocessSource,
+    quoteSourceString,
+    readBrace,
     readCall,
     rewriteNoteCall,
     skipSpaces,
@@ -27,7 +32,16 @@ import {
     type TemporalNodeBase,
 } from "jpfun";
 import { callAt, labelSymbolAt } from "../language.js";
-import { adjacentEditTarget, countTemporalsInSubtree, createScoreEditIndex, editTargetAt } from "./index-targets.js";
+import {
+    adjacentEditTarget,
+    climbSingleWrappers,
+    collectDeletedLabels,
+    countTemporalsInSubtree,
+    createScoreEditIndex,
+    editTargetAt,
+    trailingSiblingLabel,
+    unwrapSymbolNode,
+} from "./index-targets.js";
 import { reflowLineBreaks } from "./reflow-lines.js";
 import {
     allocateLabels,
@@ -35,9 +49,10 @@ import {
     deleteRangeCleanly,
     formatNoteWithRhythm,
     formatPitchToken,
-    formatStemSlice,
+    isInCallArg,
     isTopLevelLineBreakAllowed,
     mapSpanThroughEdits,
+    trailingSpace,
     wrapInsertionText,
 } from "./spans.js";
 import {
@@ -72,24 +87,51 @@ function rewriteNotePitchInPlace(
     nextAcc: string,
     nextOctave: number,
 ): SourceEdit[] {
-    const span = target.noteSpan;
+    const span = target.ast.sourceSpan;
     if (nextPitch === "-") return [{ span, text: "-" }];
     const unpitched = nextPitch === "0" || nextPitch === "8" || nextPitch === "9";
     const acc = unpitched ? "" : nextAcc;
     const octave = unpitched ? 0 : nextOctave;
     const call = readCall(masked, span.start, span.end);
     if (call?.span.end === span.end && call.closeParenSpan) {
-        return rewriteNoteCall(source, masked, call, { name: nextPitch, acc, octave, absolute: false }, target.hasDefaultAcc);
+        return rewriteNoteCall(source, masked, call, { name: nextPitch, acc, octave, absolute: false }, target.ast.hasDefaultAcc);
     }
     // 音名末尾的 `!`（force）不属于音高，原样保留
     const pitchToken = formatPitchToken(nextPitch, acc, octave) + (source[span.end - 1] === "!" ? "!" : "");
-    let replacement = pitchToken.includes(",") && needsBraces(masked, target.noteAst) ? `{${pitchToken}}` : pitchToken;
+    let replacement = pitchToken.includes(",") && needsBraces(masked, target.ast) ? `{${pitchToken}}` : pitchToken;
     const afterChar = source[span.end] ?? "";
     if (afterChar && /[0-9A-Za-z#b',]/.test(afterChar)) {
         const parsed = parseNoteName(replacement + afterChar, 0, replacement.length + 1, false);
         if (!parsed || parsed.next !== replacement.length) replacement += " ";
     }
     return [{ span, text: replacement }];
+}
+
+/** 剥离显式 `{...}` 大括号节点的外层花括号区间 */
+function unwrapBraceSpan(source: string, node: ASTNodeBase): SourceSpan {
+    const s = node.sourceSpan;
+    return node instanceof ASTBraceNode && source[s.start] === "{" && source[s.end - 1] === "}"
+        ? { start: s.start + 1, end: s.end - 1 }
+        : s;
+}
+
+/** 查找包裹在 `node`（如 `@up/@down`）外层的单音 `@div/@dot` 包装 */
+function outerRhythmOf(node: ASTNodeBase): ASTFunctionNode | undefined {
+    let outer: ASTFunctionNode | undefined;
+    for (let cur: ASTNodeBase | null = node.parent; cur; cur = cur.parent) {
+        if (cur instanceof ASTFunctionNode && (cur.callName === "div" || cur.callName === "dot")) outer = cur;
+        else if (!(cur instanceof ASTBraceNode)) break;
+    }
+    return outer;
+}
+
+/** 重写音符或延长线的时值主体（保留内部原有的 `@label` 绑定） */
+function formatStemSlice(source: string, member: NoteEditTarget | DashEditTarget, rhythm: RhythmSpec): string {
+    const baseText = source.slice(member.ast.sourceSpan.start, member.ast.sourceSpan.end);
+    const lSpan = member.labelNode?.sourceSpan;
+    const internalLabel = lSpan && lSpan.start >= member.span.start && lSpan.end <= member.span.end
+        ? `@${member.labelNode!.label}` : "";
+    return `${baseText}${"/".repeat(rhythm.div)}${".".repeat(rhythm.dot)}${internalLabel}`;
 }
 
 /** 收集最外层共享 `@div` 块及其内部嵌套的所有多音共享 `@div` 节点，以便在改写单音时值时一次性展开 */
@@ -124,31 +166,26 @@ function rewriteNoteRhythmInPlace(
 
     if (sharedDiv) {
         const allSharedDivs = collectNestedSharedDivs(sharedDiv, compiled.lowering.astToTemporal);
-        const cSpan = sharedDiv.content.sourceSpan;
-        const innerSpan: SourceSpan = sharedDiv.content instanceof ASTBraceNode && source[cSpan.start] === "{" && source[cSpan.end - 1] === "}"
-            ? { start: cSpan.start + 1, end: cSpan.end - 1 }
-            : { ...cSpan };
+        const innerSpan = unwrapBraceSpan(source, sharedDiv.content);
 
         const members = index.streamTargets.filter((t): t is NoteEditTarget | DashEditTarget =>
             (t.kind === "note" || t.kind === "dash")
-            && !(t.kind === "note" && t.isGrace)
-            && !t.isChordMember
-            && t.stemSpan.start >= innerSpan.start && t.stemSpan.end <= innerSpan.end
+            && !(t.kind === "note" && t.graceBranchParent)
+            && !t.chordParent
+            && t.span.start >= innerSpan.start && t.span.end <= innerSpan.end
         );
         if (members.length > 0) {
             const innerEdits: SourceEdit[] = [];
             for (const nested of allSharedDivs.slice(1)) {
-                const nc = nested.content.sourceSpan;
-                const nStart = nested.content instanceof ASTBraceNode && source[nc.start] === "{" ? nc.start + 1 : nc.start;
-                const nEnd = nested.content instanceof ASTBraceNode && source[nc.end - 1] === "}" ? nc.end - 1 : nc.end;
+                const { start: nStart, end: nEnd } = unwrapBraceSpan(source, nested.content);
                 if (nested.sourceSpan.start < nStart) innerEdits.push({ span: { start: nested.sourceSpan.start - innerSpan.start, end: nStart - innerSpan.start }, text: "" });
                 if (nEnd < nested.sourceSpan.end) innerEdits.push({ span: { start: nEnd - innerSpan.start, end: nested.sourceSpan.end - innerSpan.start }, text: "" });
             }
 
-            let targetRelSpan: SourceSpan = { start: target.stemSpan.start - innerSpan.start, end: target.stemSpan.end - innerSpan.start };
+            let targetRelSpan: SourceSpan = { start: target.span.start - innerSpan.start, end: target.span.end - innerSpan.start };
             for (const member of members) {
                 const isTarget = member.span.start === target.span.start && member.span.end === target.span.end;
-                const relSpan: SourceSpan = { start: member.stemSpan.start - innerSpan.start, end: member.stemSpan.end - innerSpan.start };
+                const relSpan: SourceSpan = { start: member.span.start - innerSpan.start, end: member.span.end - innerSpan.start };
                 innerEdits.push({ span: relSpan, text: formatStemSlice(source, member, isTarget ? rhythm : member.rhythm) });
                 if (isTarget) targetRelSpan = relSpan;
             }
@@ -162,54 +199,172 @@ function rewriteNoteRhythmInPlace(
     }
 
     const newStem = formatStemSlice(source, target, rhythm);
-    if (target.kind === "note" && target.hasOuterWrapper && target.foldSpan) {
-        const foldSlice = source.slice(target.foldSpan.start, target.foldSpan.end);
-        const relStart = target.stemSpan.start - target.foldSpan.start;
-        const relEnd = target.stemSpan.end - target.foldSpan.start;
-        const updatedFold = foldSlice.slice(0, relStart) + newStem + foldSlice.slice(relEnd);
-        const trailingLabel = target.label && !newStem.includes(`@${target.label}`) && !updatedFold.includes(`@${target.label}`) ? `@${target.label}` : "";
+    const outerRhythm = target.kind === "note" && target.foldAst && !target.chordParent ? outerRhythmOf(target.foldAst) : undefined;
+    if (outerRhythm) {
+        let inner: ASTNodeBase = outerRhythm;
+        while (inner instanceof ASTFunctionNode && (inner.callName === "div" || inner.callName === "dot") && inner.children?.[0]) {
+            inner = inner.children[0];
+        }
+        const needsGrouping = (outerRhythm.parent instanceof ASTFunctionNode
+            && (outerRhythm.parent.callName === "grace" || outerRhythm.parent.callName === "up"
+                || outerRhythm.parent.callName === "down" || outerRhythm.parent.callName === "slide"))
+            || Boolean(trailingSiblingLabel(outerRhythm));
+        const innerSpan = needsGrouping ? inner.sourceSpan : unwrapBraceSpan(source, inner);
+        const innerSlice = source.slice(innerSpan.start, innerSpan.end);
+        const relStart = target.span.start - innerSpan.start;
+        const relEnd = target.span.end - innerSpan.start;
+        const updated = innerSlice.slice(0, relStart) + newStem + innerSlice.slice(relEnd);
         return {
-            edits: [{ span: target.unitSpan, text: `${updatedFold}${trailingLabel}` }],
-            selectSpan: { start: target.unitSpan.start + relStart, end: target.unitSpan.start + relStart + newStem.length },
+            edits: [{ span: outerRhythm.sourceSpan, text: updated }],
+            selectSpan: { start: outerRhythm.sourceSpan.start + relStart, end: outerRhythm.sourceSpan.start + relStart + newStem.length },
         };
     }
 
-    const edits: SourceEdit[] = source.slice(target.stemSpan.start, target.stemSpan.end) !== newStem
-        ? [{ span: target.stemSpan, text: newStem }]
+    const edits: SourceEdit[] = source.slice(target.span.start, target.span.end) !== newStem
+        ? [{ span: target.span, text: newStem }]
         : [];
-    return { edits, selectSpan: { start: target.stemSpan.start, end: target.stemSpan.start + newStem.length } };
+    return { edits, selectSpan: { start: target.span.start, end: target.span.start + newStem.length } };
+}
+
+const DYNAMIC_SYMBOL_RE = /^(?:p+|f+|mp|mf)$/i;
+const GREEDY_TOKEN_END_RE = /(?:@|\$)[^\s(){},]+$/;
+
+/** 仅当实参值包含会破坏调用语法的分隔符/引号/空白或为空时加双引号编码 */
+function formatCallArgValue(value: string): string {
+    return value === "" || /[\s,(){}"=%\\]/.test(value) ? quoteSourceString(value) : value;
 }
 
 /**
- * 在音符上挂载或卸载装饰符号（`^$staccato`、`^$accent` 等）：
- * 注意 `$symbol` 与 `@label` 词法器均吞到空白为止，因此追加符号时需在 `@label` 或已有 `$symbol` 后加空格分隔。
+ * AST 改写原语 1：按声明槽位原位改写闭合的显式 `@fn(...)` 实参。
+ * 保留原有引号、额外命名参数与排版，缺失槽位在右括号前以 `name=value` 追加；后续新功能可直接复用。
  */
-function toggleSymbolOnNote(source: string, target: NoteEditTarget, symbolName: string): { edits: SourceEdit[]; selectSpan: SourceSpan } {
-    const normalized = symbolName.replace(/^\$/, "");
-    const unitEnd = target.unitSpan.end;
-    if (!target.symbols.some(s => s.toLowerCase() === normalized.toLowerCase())) {
-        const sliceBefore = source.slice(target.stemSpan.start, unitEnd);
-        const needsSpace = /@[A-Za-z0-9_]+$/.test(sliceBefore) || /\$\S+$/.test(sliceBefore);
-        const afterChar = source[unitEnd] ?? "";
-        const trailSpace = afterChar && !/[\s)}\],]/.test(afterChar) ? " " : "";
-        return {
-            edits: [{ span: { start: unitEnd, end: unitEnd }, text: `${needsSpace ? " " : ""}^$${normalized}${trailSpace}` }],
-            selectSpan: target.span,
-        };
+function rewriteCallArgs(
+    source: string,
+    masked: string,
+    span: SourceSpan,
+    updates: readonly { index: number; name: string; value: string }[],
+    expectedNames: readonly string[],
+): SourceEdit[] | null {
+    if (source[span.start] !== "@") return null;
+    const call = readCall(masked, span.start, span.end);
+    if (!call?.closeParenSpan || call.span.end !== span.end || !expectedNames.includes(call.name.toLowerCase())) return null;
+
+    const edits: SourceEdit[] = [];
+    const additions: string[] = [];
+    for (const { index, name, value } of updates) {
+        const v = call.args
+            .filter((a, i) => a.nameSpan
+                ? callArgName(masked, a) === name
+                : i === index && a.valueSpan.start < a.valueSpan.end)
+            .at(-1)?.valueSpan;
+        if (v) {
+            const quoted = isQuotedString(source, v.start, v.end);
+            const targetSpan = quoted ? { start: v.start + 1, end: v.end - 1 } : v;
+            const text = quoted ? quoteSourceString(value).slice(1, -1) : formatCallArgValue(value);
+            if (source.slice(targetSpan.start, targetSpan.end) !== text) edits.push({ span: targetSpan, text });
+        } else {
+            additions.push(`${name}=${formatCallArgValue(value)}`);
+        }
     }
-    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const match = new RegExp(`\\s*[\\^_]\\s*\\$${escaped}(?=\\s|$|[\\^_)}])`, "i").exec(source.slice(target.stemSpan.end, unitEnd));
-    if (!match) return { edits: [], selectSpan: target.span };
-    const removeStart = target.stemSpan.end + match.index;
-    let removeEnd = removeStart + match[0].length;
-    if (removeStart === target.stemSpan.end) removeEnd = skipSpaces(source, removeEnd, unitEnd);
-    return { edits: [{ span: { start: removeStart, end: removeEnd }, text: "" }], selectSpan: target.span };
+    if (additions.length > 0) {
+        const pos = call.closeParenSpan.start;
+        const before = masked.slice(call.openParenSpan.end, pos).trimEnd();
+        const sep = before ? (before.endsWith(",") ? " " : ", ") : "";
+        edits.push({ span: { start: pos, end: pos }, text: `${sep}${additions.join(", ")}` });
+    }
+    return edits;
+}
+
+/**
+ * AST 改写原语 2：从 `@up`/`@down` 折叠节点中移除指定非宿主成员（装饰符号或和弦非根音）。
+ * 全量清空显式 `@up(host, ...)`/`@down(host, ...)` 且无独立折叠标签时整层拆包还原为宿主。
+ */
+function removeFoldMembers(
+    source: string, masked: string, foldAst: ASTFunctionNode, members: readonly ASTNodeBase[],
+): SourceEdit[] | null {
+    const hostNode = foldAst.children?.[0];
+    if (members.length === 0 || !hostNode) return [];
+    const sorted = [...members].sort((a, b) => a.sourceSpan.start - b.sourceSpan.start);
+    const { start: foldStart, end: foldEnd } = foldAst.sourceSpan;
+
+    const allRemoved = sorted.length === (foldAst.children?.length ?? 0) - 1;
+    const call = source[foldStart] === "@" && allRemoved ? readCall(masked, foldStart, foldEnd) : null;
+    if (call?.closeParenSpan && call.span.end === foldEnd && /^(?:up|down)$/i.test(call.name)
+        && !(foldAst.label && ASTFunctionNode.findLabelable(hostNode)?.label)) {
+        const host = call.args.find(a => !a.nameSpan && a.span.start <= hostNode.sourceSpan.start && a.span.end >= hostNode.sourceSpan.end)?.span;
+        if (host && host.end <= sorted[0].sourceSpan.start) {
+            return [{ span: foldAst.sourceSpan, text: source.slice(host.start, host.end) }];
+        }
+    }
+
+    const hostEnd = hostNode.sourceSpan.end;
+    const spans: SourceSpan[] = [];
+    for (const child of sorted) {
+        const { start: symStart, end: symEnd } = child.sourceSpan;
+        let op = symStart - 1;
+        while (op >= foldStart && /\s/.test(masked[op])) op--;
+        const ch = op >= foldStart ? masked[op] : "";
+        if (ch !== "^" && ch !== "_" && ch !== ",") return null;
+        const start = ch === "," ? op : skipSpacesBack(source, op - 1, hostEnd) + 1;
+        const last = spans[spans.length - 1];
+        if (last && start <= last.end) last.end = Math.max(last.end, symEnd);
+        else spans.push({ start, end: symEnd });
+    }
+    if (spans[0]?.start === hostEnd && (source[hostEnd] === "^" || source[hostEnd] === "_")) {
+        spans[0].end = skipSpaces(source, spans[0].end, foldEnd);
+    }
+    return spans.map(span => ({ span, text: "" }));
+}
+
+/**
+ * 在音符上挂载或卸载装饰符号（普通符号默认上方 `^$staccato`，力度记号默认下方 `_$p`）：
+ * - 力度族（`p+` / `f+` / `mp` / `mf`）互斥：切换时原位替换（保留 `^`/`_` 方向）并清理多余力度，再点同力度卸载全部力度
+ * - `$symbol` 与 `@label` 词法器均吞到空白为止，追加时在其后补空格分隔。
+ */
+function toggleSymbolOnNote(
+    source: string, masked: string, target: NoteEditTarget, symbolName: string, syntax?: SyntaxAnalysis,
+): SourceEdit[] {
+    const normalized = symbolName.replace(/^\$/, "");
+    const lower = normalized.toLowerCase();
+    const foldAst = target.foldAst;
+    const entries = (foldAst?.children ?? []).slice(1)
+        .map(child => ({ child, sym: unwrapSymbolNode(child) }))
+        .filter((e): e is { child: ASTNodeBase; sym: SymbolNode } => e.sym !== null)
+        .sort((a, b) => a.child.sourceSpan.start - b.child.sourceSpan.start);
+
+    const isDyn = DYNAMIC_SYMBOL_RE.test(lower);
+    const same = entries.filter(e => e.sym.definition!.name.toLowerCase() === lower);
+    const dynamics = isDyn ? entries.filter(e => DYNAMIC_SYMBOL_RE.test(e.sym.definition!.name)) : [];
+    if (same.length > 0) return removeFoldMembers(source, masked, foldAst!, (isDyn ? dynamics : same).map(e => e.child)) ?? [];
+    if (dynamics.length > 0) {
+        const { sym } = dynamics[0];
+        const symSpan = sym.sourceSpan;
+        const replaceEdits = source[symSpan.start] === "$"
+            ? [{ span: { start: symSpan.start + 1, end: symSpan.end }, text: normalized }]
+            : rewriteCallArgs(source, masked, symSpan, [{ index: 0, name: "name", value: normalized }], ["symbol"]);
+        const extra = replaceEdits ? removeFoldMembers(source, masked, foldAst!, dynamics.slice(1).map(d => d.child)) : null;
+        return replaceEdits && extra ? [...replaceEdits, ...extra] : [];
+    }
+
+    const op = isDyn ? "_" : "^";
+    const anchorStart = foldAst ? foldAst.sourceSpan.start : target.unitSpan.start;
+    const insertPos = foldAst ? foldAst.sourceSpan.end : target.unitSpan.end;
+    const needsSpace = GREEDY_TOKEN_END_RE.test(source.slice(foldAst ? anchorStart : target.span.start, insertPos));
+    const nextCh = masked[skipSpaces(masked, insertPos, masked.length)] ?? "";
+    const trailingLabel = foldAst ? trailingSiblingLabel(foldAst) : undefined;
+    if (/[/.><&]/.test(nextCh) || (trailingLabel && trailingLabel.target === foldAst && nextCh !== "}")) {
+        return [
+            { span: { start: anchorStart, end: anchorStart }, text: "{" },
+            { span: { start: insertPos, end: insertPos }, text: `${needsSpace ? " " : ""}${op}$${normalized}}` },
+        ];
+    }
+    return [{ span: { start: insertPos, end: insertPos }, text: `${needsSpace ? " " : ""}${op}$${normalized}${trailingSpace(source, insertPos, syntax)}` }];
 }
 
 /**
  * 删除多音关系调用（`@tie` / `@gliss` / `@tuplet` 等）：
  * - 对 `@tuplet({1 2 3}, 2)` 解包还原内部音符序列，不误删音符本身
- * - 对基于 `@label` 引用的关系函数，若某 `@label` 声明不再被其他位置引用，则级联清理该孤立标签声明
+ * - 对基于 `@label` 引用的关系函数，若某 `@label` 声明在排除本次待删调用后不再被引用，则级联清理该孤立标签声明
  */
 function deleteRelationCallAndOrphanLabels(
     source: string,
@@ -217,26 +372,29 @@ function deleteRelationCallAndOrphanLabels(
     callSpan: SourceSpan,
     relationKind?: string,
     syntax: SyntaxAnalysis = analyzeScoreSyntax(source).syntax,
+    deletedCallSpans: readonly SourceSpan[] = [callSpan],
 ): SourceEdit[] {
     const call = readCall(maskedSource, callSpan.start, callSpan.end);
     if (relationKind === "tuplet" && call && call.args.length >= 1) {
         const cSpan = call.args[0].valueSpan;
-        let inner = source.slice(cSpan.start, cSpan.end).trim();
-        if (inner.startsWith("{") && inner.endsWith("}")) inner = inner.slice(1, -1).trim();
+        const s = skipSpaces(source, cSpan.start, cSpan.end);
+        const e = skipSpacesBack(source, cSpan.end - 1, s) + 1;
+        const hasBraces = source[s] === "{" && readBrace(maskedSource, s, e) === e - 1;
+        const inner = (hasBraces ? source.slice(s + 1, e - 1) : source.slice(s, e)).trim();
         return [{ span: callSpan, text: inner }];
     }
     const edits: SourceEdit[] = [{ span: deleteRangeCleanly(source, callSpan), text: "" }];
     if (!call) return edits;
-    const removed = new Set<string>();
+    const removed = new Set<number>();
+    const isOutsideDeleted = (r: SourceSpan) => !deletedCallSpans.some(c => r.start >= c.start && r.end <= c.end);
     for (const arg of call.args) {
         if (arg.nameSpan) continue;
         const group = labelSymbolAt(source, syntax, arg.valueSpan.start);
-        if (!group || group.references.some(r => r.start < callSpan.start || r.end > callSpan.end)) continue;
-        const declSpan: SourceSpan = { start: group.declaration.start - 1, end: group.declaration.end };
-        const key = `${declSpan.start}:${declSpan.end}`;
-        if (!removed.has(key)) {
-            removed.add(key);
-            edits.push({ span: declSpan, text: "" });
+        if (!group || group.references.some(isOutsideDeleted)) continue;
+        const start = group.declaration.start - 1;
+        if (!removed.has(start)) {
+            removed.add(start);
+            edits.push({ span: { start, end: group.declaration.end }, text: "" });
         }
     }
     return edits;
@@ -258,7 +416,7 @@ function reflowBarsForCurrentMeter(source: string, index: ScoreEditIndex, anchor
     const inRange = index.streamTargets.filter((t): t is NoteEditTarget | DashEditTarget | BarEditTarget | RestEditTarget =>
         t.span.start >= active.unitSpan.end && t.unitSpan.end <= rangeEnd
         && (t.kind === "note" || t.kind === "dash" || t.kind === "bar" || t.kind === "rest")
-        && !(t.kind === "note" && t.isGrace) && !t.isChordMember
+        && !(t.kind === "note" && t.graceBranchParent) && !t.chordParent
     );
     const track = inRange.find(t => t.kind !== "bar")?.trackIndex;
     const items = inRange.filter(t => t.trackIndex === track);
@@ -302,11 +460,12 @@ function advanceAfterPitchEdit(index: ScoreEditIndex, targetSpan: SourceSpan, ed
 /** 在 `pos` 处插入 `text`（按需补空白），并选中插入的正文 */
 function insertTextResult(
     source: string,
+    syntax: SyntaxAnalysis,
     pos: number,
     text: string,
     nextMode: ScoreEditResult["nextMode"] = "insert",
 ): ScoreEditResult {
-    const { fullText, innerStart, innerEnd } = wrapInsertionText(source, pos, text);
+    const { fullText, innerStart, innerEnd } = wrapInsertionText(source, pos, text, syntax);
     return {
         edits: [{ span: { start: pos, end: pos }, text: fullText }],
         nextMode,
@@ -316,21 +475,79 @@ function insertTextResult(
 
 function applySettingEdit(
     source: string,
+    masked: string,
+    syntax: SyntaxAnalysis,
     index: ScoreEditIndex,
     target: ScoreEditTarget | null,
     slot: ScoreInsertSlot | undefined,
-    inPlaceText: string | null,
+    matchKind: "meter" | "key" | "tempo",
+    callNames: readonly string[],
+    updates: readonly { index: number; name: string; value: string }[],
+    sugarText: string,
     callText: string,
 ): ScoreEditResult {
-    if (target && inPlaceText !== null) {
-        return {
-            edits: [{ span: target.span, text: inPlaceText }],
-            nextMode: "select",
-            nextSpan: { start: target.span.start, end: target.span.start + inPlaceText.length },
-        };
+    if (target?.kind === matchKind) {
+        const edits = source[target.span.start] === "@"
+            ? (rewriteCallArgs(source, masked, target.span, updates, callNames) ?? [])
+            : [{ span: target.span, text: sugarText }];
+        return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(target.span, edits) };
     }
     const insertPos = target?.kind === "bar" ? target.unitSpan.end : target ? target.unitSpan.start : (slot ?? index.defaultInsertSlot).insertAt;
-    return insertTextResult(source, insertPos, callText, target ? "select" : "insert");
+    return insertTextResult(source, syntax, insertPos, callText, target ? "select" : "insert");
+}
+
+/**
+ * AST 改写原语 3：收集 `deletedRoot` 子树关联标签，级联清理其引用的失效关系与孤立标签，
+ * 并合并相邻/重叠的删除补丁、保护词法空格。
+ */
+function deleteWithOrphanCleanup(
+    source: string,
+    maskedSource: string,
+    rootAst: ASTNodeBase,
+    deletedRoot: ASTNodeBase,
+    baseEdits: readonly SourceEdit[],
+    syntax: SyntaxAnalysis,
+): SourceEdit[] {
+    const items: SourceEdit[] = baseEdits.map(e => ({ span: { ...e.span }, text: e.text }));
+    const delLabels = collectDeletedLabels(rootAst, deletedRoot);
+    for (const l of delLabels) {
+        if (!baseEdits.some(e => l.sourceSpan.start >= e.span.start && l.sourceSpan.end <= e.span.end)) {
+            items.push({ span: deleteRangeCleanly(source, l.sourceSpan), text: "" });
+        }
+    }
+    const calls = new Set<SyntaxAnalysis["calls"][number]>();
+    for (const label of delLabels) {
+        const group = labelSymbolAt(source, syntax, label.sourceSpan.start);
+        // 引用只归属最内层调用：外层 `@tuplet` 等只是容器，不随之解包
+        for (const r of group?.references ?? []) {
+            const call = callAt(syntax.calls, r.start);
+            if (call && isRelationKind(call.name.toLowerCase())) calls.add(call);
+        }
+    }
+    const deletedCallSpans = [...calls].map(c => c.span);
+    for (const call of calls) {
+        items.push(...deleteRelationCallAndOrphanLabels(source, maskedSource, call.span, call.name.toLowerCase(), syntax, deletedCallSpans));
+    }
+    items.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
+    const merged: SourceEdit[] = [];
+    for (const cur of items) {
+        const prev = merged[merged.length - 1];
+        if (prev && cur.span.start <= prev.span.end) {
+            if (cur.span.end <= prev.span.end) continue;
+            if (prev.text === "" && cur.text === "") { prev.span.end = cur.span.end; continue; }
+        } else if (prev && prev.text === "" && cur.text === "" && /^[^\S\n]+$/.test(source.slice(prev.span.end, cur.span.start))) {
+            prev.span.end = cur.span.end;
+            continue;
+        }
+        merged.push(cur);
+    }
+    return merged.map(e => {
+        if (e.text !== "" || e.span.start >= e.span.end) return e;
+        const l = source[e.span.start - 1] ?? "", r = source[e.span.end] ?? "";
+        const needSpace = l && r && !/[\s({[]/.test(l) && !/[\s)}\],]/.test(r)
+            && (GREEDY_TOKEN_END_RE.test(source.slice(0, e.span.start)) || !/[/.^_@]/.test(r));
+        return needSpace ? { span: e.span, text: " " } : e;
+    });
 }
 
 export function applyScoreEditAction(
@@ -340,7 +557,11 @@ export function applyScoreEditAction(
     target: ScoreEditTarget | null,
     action: ScoreEditAction,
 ): ScoreEditResult {
-    const { maskedSource } = preprocessSource(source);
+    const maskedSource = compiled.maskedSource.length === source.length
+        ? compiled.maskedSource
+        : preprocessSource(source).maskedSource;
+    let cachedSyntax: SyntaxAnalysis | undefined;
+    const getSyntax = () => (cachedSyntax ??= analyzeScoreSyntax(source).syntax);
 
     switch (action.type) {
         case "set-pitch": {
@@ -350,7 +571,7 @@ export function applyScoreEditAction(
                 return advanceAfterPitchEdit(index, target.span, edits, action.advance !== false);
             }
             if (target.kind === "dash") {
-                const edits: SourceEdit[] = [{ span: target.span, text: formatNoteWithRhythm(action.pitch, "", 0, target.rhythm, target.label) }];
+                const edits: SourceEdit[] = [{ span: target.ast.sourceSpan, text: action.pitch }];
                 return advanceAfterPitchEdit(index, target.span, edits, action.advance !== false);
             }
             return { edits: [], nextMode: "select", nextSpan: target.span };
@@ -381,28 +602,31 @@ export function applyScoreEditAction(
 
         case "toggle-symbol": {
             if (target?.kind !== "note") return { edits: [], nextMode: "select", nextSpan: target?.span ?? null };
-            const { edits, selectSpan } = toggleSymbolOnNote(source, target, action.symbol);
-            return { edits, nextMode: "select", nextSpan: selectSpan };
+            const edits = toggleSymbolOnNote(source, maskedSource, target, action.symbol, getSyntax());
+            return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(target.span, edits) };
         }
 
         case "insert-grace": {
             if (target?.kind !== "note") return { edits: [], nextMode: "select", nextSpan: target?.span ?? null };
             const gracePitch = action.pitch ?? "6";
+            const hostSpan = target.unitSpan;
+            const hostText = source.slice(hostSpan.start, hostSpan.end);
+            const inInfixChord = Boolean(target.chordParent) && !isInCallArg(source, hostSpan.start, getSyntax());
             if (action.side === "pre") {
-                const hostText = source.slice(target.noteSpan.start, target.noteSpan.end);
-                return {
-                    edits: [{ span: target.noteSpan, text: `${gracePitch}>${hostText}` }],
-                    nextMode: "select",
-                    nextSpan: { start: target.noteSpan.start, end: target.noteSpan.start + gracePitch.length },
-                };
+                const text = inInfixChord ? `{${gracePitch}>${hostText}}` : `${gracePitch}>${hostText}`;
+                const start = hostSpan.start + (inInfixChord ? 1 : 0);
+                return { edits: [{ span: hostSpan, text }], nextMode: "select", nextSpan: { start, end: start + gracePitch.length } };
             }
-            const stemText = source.slice(target.stemSpan.start, target.stemSpan.end);
-            const graceStart = target.stemSpan.start + stemText.length + 1;
-            return {
-                edits: [{ span: target.stemSpan, text: `${stemText}<${gracePitch}` }],
-                nextMode: "select",
-                nextSpan: { start: graceStart, end: graceStart + gracePitch.length },
-            };
+            if (inInfixChord) {
+                const graceStart = hostSpan.start + hostText.length + 2;
+                return { edits: [{ span: hostSpan, text: `{${hostText}<${gracePitch}}` }], nextMode: "select", nextSpan: { start: graceStart, end: graceStart + gracePitch.length } };
+            }
+            const alreadyBraced = source[hostSpan.start] === "{" && source[hostSpan.end - 1] === "}";
+            const fold = !target.chordParent && !alreadyBraced && target.foldAst && !outerRhythmOf(target.foldAst) ? target.foldAst : undefined;
+            const needsWrap = Boolean(fold && readCall(maskedSource, fold.sourceSpan.start, fold.sourceSpan.end)?.span.end !== fold.sourceSpan.end);
+            const prefix = needsWrap ? `{${hostText}}` : `${hostText}${GREEDY_TOKEN_END_RE.test(hostText) ? " " : ""}`;
+            const graceStart = hostSpan.start + prefix.length + 1;
+            return { edits: [{ span: hostSpan, text: `${prefix}<${gracePitch}` }], nextMode: "select", nextSpan: { start: graceStart, end: graceStart + gracePitch.length } };
         }
 
         case "insert-note": {
@@ -413,32 +637,25 @@ export function applyScoreEditAction(
                 const tail = maskedSource.slice(slot.insertAt).trimStart();
                 if (!/^(\||:\||@bar|@\|)/.test(tail)) withBar = `${noteText} |`;
             }
-            return insertTextResult(source, slot.insertAt, withBar);
+            return insertTextResult(source, getSyntax(), slot.insertAt, withBar);
         }
 
         case "set-bar": {
             const barToken = BAR_SUGAR[action.barType] ?? "|";
             if (target?.kind === "bar") {
-                const call = readCall(maskedSource, target.span.start, target.span.end);
-                const typeArg = call?.closeParenSpan && call.args.find((a, idx) =>
-                    a.nameSpan ? callArgName(maskedSource, a) === "type" : idx === 0);
-                if (typeArg) {
-                    const edits: SourceEdit[] = [{ span: typeArg.valueSpan, text: String(action.barType) }];
-                    return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(target.span, edits) };
-                }
-                return {
-                    edits: [{ span: target.span, text: barToken }],
-                    nextMode: "select",
-                    nextSpan: { start: target.span.start, end: target.span.start + barToken.length },
-                };
+                const edits = source[target.span.start] === "@"
+                    ? (rewriteCallArgs(source, maskedSource, target.span, [{ index: 0, name: "type", value: String(action.barType) }], ["bar"]) ?? [])
+                    : [{ span: target.span, text: barToken }];
+                return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(target.span, edits) };
             }
             const insertPos = target ? target.postGroupInsertEnd : (action.slot ?? index.defaultInsertSlot).insertAt;
-            return insertTextResult(source, insertPos, barToken);
+            return insertTextResult(source, getSyntax(), insertPos, barToken);
         }
 
         case "insert-line-break": {
+            const syntax = getSyntax();
             const insertPos = target ? target.postGroupInsertEnd : (action.slot ?? index.defaultInsertSlot).insertAt;
-            if (isTopLevelLineBreakAllowed(maskedSource, insertPos)) {
+            if (isTopLevelLineBreakAllowed(source, insertPos, syntax)) {
                 const start = skipSpacesBack(source, insertPos - 1) + 1;
                 const end = skipSpaces(source, insertPos, source.length);
                 return {
@@ -447,34 +664,34 @@ export function applyScoreEditAction(
                     nextSpan: { start: start + 1, end: start + 2 },
                 };
             }
-            return insertTextResult(source, insertPos, "@br()");
+            return insertTextResult(source, syntax, insertPos, "@br()");
         }
 
         case "set-meter": {
             const { numerator, denominator } = action;
-            const callText = `@meter(${numerator}, ${denominator})`;
-            const inPlace = target?.kind === "meter"
-                ? (source.slice(target.span.start, target.span.end).trimStart().startsWith("@") ? callText : `${numerator}/${denominator}`)
-                : null;
-            return applySettingEdit(source, index, target, action.slot, inPlace, callText);
+            return applySettingEdit(
+                source, maskedSource, getSyntax(), index, target, action.slot, "meter", ["meter"],
+                [{ index: 0, name: "num", value: String(numerator) }, { index: 1, name: "den", value: String(denominator) }],
+                `${numerator}/${denominator}`, `@meter(${numerator}, ${denominator})`,
+            );
         }
 
         case "set-key": {
             const tonality = action.tonality.trim() || "C";
-            const raw = target?.kind === "key" ? source.slice(target.span.start, target.span.end).trimStart() : "";
-            const inPlace = target?.kind === "key"
-                ? (raw.startsWith("@key") ? `@key(${tonality})` : raw.startsWith("@1") ? `@1(${tonality})` : `1=${tonality}`)
-                : null;
-            return applySettingEdit(source, index, target, action.slot, inPlace, `@1(${tonality})`);
+            return applySettingEdit(
+                source, maskedSource, getSyntax(), index, target, action.slot, "key", ["key", "1"],
+                [{ index: 0, name: "tonality", value: tonality }],
+                `1=${tonality}`, `@1(${formatCallArgValue(tonality)})`,
+            );
         }
 
         case "set-tempo": {
             const bpm = Math.max(20, Math.min(320, Math.round(action.bpm)));
-            const callText = `@tempo(${bpm})`;
-            const inPlace = target?.kind === "tempo"
-                ? (source.slice(target.span.start, target.span.end).trimStart().startsWith("@") ? callText : String(bpm))
-                : null;
-            return applySettingEdit(source, index, target, action.slot, inPlace, callText);
+            return applySettingEdit(
+                source, maskedSource, getSyntax(), index, target, action.slot, "tempo", ["tempo"],
+                [{ index: 0, name: "bpm", value: String(bpm) }],
+                String(bpm), `@tempo(${bpm})`,
+            );
         }
 
         case "reflow-bars": {
@@ -525,54 +742,43 @@ export function applyScoreEditAction(
                 }
                 return { edits: [], nextMode: "insert", nextSpan: null };
             }
+            const selectNeighbor = (beforeEnd: number, afterStart: number, edits: SourceEdit[]): ScoreEditResult => {
+                const neighbor = [...index.streamTargets].reverse().find(t => t.unitSpan.end <= beforeEnd)
+                    ?? index.streamTargets.find(t => t.span.start >= afterStart) ?? null;
+                return { edits, nextMode: neighbor ? "select" : "insert", nextSpan: neighbor ? mapSpanThroughEdits(neighbor.span, edits) : null };
+            };
             if (target.kind === "relation") {
-                const prev = [...index.streamTargets].reverse().find(t => t.span.end <= target.span.start)
-                    ?? index.streamTargets[0] ?? null;
-                const edits = deleteRelationCallAndOrphanLabels(source, maskedSource, target.span, target.relationKind);
-                return { edits, nextMode: prev ? "select" : "insert", nextSpan: prev ? mapSpanThroughEdits(prev.span, edits) : null };
+                const edits = deleteRelationCallAndOrphanLabels(source, maskedSource, target.span, target.relationKind, getSyntax());
+                return selectNeighbor(target.span.start, 0, edits);
             }
             if ((target.kind === "meter" || target.kind === "key") && target.inHeader) {
                 return { edits: [], nextMode: "select", nextSpan: target.span };
             }
-            if (target.kind === "note" && target.isGrace && target.graceBranchParent) {
+            const syntax = getSyntax();
+            if (target.kind === "note" && target.graceBranchParent) {
                 const gp = target.graceBranchParent;
                 if (countTemporalsInSubtree(gp.grace, compiled.lowering.astToTemporal) <= 1) {
-                    const hostText = source.slice(gp.host.sourceSpan.start, gp.host.sourceSpan.end);
-                    return {
-                        edits: [{ span: gp.sourceSpan, text: hostText }],
-                        nextMode: "select",
-                        nextSpan: { start: gp.sourceSpan.start, end: gp.sourceSpan.start + hostText.length },
-                    };
+                    const baseEdits: SourceEdit[] = [{ span: gp.sourceSpan, text: source.slice(gp.host.sourceSpan.start, gp.host.sourceSpan.end) }];
+                    const edits = deleteWithOrphanCleanup(source, maskedSource, compiled.ast, gp.grace, baseEdits, syntax);
+                    return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(gp.host.sourceSpan, edits) };
                 }
             }
-            const effectiveUnitSpan = target.kind === "note" && target.graceHostParent
-                ? target.graceHostParent.sourceSpan
-                : target.unitSpan;
-            const neighbor = [...index.streamTargets].reverse().find(t => t.unitSpan.end <= effectiveUnitSpan.start)
-                ?? index.streamTargets.find(t => t.span.start >= effectiveUnitSpan.end) ?? null;
-            const delSpan = deleteRangeCleanly(source, effectiveUnitSpan);
-            const edits: SourceEdit[] = [{ span: delSpan, text: "" }];
-
-            if ((target.kind === "note" || target.kind === "dash") && target.label) {
-                const { syntax } = analyzeScoreSyntax(source);
-                const labelPos = source.indexOf(`@${target.label}`, target.stemSpan.start);
-                const group = labelPos >= 0 ? labelSymbolAt(source, syntax, labelPos) : null;
-                if (group) {
-                    // 引用只归属最内层调用：外层 `@tuplet` 等只是容器，不随之解包
-                    for (const call of new Set(group.references.map(r => callAt(syntax.calls, r.start)))) {
-                        const rawName = call?.name.toLowerCase() ?? "";
-                        if (!call || !isRelationKind(rawName)) continue;
-                        for (const relEdit of deleteRelationCallAndOrphanLabels(source, maskedSource, call.span, rawName, syntax)) {
-                            if (relEdit.span.end < delSpan.start || relEdit.span.start > delSpan.end) edits.push(relEdit);
-                            else {
-                                delSpan.start = Math.min(delSpan.start, relEdit.span.start);
-                                delSpan.end = Math.max(delSpan.end, relEdit.span.end);
-                            }
-                        }
-                    }
-                }
+            if (target.kind === "note" && target.chordParent) {
+                const { fold, child } = target.chordParent;
+                const foldEdits = removeFoldMembers(source, maskedSource, fold, [child]);
+                if (!foldEdits) return { edits: [], nextMode: "select", nextSpan: target.span };
+                const edits = deleteWithOrphanCleanup(source, maskedSource, compiled.ast, child, foldEdits, syntax);
+                return selectNeighbor(target.span.start, target.unitSpan.end, edits);
             }
-            return { edits, nextMode: neighbor ? "select" : "insert", nextSpan: neighbor ? mapSpanThroughEdits(neighbor.span, edits) : null };
+            const deletedAst = target.kind === "note"
+                ? target.graceHostParent ?? climbSingleWrappers(target.foldAst ?? target.ast)
+                : climbSingleWrappers(target.ast);
+            const edits = deleteWithOrphanCleanup(
+                source, maskedSource, compiled.ast, deletedAst,
+                [{ span: deleteRangeCleanly(source, deletedAst.sourceSpan), text: "" }],
+                syntax,
+            );
+            return selectNeighbor(deletedAst.sourceSpan.start, deletedAst.sourceSpan.end, edits);
         }
     }
 }
@@ -594,15 +800,16 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
     }
 
     if (picked.length < 2) throw new ErrorDiagnostic("E_EDIT_RELATION_TARGETS", "@{fn} 至少需要选择两个端点", { start: 0, end: 0 }, { fn: spec.kind });
+    const { syntax } = analyzeScoreSyntax(source);
     const endpoints = spec.kind === "tie" || spec.kind === "beam" ? picked : [picked[0], picked.at(-1)!];
-    const allocated = allocateLabels(source, spec.kind[0], endpoints.filter(ep => !ep.label).length);
+    const allocated = allocateLabels(source, spec.kind[0], endpoints.filter(ep => !ep.labelNode).length);
     let allocIndex = 0;
 
     const edits: SourceEdit[] = [];
     const labels = endpoints.map(ep => {
-        if (ep.label) return ep.label;
+        if (ep.labelNode) return ep.labelNode.label;
         const label = allocated[allocIndex++];
-        const pos = ep.labelInsertOffset;
+        const pos = ep.span.end;
         const afterChar = source[pos] ?? "";
         edits.push({ span: { start: pos, end: pos }, text: `@${label}${afterChar && !/[\s(){},]/.test(afterChar) ? " " : ""}` });
         return label;
@@ -617,10 +824,9 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
     const insertAt = lastEndpoint.unitSpan.end;
     const prevEdit = edits.at(-1);
     if (prevEdit && prevEdit.span.start === insertAt && prevEdit.span.end === insertAt) {
-        const trail = insertAt < source.length && !/[\s)}\],]/.test(source[insertAt]) ? " " : "";
-        prevEdit.text = `${prevEdit.text.trimEnd()} ${callText}${trail}`;
+        prevEdit.text = `${prevEdit.text.trimEnd()} ${callText}${trailingSpace(source, insertAt, syntax)}`;
     } else {
-        edits.push({ span: { start: insertAt, end: insertAt }, text: wrapInsertionText(source, insertAt, callText).fullText });
+        edits.push({ span: { start: insertAt, end: insertAt }, text: wrapInsertionText(source, insertAt, callText, syntax).fullText });
     }
 
     return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(lastEndpoint.span, edits) };

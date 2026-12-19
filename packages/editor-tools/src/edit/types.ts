@@ -6,6 +6,9 @@
  */
 import {
     Fraction,
+    type ASTFunctionNode,
+    type ASTLabelNode,
+    type ASTNodeBase,
     type CompileScoreResult,
     type DivNode,
     type GraceNode,
@@ -40,68 +43,59 @@ export interface BaseEditTarget {
     readonly compiledDuration: Fraction;
     /** 若位于 @tuplet 内部，记录外层 @tuplet 调用区间以免在其内部误插小节线 */
     readonly enclosingTupletSpan?: SourceSpan;
-    /** 是否为 @up / @down 和弦的非根音成员 */
-    readonly isChordMember: boolean;
+    /** 若为 `@up` / `@down` 和弦的非根音成员，记录其所属折叠节点与对应直接子节点 */
+    readonly chordParent?: { readonly fold: ASTFunctionNode; readonly child: ASTNodeBase };
     /** 所属声部轨道索引（0 为主旋律轨道） */
     readonly trackIndex: number;
 }
 
+/** 谱面流元素目标共享的底层 AST 引用 */
+interface StreamTargetBase extends BaseEditTarget {
+    readonly ast: ASTFunctionNode;
+}
+
 /** 音符目标（含语法糖 `1/.` 与显式函数 `@note(...)`） */
-export interface NoteEditTarget extends BaseEditTarget {
+export interface NoteEditTarget extends StreamTargetBase {
     readonly kind: "note";
-    /** 音符对应的底层 AST 节点 */
-    readonly noteAst: NoteNode;
-    /** 仅包裹音高/八度/变音本体的区间（不含外层 `/`、`.` 与符号） */
-    readonly noteSpan: SourceSpan;
-    /** 包裹音符本体及其独占 `/`、`.` 时值后缀的区间（后倚音 `<` 需包裹此区间以保留宿主时值） */
-    readonly stemSpan: SourceSpan;
-    /** 若挂载了 `^$symbol` 或和弦 `@up/@down`，记录该折叠节点区间 */
-    readonly foldSpan?: SourceSpan;
+    /** 音符对应的底层 AST 节点（本体区间为 `ast.sourceSpan`，默认升降号标志为 `ast.hasDefaultAcc`） */
+    readonly ast: NoteNode;
+    /** 若挂载了 `^$symbol` 或和弦 `@up/@down`，记录该折叠节点 */
+    readonly foldAst?: ASTFunctionNode;
     /** 若位于 `{1 2}/` 等多音共享减时线块内，指向最外层共享 `@div` AST 节点 */
     readonly outerSharedDiv?: DivNode;
     /** 若自身是倚音分支中的音符，指向所属 `@grace` 节点 */
     readonly graceBranchParent?: GraceNode;
     /** 若自身是挂载了倚音的宿主音符，指向所属 `@grace` 节点（删除宿主时一并清理倚音） */
     readonly graceHostParent?: GraceNode;
-    /** 是否存在包裹在 `@up/@down` 之外的单音 `@div/@dot` 包装（如 `{1^$accent}/`） */
-    readonly hasOuterWrapper: boolean;
-    /** 是否由 `@set(note.acc=...)` 注入了默认变音记号 */
-    readonly hasDefaultAcc: boolean;
-    /** 插入 `@label` 锚点的源码偏移（紧随 `stemSpan` 之后） */
-    readonly labelInsertOffset: number;
     readonly pitch: string;
     readonly acc: string;
     readonly octave: number;
     readonly rhythm: RhythmSpec;
     readonly symbols: readonly string[];
-    readonly label?: string;
-    readonly sharedDiv: boolean;
-    readonly isGrace: boolean;
+    /** 绑定到当前目标的 `@label` 节点 */
+    readonly labelNode?: ASTLabelNode;
 }
 
-export interface DashEditTarget extends BaseEditTarget {
+export interface DashEditTarget extends StreamTargetBase {
     readonly kind: "dash";
-    readonly stemSpan: SourceSpan;
     readonly outerSharedDiv?: DivNode;
-    readonly labelInsertOffset: number;
     readonly rhythm: RhythmSpec;
-    readonly label?: string;
-    readonly sharedDiv: boolean;
+    readonly labelNode?: ASTLabelNode;
 }
 
-export interface BarEditTarget extends BaseEditTarget {
+export interface BarEditTarget extends StreamTargetBase {
     readonly kind: "bar";
     readonly barType: number;
 }
 
-export interface MeterEditTarget extends BaseEditTarget {
+export interface MeterEditTarget extends StreamTargetBase {
     readonly kind: "meter";
     readonly numerator: number;
     readonly denominator: number;
     readonly inHeader: boolean;
 }
 
-export interface KeyEditTarget extends BaseEditTarget {
+export interface KeyEditTarget extends StreamTargetBase {
     readonly kind: "key";
     readonly tonality: string;
     readonly displayName: string;
@@ -109,13 +103,13 @@ export interface KeyEditTarget extends BaseEditTarget {
     readonly inHeader: boolean;
 }
 
-export interface TempoEditTarget extends BaseEditTarget {
+export interface TempoEditTarget extends StreamTargetBase {
     readonly kind: "tempo";
     readonly bpm: number;
     readonly inHeader: boolean;
 }
 
-export interface RestEditTarget extends BaseEditTarget {
+export interface RestEditTarget extends StreamTargetBase {
     readonly kind: "rest";
     readonly measures: number;
 }

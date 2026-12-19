@@ -39,10 +39,15 @@ const SYMBOLS: readonly { id: string; label: string; icon: string }[] = [
     { id: "tenuto", label: "保持", icon: "—" },
     { id: "fermata", label: "延长", icon: "𝄐" },
     { id: "tr", label: "颤音", icon: "tr" },
-    { id: "p", label: "弱", icon: "p" },
-    { id: "mf", label: "中强", icon: "mf" },
-    { id: "f", label: "强", icon: "f" },
 ];
+
+const DYNAMICS: readonly [id: string, label: string][] = [
+    ["ppp", "极弱"], ["pp", "很弱"], ["p", "弱"], ["mp", "中弱"],
+    ["mf", "中强"], ["f", "强"], ["ff", "很强"], ["fff", "极强"],
+];
+
+const renderSymbolBtn = (id: string, label: string, icon = id) =>
+    `<button type="button" class="pad-btn chip-btn" data-symbol="${id}" title="${label}" aria-label="${label}"><strong>${icon}</strong></button>`;
 
 const BAR_TYPES: readonly { type: number; symbol: string; label: string }[] = [
     { type: 0, symbol: "|", label: "单小节线" },
@@ -164,8 +169,11 @@ export function renderScorePadMarkup(): string {
                         <div class="scorepad-chip-row" id="padRelations">
                             ${RELATION_COMMANDS.map(cmd => `<button type="button" class="pad-btn chip-btn" data-relation-cmd="${cmd.kind}" title="${cmd.label}" aria-label="${cmd.label}"><strong>${cmd.icon}</strong></button>`).join("")}
                         </div>
+                        <div class="scorepad-chip-row" id="padDynamics" role="group" aria-label="力度">
+                            ${DYNAMICS.map(([id, label]) => renderSymbolBtn(id, label)).join("")}
+                        </div>
                         <div class="scorepad-chip-row" id="padSymbols">
-                            ${SYMBOLS.map(sym => `<button type="button" class="pad-btn chip-btn" data-symbol="${sym.id}" title="${sym.label}" aria-label="${sym.label}"><strong>${sym.icon}</strong></button>`).join("")}
+                            ${SYMBOLS.map(sym => renderSymbolBtn(sym.id, sym.label, sym.icon)).join("")}
                             <button type="button" class="pad-btn chip-btn" data-grace="pre" title="前倚音" aria-label="前倚音"><code>X&gt;</code></button>
                             <button type="button" class="pad-btn chip-btn" data-grace="post" title="后倚音" aria-label="后倚音"><code>&lt;X</code></button>
                         </div>

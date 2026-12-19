@@ -68,7 +68,7 @@ export function countTemporalsInSubtree(node: ASTNodeBase, astToTemporal: Readon
 
 interface AncestorContext {
     inHeader: boolean;
-    isChordMember: boolean;
+    chordParent?: { readonly fold: ASTFunctionNode; readonly child: ASTNodeBase };
     enclosingTupletSpan?: SourceSpan;
     graceBranchParent?: GraceNode;
     graceHostParent?: GraceNode;
@@ -78,14 +78,14 @@ interface AncestorContext {
 /**
  * 沿 AST `.parent` 链单次向上扫描（O(depth)），一次性收集该节点所处的：
  * - `@head` 头部区域标记
- * - `@up` / `@down` 和弦从属音标记
+ * - `@up` / `@down` 和弦从属音的父折叠与子节点
  * - 外层 `@tuplet` 区间
  * - `@grace` 倚音分支或宿主关系
  * - 最外层多音共享 `@div` 包装节点
  */
 function analyzeAncestors(node: ASTNodeBase, astToTemporal: ReadonlyMap<ASTNodeBase, TemporalNodeBase[]>): AncestorContext {
     let inHeader = false;
-    let isChordMember = false;
+    let chordParent: AncestorContext["chordParent"];
     let enclosingTupletSpan: SourceSpan | undefined;
     let graceBranchParent: GraceNode | undefined;
     let graceHostParent: GraceNode | undefined;
@@ -97,26 +97,31 @@ function analyzeAncestors(node: ASTNodeBase, astToTemporal: ReadonlyMap<ASTNodeB
         const name = p.callName;
         if (name === "head") inHeader = true;
         else if (name === "tuplet") enclosingTupletSpan = { ...p.sourceSpan };
-        else if ((name === "up" || name === "down") && p.children && p.children[0] !== cur) isChordMember = true;
-        else if (p instanceof GraceNode) {
+        else if (!chordParent && (name === "up" || name === "down") && p.children && p.children[0] !== cur && !graceBranchParent) {
+            chordParent = { fold: p, child: cur };
+        } else if (p instanceof GraceNode) {
             if (p.grace === cur) graceBranchParent = p;
             else if (p.host === cur) graceHostParent = p;
         } else if (p instanceof DivNode && countTemporalsInSubtree(p, astToTemporal, 2) > 1) {
             outerSharedDiv = p;
         }
     }
-    return { inHeader, isChordMember, enclosingTupletSpan, graceBranchParent, graceHostParent, outerSharedDiv };
+    return { inHeader, chordParent, enclosingTupletSpan, graceBranchParent, graceHostParent, outerSharedDiv };
 }
 
 const isBraceItem = (c: ASTNodeBase) => !(c instanceof ASTLabelNode) && !(c instanceof ASTTextNode);
 
-/** 沿父链向上攀爬所有仅包裹当前单个节点的 `{...}`、`@div`、`@dot` 节点 */
+/** 沿父链向上攀爬所有仅包裹当前单个节点的 `{...}`、`@div` 与 `@dot`（排除文档根与 `@voice`/`@head` 体） */
 export function climbSingleWrappers(start: ASTNodeBase): ASTNodeBase {
     let cur = start;
     for (let p = cur.parent; p; p = cur.parent) {
         if (p instanceof ASTBraceNode) {
-            // find/every 在第二个有效元素处即停，避免对整段谱面所在的大括号全量过滤
-            if (p.content.find(isBraceItem) === cur && p.content.every(c => c === cur || !isBraceItem(c))) { cur = p; continue; }
+            if (!p.parent) break;
+            if (p.parent instanceof ASTFunctionNode && (p.parent.callName === "voice" || p.parent.callName === "head")) break;
+            if (p.content.find(isBraceItem) === cur && p.content.every(c => c === cur || !isBraceItem(c))) {
+                cur = p;
+                continue;
+            }
         } else if (p instanceof ASTFunctionNode && (p.callName === "div" || p.callName === "dot")) {
             cur = p;
             continue;
@@ -126,21 +131,45 @@ export function climbSingleWrappers(start: ASTNodeBase): ASTNodeBase {
     return cur;
 }
 
-/** 在指定子树及其紧邻右侧兄弟节点中查找绑定到目标 AST 节点集合的 `@label` 节点 */
-function findLabelNodeFor(root: ASTNodeBase, targets: ReadonlySet<ASTNodeBase>): ASTLabelNode | undefined {
-    if (root instanceof ASTLabelNode && targets.has(root.target)) return root;
-    for (const child of root.children ?? []) {
-        const found = findLabelNodeFor(child, targets);
-        if (found) return found;
-    }
-    const siblings = root.parent?.children;
+/** 遍历整棵 AST，按 `ASTLabelNode.target` 对象身份建立标签索引 */
+function collectLabelNodes(root: ASTNodeBase, map = new Map<ASTNodeBase, ASTLabelNode>()): Map<ASTNodeBase, ASTLabelNode> {
+    if (root instanceof ASTLabelNode) map.set(root.target, root);
+    for (const child of root.children ?? []) collectLabelNodes(child, map);
+    return map;
+}
+
+function isDescendantOrSelf(node: ASTNodeBase, ancestor: ASTNodeBase): boolean {
+    for (let cur: ASTNodeBase | null = node; cur; cur = cur.parent) if (cur === ancestor) return true;
+    return false;
+}
+
+/** 收集整棵 AST 中所有绑定目标位于 `deletedRoot` 子树（含自身）内的 `ASTLabelNode` */
+export function collectDeletedLabels(root: ASTNodeBase, deletedRoot: ASTNodeBase, out: ASTLabelNode[] = []): ASTLabelNode[] {
+    if (root instanceof ASTLabelNode && isDescendantOrSelf(root.target, deletedRoot)) out.push(root);
+    for (const child of root.children ?? []) collectDeletedLabels(child, deletedRoot, out);
+    return out;
+}
+
+/** 查找紧随 `node` 右侧、绑定到 `node` 或其后代节点的兄弟 `@label` 节点 */
+export function trailingSiblingLabel(node: ASTNodeBase): ASTLabelNode | undefined {
+    const siblings = node.parent?.children;
     if (!siblings) return undefined;
-    for (let i = siblings.indexOf(root) + 1; i > 0 && i < siblings.length; i++) {
+    for (let i = siblings.indexOf(node) + 1; i > 0 && i < siblings.length; i++) {
         const sib = siblings[i];
-        if (sib instanceof ASTLabelNode && targets.has(sib.target)) return sib;
+        if (sib instanceof ASTLabelNode) return isDescendantOrSelf(sib.target, node) ? sib : undefined;
         if (!(sib instanceof ASTTextNode)) break;
     }
     return undefined;
+}
+
+/** 穿透单成员大括号包装，提取其中带定义的 `SymbolNode` */
+export function unwrapSymbolNode(node: ASTNodeBase): SymbolNode | null {
+    while (node instanceof ASTBraceNode) {
+        const items = node.content.filter(isBraceItem);
+        if (items.length !== 1) return null;
+        node = items[0];
+    }
+    return node instanceof SymbolNode && node.definition?.name ? node : null;
 }
 
 /**
@@ -148,26 +177,30 @@ function findLabelNodeFor(root: ASTNodeBase, targets: ReadonlySet<ASTNodeBase>):
  * 提取生效的时值（`div`/`dot`）、折叠装饰符号列表（`symbols`）与绑定的 `@label`。
  */
 function resolveNoteAst(
+    source: string,
     temporal: TemporalNodeBase,
     isGrace: boolean,
+    labelNodesByTarget: ReadonlyMap<ASTNodeBase, ASTLabelNode>,
 ) {
     const noteAst = temporal.ast as unknown as ASTFunctionNode;
-    const labelTargets = new Set<ASTNodeBase>([noteAst]);
     const stemAst = climbSingleWrappers(noteAst);
     let outerAst = stemAst;
     let foldAst: ASTFunctionNode | undefined;
     let div = Number(temporal.addon?.["@div"]) || 0;
     let dot = Number(temporal.addon?.["@dot"]) || 0;
 
-    if (outerAst.parent instanceof ASTFunctionNode
+    const parentFold = outerAst.parent instanceof ASTFunctionNode
         && (outerAst.parent.callName === "up" || outerAst.parent.callName === "down")
-        && outerAst.parent.children?.[0] === outerAst) {
-        foldAst = outerAst.parent;
-        labelTargets.add(foldAst);
-        const rootHost = temporal.rootHost;
-        div = Math.max(div, Number(rootHost.addon?.["@div"]) || 0);
-        dot = Math.max(dot, Number(rootHost.addon?.["@dot"]) || 0);
-        outerAst = climbSingleWrappers(foldAst);
+        ? outerAst.parent : undefined;
+    const isFoldHost = parentFold?.children?.[0] === outerAst;
+    if (parentFold) {
+        foldAst = parentFold;
+        if (isFoldHost) {
+            const rootHost = temporal.rootHost;
+            div = Math.max(div, Number(rootHost.addon?.["@div"]) || 0);
+            dot = Math.max(dot, Number(rootHost.addon?.["@dot"]) || 0);
+            outerAst = climbSingleWrappers(foldAst);
+        }
     }
 
     // 倚音在 lowering 时默认多加了一层 @div(1)，还原回源码书写的减时线数
@@ -175,20 +208,22 @@ function resolveNoteAst(
 
     const symbols: string[] = [];
     for (const child of (foldAst?.children ?? []).slice(1)) {
-        if (child instanceof SymbolNode && child.definition?.name) symbols.push(child.definition.name);
+        const sym = unwrapSymbolNode(child);
+        if (sym) symbols.push(sym.definition!.name);
     }
 
-    const labelNode = findLabelNodeFor(outerAst, labelTargets) ?? findLabelNodeFor(stemAst, labelTargets);
-    const label = labelNode?.label ?? noteAst.label ?? foldAst?.label;
-    const unitEnd = Math.max(outerAst.sourceSpan.end, labelNode?.sourceSpan.end ?? 0);
+    const labelNode = labelNodesByTarget.get(noteAst)
+        ?? (isFoldHost && foldAst ? labelNodesByTarget.get(foldAst) : undefined);
+    const trailingLabel = trailingSiblingLabel(outerAst);
+    const contiguousTrailing = trailingLabel && !/\S/.test(source.slice(outerAst.sourceSpan.end, trailingLabel.sourceSpan.start))
+        ? trailingLabel : undefined;
+    const unitEnd = Math.max(outerAst.sourceSpan.end, contiguousTrailing?.sourceSpan.end ?? 0);
 
     return {
-        noteAst,
         stemAst,
-        outerAst,
         foldAst,
         unitSpan: { start: outerAst.sourceSpan.start, end: unitEnd },
-        label,
+        labelNode,
         symbols,
         rhythm: { div, dot },
     };
@@ -324,7 +359,7 @@ export function insertSlotAfter(
         const clamped = Math.min(source.length, Math.max(0, afterSpan.end));
         const prev = [...index.streamTargets].reverse().find(t =>
             !((t.kind === "meter" || t.kind === "key" || t.kind === "tempo") && t.inHeader)
-            && !(t.kind === "note" && t.isGrace)
+            && !(t.kind === "note" && t.graceBranchParent)
             && t.postGroupInsertEnd <= clamped
         );
         const breaks = findBreaksBetween(compiled, prev ? prev.unitSpan.end : 0, clamped);
@@ -367,6 +402,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         })
         .map(v => v.ast.sourceSpan);
 
+    const labelNodesByTarget = collectLabelNodes(compiled.ast);
     const streamTargets: ScoreStreamTarget[] = [];
     const seenAst = new Set<ASTNodeBase>();
 
@@ -376,7 +412,8 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         seenAst.add(ast);
         const callName = ast.callName;
         const anc = ctxByAst.get(ast)!;
-        const base: BaseEditTarget = {
+        const base: BaseEditTarget & { readonly ast: ASTFunctionNode } = {
+            ast,
             span: { ...ast.sourceSpan },
             unitSpan: { ...ast.sourceSpan },
             postGroupInsertEnd: anc.inHeader || anc.graceBranchParent
@@ -385,45 +422,38 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             region: getLayoutBounds(compiled.layout.hostOf(temporal)!, true),
             compiledDuration: temporal.rootHost.T.clone(),
             enclosingTupletSpan: anc.enclosingTupletSpan,
-            isChordMember: anc.isChordMember,
+            chordParent: anc.chordParent,
             trackIndex: Math.max(0, compiled.lowering.tracks.indexOf(temporal.rootHost.track)),
         };
 
         if (callName === "note" || callName === "dash") {
             const isGrace = Boolean(anc.graceBranchParent);
-            const resolved = resolveNoteAst(temporal, isGrace);
+            const resolved = resolveNoteAst(source, temporal, isGrace, labelNodesByTarget);
             const postGroupInsertEnd = isGrace
                 ? resolved.unitSpan.end
                 : resolvePostGroupInsertOffset(ast, resolved.unitSpan.end, rawNonHeaderSpans);
             const common = {
                 ...base,
                 span: { ...resolved.stemAst.sourceSpan },
-                stemSpan: { ...resolved.stemAst.sourceSpan },
                 unitSpan: resolved.unitSpan,
                 postGroupInsertEnd,
                 outerSharedDiv: anc.outerSharedDiv,
-                labelInsertOffset: resolved.stemAst.sourceSpan.end,
                 rhythm: resolved.rhythm,
-                label: resolved.label,
-                sharedDiv: Boolean(anc.outerSharedDiv),
+                labelNode: resolved.labelNode,
             };
             if (ast instanceof NoteNode) {
                 const nt = temporal as TemporalNodeBase & { name: string; acc: string; displayAcc?: string; octave: number };
                 streamTargets.push({
                     ...common,
                     kind: "note",
-                    noteAst: ast,
-                    noteSpan: { ...ast.sourceSpan },
-                    foldSpan: resolved.foldAst ? { ...resolved.foldAst.sourceSpan } : undefined,
+                    ast,
+                    foldAst: resolved.foldAst,
                     graceBranchParent: anc.graceBranchParent,
                     graceHostParent: anc.graceHostParent,
-                    hasOuterWrapper: Boolean(resolved.foldAst && resolved.outerAst !== resolved.foldAst),
-                    hasDefaultAcc: ast.hasDefaultAcc,
                     pitch: nt.name,
                     acc: nt.displayAcc ?? nt.acc,
                     octave: nt.octave,
                     symbols: resolved.symbols,
-                    isGrace,
                 });
             } else if (callName === "dash") {
                 streamTargets.push({ ...common, kind: "dash" });
@@ -455,14 +485,13 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             region: unionRects(attachment.regions),
             regions: attachment.regions,
             compiledDuration: new Fraction(0, 1),
-            isChordMember: false,
             trackIndex: 0,
         });
     }
 
     const bodyTargets = streamTargets.filter(t =>
         !((t.kind === "meter" || t.kind === "key" || t.kind === "tempo") && t.inHeader)
-        && !(t.kind === "note" && t.isGrace)
+        && !(t.kind === "note" && t.graceBranchParent)
     );
     const lastMusical = [...bodyTargets].reverse().find(t =>
         t.kind === "note" || t.kind === "dash" || t.kind === "bar" || t.kind === "rest"
@@ -498,7 +527,7 @@ export function editTargetAt(index: ScoreEditIndex, spanOrPos: SourceSpan | numb
     }
     for (const t of index.targets) {
         if ((t.span.start === spanOrPos.start && t.span.end === spanOrPos.end)
-            || (t.kind === "note" && t.noteSpan.start === spanOrPos.start && t.noteSpan.end === spanOrPos.end)
+            || (t.kind === "note" && t.ast.sourceSpan.start === spanOrPos.start && t.ast.sourceSpan.end === spanOrPos.end)
             || (t.unitSpan.start === spanOrPos.start && t.unitSpan.end === spanOrPos.end)) return t;
     }
     let best: ScoreEditTarget | null = null, bestDiff = Infinity;

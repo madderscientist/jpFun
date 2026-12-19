@@ -168,6 +168,11 @@ test("toggling symbols and grace notes on a note", () => {
         ["staccato", "1/^$staccato 2", ["staccato"]],
         ["accent", "1/^$staccato ^$accent 2", ["staccato", "accent"]],
         ["staccato", "1/^$accent 2", ["accent"]],
+        ["p", "1/^$accent _$p 2", ["accent", "p"]],
+        ["mf", "1/^$accent _$mf 2", ["accent", "mf"]],
+        ["ppp", "1/^$accent _$ppp 2", ["accent", "ppp"]],
+        ["fff", "1/^$accent _$fff 2", ["accent", "fff"]],
+        ["fff", "1/^$accent 2", ["accent"]],
         ["accent", "1/ 2", []],
     ]) {
         const res = runEdit(source, 0, { type: "toggle-symbol", symbol });
@@ -177,13 +182,32 @@ test("toggling symbols and grace notes on a note", () => {
     }
 
     assertEdits([
-        // 插入前倚音并删除还原
+        // 力度互斥与 AST 折叠符号改写（下方默认 _$p、保留原方向、@symbol / @up 拆包、外层包装保护）
+        ["1 _ $p ^ $f ^$accent 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1 _ $mf ^$accent 2"],
+        ["1^$pppp ^$f 2", 0, { type: "toggle-symbol", symbol: "pppp" }, "1 2"],
+        ['1 _ @symbol(p, name="f", size=0.6em) 2', 0, { type: "toggle-symbol", symbol: "mf" }, '1 _ @symbol(p, name="mf", size=0.6em) 2'],
+        ["@up(1, $p) 2", 0, { type: "toggle-symbol", symbol: "mf" }, "@up(1, $mf) 2"],
+        ["@up(1, $p) 2", 0, { type: "toggle-symbol", symbol: "p" }, "1 2"],
+        ["@up(1, 3)/. 2", 0, { type: "toggle-symbol", symbol: "p" }, "{@up(1, 3)_$p}/. 2"],
+        ["{1^$accent}/ 2", 0, { type: "toggle-symbol", symbol: "p" }, "{1^$accent _$p}/ 2"],
+        ["1^3 ^$p 2", 1, { type: "toggle-symbol", symbol: "mf" }, "1^3 ^$mf 2"],
+        // 插入前倚音、后倚音与删除还原（支持和弦成员、折叠符号、标签与外层时值）
         ["1 2", 0, { type: "insert-grace", side: "pre", pitch: "6" }, "6>1 2"],
+        ["1^3^5 2", 1, { type: "insert-grace", side: "pre", pitch: "6" }, "1^{6>3}^5 2"],
         ["6>1 2", 0, { type: "delete" }, "1 2"],
-        // 删除倚音宿主时连同倚音整体删除，不将倚音转移给后继音符
         ["6>1 2", 1, { type: "delete" }, "2"],
-        // 后倚音保持宿主原有的减时线与附点
+        ["6>1@a 2@b @tie(a,b)", 1, { type: "delete" }, "2"],
         ["1/. 2", 0, { type: "insert-grace", side: "post", pitch: "6" }, "1/.<6 2"],
+        ["1/^$accent 2", 0, { type: "insert-grace", side: "post", pitch: "6" }, "{1/^$accent}<6 2"],
+        ["1^3^5 2", 1, { type: "insert-grace", side: "post", pitch: "6" }, "1^{3<6}^5 2"],
+        ["1@a 2@b @tie(a, b)", 0, { type: "insert-grace", side: "post", pitch: "6" }, "1@a <6 2@b @tie(a, b)"],
+        ["{1^$accent}/@a 2@b @tie(a, b)", 0, rhythm(2), "{1//^$accent}@a 2@b @tie(a, b)"],
+        ["{1^$p}<6 2", 0, rhythm(2), "{1//^$p}<6 2"],
+        // 删除和弦成员、多关系共享端点与倚音分支成员
+        ["1^3^5 2", 1, { type: "delete" }, "1^5 2"],
+        ["1^3@a 2@b @tie(a,b)", 1, { type: "delete" }, "1 2"],
+        ["1^3<{5 6} 2", 2, { type: "delete" }, "1^3<{6} 2"],
+        ["1@a 2@b @tie(a,b) @gliss(a,b)", 0, { type: "delete" }, "2"],
     ]);
 });
 
@@ -217,11 +241,12 @@ test("multi-note relation commands (@tie, @gliss, @tuplet) and orphan label clea
     // 关系调用嵌在 @tuplet 内时，只删除该关系，外层连音保持不动
     assert.equal(runEdit("@tuplet({1@a 2@b @tie(a,b) 3 4}, 2) 5", 0, { type: "delete" }).nextSource, "@tuplet({2 3 4}, 2) 5");
 
-    // 拾取前 3 个音符创建三连音 @tuplet，再点击删除解包还原
+    // 拾取前 3 个音符创建三连音 @tuplet，再点击删除解包还原（多组大括号不误拆）
     const tupletRes = applyRelationCommand(source, { kind: "tuplet", targets: [streamTargets[0], streamTargets[2]], normal: 2 });
     const tupletSource = applySourceEditsToText(source, tupletRes.edits);
     assert.equal(tupletSource, "@tuplet({1/ 2/ 3/}, 2) 5/");
     assert.equal(runEdit(tupletSource, relation("tuplet"), { type: "delete" }).nextSource, "1/ 2/ 3/ 5/");
+    assert.equal(runEdit("@tuplet({1/} {2/ 3/}, 2) 5/", relation("tuplet"), { type: "delete" }).nextSource, "{1/} {2/ 3/} 5/");
 });
 
 test("mid-score meter change, barline type change, and barline reflow", () => {
@@ -247,6 +272,11 @@ test("mid-score meter change, barline type change, and barline reflow", () => {
         ["1 2 3 4 |", null, { type: "insert-line-break" }, "1 2 3 4 |\n\n"],
         ["1 2 3 4 |\n\n", null, appendNote("5"), "1 2 3 4 |\n\n5"],
         ["1 2\u3000\u30003", 1, { type: "insert-line-break" }, "1 2\n\n3"],
+        // 7. 显式设置调用原位改写实参（保留额外命名参数与引号）
+        ["@meter(3, 4, size=1em) 1", 0, { type: "set-meter", numerator: 6, denominator: 8 }, "@meter(6, 8, size=1em) 1"],
+        ['@key("F#", size=1em) 1', 0, { type: "set-key", tonality: "G" }, '@key("G", size=1em) 1'],
+        ["@tempo(120, size=1em) 1", 0, { type: "set-tempo", bpm: 96 }, "@tempo(96, size=1em) 1"],
+        ["@bar(length=2em) 1", 0, { type: "set-bar", barType: 3 }, "@bar(length=2em, type=3) 1"],
     ]);
 
     // 5. 删除被 @tie 引用的带标签音符时一并清理失效关系调用

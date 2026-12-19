@@ -6,14 +6,14 @@
  */
 import {
     analyzeScoreSyntax,
-    findClosingQuote,
     skipSpaces,
     skipSpacesBack,
     type Rect,
     type SourceEdit,
     type SourceSpan,
+    type SyntaxAnalysis,
 } from "jpfun";
-import type { NoteEditTarget, DashEditTarget, RhythmSpec } from "./types.js";
+import type { RhythmSpec } from "./types.js";
 
 /** 将一组不重叠的 SourceEdit 补丁合成为新源码文本 */
 export { applySourceEdits as applySourceEditsToText } from "jpfun";
@@ -51,15 +51,45 @@ export function unionRects(rects: readonly Rect[]): Rect {
     return left < Infinity ? { x: left, y: top, w: right - left, h: bottom - top } : { x: 0, y: 0, w: 0, h: 0 };
 }
 
+function delimiterStackAt(source: string, pos: number, syntax: SyntaxAnalysis = analyzeScoreSyntax(source).syntax): string[] {
+    const stack: string[] = [];
+    for (const { kind, span } of syntax.tokens) {
+        if (span.start >= pos) break;
+        if (kind !== "punctuation") continue;
+        const ch = source[span.start];
+        if (ch === "(" || ch === "{") stack.push(ch);
+        else if (ch === ")" && stack.at(-1) === "(") stack.pop();
+        else if (ch === "}" && stack.at(-1) === "{") stack.pop();
+    }
+    return stack;
+}
+
+/** 基于 `analyzeScoreSyntax` 真实语法记号判断 `pos` 是否直接处于 `@call(...)` 实参顶层 */
+export function isInCallArg(source: string, pos: number, syntax?: SyntaxAnalysis): boolean {
+    return delimiterStackAt(source, pos, syntax).at(-1) === "(";
+}
+
+/** 判断在 `pos` 处插入/追加词元后是否需要补尾随空格（仅函数实参顶层免除逗号前空格） */
+export function trailingSpace(source: string, pos: number, syntax?: SyntaxAnalysis): string {
+    const next = source[pos] ?? "";
+    return next && !/[\s)}\]]/.test(next) && !(next === "," && isInCallArg(source, pos, syntax)) ? " " : "";
+}
+
 /**
  * 在指定偏移插入源码片段时，自动按上下文补齐前后分隔空白：
  * - 若插入点位于裸 `H.title: ...` 等头部糖行末尾，必须先补 `\n` 避免新音符被吞入标题文本
+ * - 仅在函数实参顶层免除逗号前的分隔空格，防止顶层插入片段与低八度 `,2` 粘连
  * - 返回完整插入串及核心片段在新文档中的起止偏移 `[innerStart, innerEnd]`
  */
-export function wrapInsertionText(source: string, pos: number, text: string): { fullText: string; innerStart: number; innerEnd: number } {
+export function wrapInsertionText(
+    source: string,
+    pos: number,
+    text: string,
+    syntax?: SyntaxAnalysis,
+): { fullText: string; innerStart: number; innerEnd: number } {
     const onBareHeaderLine = pos > 0 && /(?:^|\r?\n)\s*H\.[a-z]+:[^\r\n]*$/.test(source.slice(0, pos));
     const lead = onBareHeaderLine ? "\n" : (pos > 0 && !/[\s({[]/.test(source[pos - 1]) ? " " : "");
-    const trail = pos < source.length && !/[\s)}\],]/.test(source[pos]) ? " " : "";
+    const trail = trailingSpace(source, pos, syntax);
     return {
         fullText: `${lead}${text}${trail}`,
         innerStart: pos + lead.length,
@@ -80,41 +110,22 @@ export function formatPitchToken(pitch: string, acc: string, octave: number): st
     return `${acc}${pitch}${octText}`;
 }
 
-/** 将音高与时值（减时线 `/`、附点 `.`）及可选 `@label` 拼接为完整音符语法糖 */
-export function formatNoteWithRhythm(pitch: string, acc: string, octave: number, rhythm: RhythmSpec, label?: string): string {
+/** 将音高与时值（减时线 `/`、附点 `.`）拼接为完整音符语法糖 */
+export function formatNoteWithRhythm(pitch: string, acc: string, octave: number, rhythm: RhythmSpec): string {
     const base = formatPitchToken(pitch, acc, octave);
     const divPart = "/".repeat(Math.max(0, Math.trunc(rhythm.div)));
     const dotPart = ".".repeat(Math.max(0, Math.trunc(rhythm.dot)));
-    return `${base}${divPart}${dotPart}${label ? `@${label}` : ""}`;
-}
-
-/** 重写音符或延长线的 `stemSpan`（保留内部原有的 `@label` 绑定） */
-export function formatStemSlice(source: string, member: NoteEditTarget | DashEditTarget, rhythm: RhythmSpec): string {
-    const baseSpan = member.kind === "note" ? member.noteSpan : { start: member.stemSpan.start, end: member.stemSpan.start + 1 };
-    const baseText = member.kind === "note" ? source.slice(baseSpan.start, baseSpan.end) : "-";
-    const hasInternalLabel = Boolean(member.label
-        && member.stemSpan.end >= (baseSpan.end + member.label.length + 1)
-        && source.slice(member.stemSpan.start, member.stemSpan.end).includes(`@${member.label}`));
-    return `${baseText}${"/".repeat(rhythm.div)}${".".repeat(rhythm.dot)}${hasInternalLabel && member.label ? `@${member.label}` : ""}`;
+    return `${base}${divPart}${dotPart}`;
 }
 
 /**
  * 判定指定位置是否可以使用顶层双回车 `\n\n` 换行语法糖：
  * `BrNode.deSugarAtom` 仅在括号深度为 0 且不处于 `N:` / `L:` 声部行内时才将 `\n\n` 解析为换行。
  */
-export function isTopLevelLineBreakAllowed(masked: string, pos: number): boolean {
-    let depth = 0;
-    for (let i = 0; i < pos; i++) {
-        const ch = masked[i];
-        if (ch === '"') {
-            i = findClosingQuote(masked, i, pos);
-            if (i < 0) break;
-        } else if (ch === "{" || ch === "(") depth++;
-        else if (ch === "}" || ch === ")") depth = Math.max(0, depth - 1);
-    }
-    if (depth > 0) return false;
-    const lineStart = masked.lastIndexOf("\n", pos - 1) + 1;
-    return !/^\s*[NL](?:\([^)]*\))?:/.test(masked.slice(lineStart, pos));
+export function isTopLevelLineBreakAllowed(source: string, pos: number, syntax?: SyntaxAnalysis): boolean {
+    if (delimiterStackAt(source, pos, syntax).length > 0) return false;
+    const lineStart = source.lastIndexOf("\n", pos - 1) + 1;
+    return !/^\s*[NL](?:\([^)]*\))?:/.test(source.slice(lineStart, pos));
 }
 
 /** 扫描源码中已存在的 `@label`，按前缀（如 `t1`, `t2`）分配不冲突的新标签名 */
