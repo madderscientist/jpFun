@@ -182,6 +182,27 @@ test("toggling symbols and grace notes on a note", () => {
     }
 
     assertEdits([
+        // 力度切换覆盖完整 p+/f+ 力度族、保留 _/^ 方向与堆叠顺序、不误伤 @text 文本，并兼容显式 @symbol/@up 及多力度清理
+        ["1 _ $p 2", 0, { type: "toggle-symbol", symbol: "f" }, "1 _ $f 2"],
+        ["1^$p ^$accent 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1^$mf ^$accent 2"],
+        ["1@a ^$p 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1@a ^$mf 2"],
+        ["1@a ^$p 2", 0, { type: "toggle-symbol", symbol: "p" }, "1@a 2"],
+        ["{1^$p}/ 2", 0, { type: "toggle-symbol", symbol: "mf" }, "{1^$mf}/ 2"],
+        ["1^$pppp 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1^$mf 2"],
+        ["1^$ffff 2", 0, { type: "toggle-symbol", symbol: "p" }, "1^$p 2"],
+        ['1 ^ @text("^$p ") ^ $p 2', 0, { type: "toggle-symbol", symbol: "mf" }, '1 ^ @text("^$p ") ^ $mf 2'],
+        ['1 ^ @text("^$p ") ^ $p 2', 0, { type: "toggle-symbol", symbol: "p" }, '1 ^ @text("^$p ") 2'],
+        ["1^$p ^$p 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1^$mf 2"],
+        ["1^$p ^$p 2", 0, { type: "toggle-symbol", symbol: "p" }, "1 2"],
+        ["1^$p ^$f ^$accent 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1^$mf ^$accent 2"],
+        ["1 _ $p ^ $f 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1 _ $mf 2"],
+        ["1 _ @symbol(p, size=0.6em) 2", 0, { type: "toggle-symbol", symbol: "mf" }, "1 _ @symbol(mf, size=0.6em) 2"],
+        ["1 ^ @symbol(p) 2", 0, { type: "toggle-symbol", symbol: "p" }, "1 2"],
+        ["@up(1, $p) 2", 0, { type: "toggle-symbol", symbol: "mf" }, "@up(1, $mf) 2"],
+        ["@up(1, $p) 2", 0, { type: "toggle-symbol", symbol: "p" }, "1 2"],
+        ["@up(1@a, $p) 2", 0, { type: "toggle-symbol", symbol: "p" }, "1@a 2"],
+        ["@up(1, $accent, $p) 2", 0, { type: "toggle-symbol", symbol: "p" }, "@up(1, $accent) 2"],
+        ["@up(1, $p, $f) 2", 0, { type: "toggle-symbol", symbol: "mf" }, "@up(1, $mf) 2"],
         // 插入前倚音并删除还原
         ["1 2", 0, { type: "insert-grace", side: "pre", pitch: "6" }, "6>1 2"],
         ["6>1 2", 0, { type: "delete" }, "1 2"],

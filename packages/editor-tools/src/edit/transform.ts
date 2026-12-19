@@ -6,10 +6,12 @@
  */
 import {
     ASTBraceNode,
+    ASTFunctionNode,
     type ASTNodeBase,
     DivNode,
     ErrorDiagnostic,
     Fraction,
+    SymbolNode,
     analyzeScoreSyntax,
     callArgName,
     compileScore,
@@ -27,7 +29,7 @@ import {
     type TemporalNodeBase,
 } from "jpfun";
 import { callAt, labelSymbolAt } from "../language.js";
-import { adjacentEditTarget, countTemporalsInSubtree, createScoreEditIndex, editTargetAt } from "./index-targets.js";
+import { adjacentEditTarget, climbSingleWrappers, countTemporalsInSubtree, createScoreEditIndex, editTargetAt } from "./index-targets.js";
 import { reflowLineBreaks } from "./reflow-lines.js";
 import {
     allocateLabels,
@@ -180,54 +182,118 @@ function rewriteNoteRhythmInPlace(
     return { edits, selectSpan: { start: target.stemSpan.start, end: target.stemSpan.start + newStem.length } };
 }
 
-const DYNAMIC_SYMBOLS = new Set(["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff"]);
+const DYNAMIC_SYMBOL_RE = /^(?:p+|f+|mp|mf)$/i;
 
-function findSymbolRemovalSpan(source: string, target: NoteEditTarget, symbolName: string): SourceSpan | null {
-    const escaped = symbolName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const unitEnd = target.unitSpan.end;
-    const match = new RegExp(`\\s*[\\^_]\\s*\\$${escaped}(?=\\s|$|[\\^_)}])`, "i").exec(source.slice(target.stemSpan.end, unitEnd));
-    if (!match) return null;
-    const start = target.stemSpan.end + match.index;
-    let end = start + match[0].length;
-    if (start === target.stemSpan.end) end = skipSpaces(source, end, unitEnd);
-    return { start, end };
+/** 定位音符所属的折叠容器（`@up`/`@down`/`^`/`_`）及其按源码顺序排列的 `SymbolNode` */
+function foldSymbolsOf(target: NoteEditTarget): { foldAst: ASTFunctionNode; nodes: SymbolNode[] } | null {
+    const stemAst = climbSingleWrappers(target.noteAst);
+    const parent = stemAst.parent;
+    if (!(parent instanceof ASTFunctionNode)
+        || (parent.callName !== "up" && parent.callName !== "down")
+        || parent.children?.[0] !== stemAst) return null;
+    const nodes = parent.children
+        .slice(1)
+        .filter((child): child is SymbolNode => child instanceof SymbolNode && Boolean(child.definition?.name))
+        .sort((a, b) => a.sourceSpan.start - b.sourceSpan.start);
+    return { foldAst: parent, nodes };
+}
+
+/** 原位替换单个 `SymbolNode` 的名称（支持 `$name` 语法糖与显式 `@symbol(...)` / `@$(...)`） */
+function replaceSymbolEdit(source: string, masked: string, sym: SymbolNode, name: string): SourceEdit | null {
+    if (source[sym.sourceSpan.start] === "$") return { span: sym.sourceSpan, text: `$${name}` };
+    const call = readCall(masked, sym.sourceSpan.start, sym.sourceSpan.end);
+    const fn = call?.name.toLowerCase();
+    const arg = call?.closeParenSpan && (fn === "symbol" || fn === "$")
+        ? call.args.find((a, i) => a.nameSpan ? callArgName(masked, a) === "name" : i === 0)
+        : undefined;
+    if (!arg) return null;
+    const v = arg.valueSpan;
+    const quoted = v.end - v.start >= 2 && source[v.start] === '"' && source[v.end - 1] === '"';
+    return { span: v, text: quoted ? `"${name}"` : name };
+}
+
+/** 按实际 `SymbolNode` 区间生成互不重叠的删除补丁（覆盖 `^`/`_` 语法糖与显式 `@up`/`@down`） */
+function removeSymbolsEdits(
+    source: string,
+    masked: string,
+    target: NoteEditTarget,
+    foldAst: ASTFunctionNode,
+    nodes: readonly SymbolNode[],
+): SourceEdit[] {
+    if (nodes.length === 0) return [];
+    const foldCall = source[foldAst.sourceSpan.start] === "@"
+        ? readCall(masked, foldAst.sourceSpan.start, foldAst.sourceSpan.end)
+        : null;
+    const fn = foldCall?.name.toLowerCase();
+    const hostArg = foldCall?.closeParenSpan && foldCall.span.end === foldAst.sourceSpan.end
+        && (fn === "up" || fn === "down") && (foldAst.children?.length ?? 0) - nodes.length === 1
+        ? foldCall.args.find(a => !a.nameSpan)
+        : undefined;
+    if (foldCall && hostArg) {
+        const host = hostArg.span;
+        const after = source[foldCall.span.end] ?? "";
+        const trail = after && !/[\s)}\],^_@]/.test(after) && !/[})]$/.test(source[host.end - 1] ?? "") ? " " : "";
+        return [
+            { span: { start: foldCall.span.start, end: host.start }, text: "" },
+            { span: { start: host.end, end: foldCall.span.end }, text: trail },
+        ];
+    }
+
+    const ranges: { start: number; end: number; flush: boolean }[] = [];
+    for (const sym of nodes) {
+        let op = sym.sourceSpan.start - 1;
+        while (op >= target.unitSpan.start && /\s/.test(source[op])) op--;
+        const ch = source[op];
+        if (ch !== "^" && ch !== "_" && ch !== ",") continue;
+        const start = ch === "," ? op : skipSpacesBack(source, op - 1, target.stemSpan.end) + 1;
+        ranges.push({ start, end: sym.sourceSpan.end, flush: ch !== "," && op === target.stemSpan.end });
+    }
+    if (ranges[0]?.flush) {
+        let last = 0;
+        while (last + 1 < ranges.length && ranges[last + 1].start <= ranges[last].end) last++;
+        ranges[last].end = skipSpaces(source, ranges[last].end, target.unitSpan.end);
+    }
+    return ranges.map(({ start, end }) => ({ span: { start, end }, text: "" }));
 }
 
 /**
  * 在音符上挂载或卸载装饰符号（`^$staccato`、`^$accent` 等）：
- * - 力度符号（`ppp`..`fff`）彼此互斥：挂载新力度时先移除已有力度再追加新力度，再次点击同一力度则卸载
- * - 注意 `$symbol` 与 `@label` 词法器均吞到空白为止，因此追加符号时需在 `@label` 或已有 `$symbol` 后加空格分隔。
+ * - 力度符号族（`p+` / `f+` / `mp` / `mf`）彼此互斥：切换力度时原位替换（保留 `^`/`_` 方向与堆叠顺序）并清理多余力度，再次点击同一力度则卸载
+ * - `$symbol` 与 `@label` 词法器均吞到空白为止，追加时在两者之后补空格分隔。
  */
-function toggleSymbolOnNote(source: string, target: NoteEditTarget, symbolName: string): { edits: SourceEdit[]; selectSpan: SourceSpan } {
+function toggleSymbolOnNote(
+    source: string,
+    masked: string,
+    target: NoteEditTarget,
+    symbolName: string,
+): { edits: SourceEdit[]; selectSpan: SourceSpan } {
     const normalized = symbolName.replace(/^\$/, "");
     const lower = normalized.toLowerCase();
-    const unitEnd = target.unitSpan.end;
-    if (target.symbols.some(s => s.toLowerCase() === lower)) {
-        const span = findSymbolRemovalSpan(source, target, normalized);
-        return { edits: span ? [{ span, text: "" }] : [], selectSpan: target.span };
+    const fold = foldSymbolsOf(target);
+
+    const same = fold?.nodes.filter(n => n.definition!.name.toLowerCase() === lower) ?? [];
+    if (same.length > 0) {
+        const edits = removeSymbolsEdits(source, masked, target, fold!.foldAst, same);
+        return { edits, selectSpan: mapSpanThroughEdits(target.span, edits) };
     }
 
-    const removeEdits = DYNAMIC_SYMBOLS.has(lower)
-        ? target.symbols
-            .filter(s => DYNAMIC_SYMBOLS.has(s.toLowerCase()))
-            .map(s => findSymbolRemovalSpan(source, target, s))
-            .filter((span): span is SourceSpan => span !== null)
-        : [];
-    const baseStart = target.stemSpan.start;
-    const sliceBefore = removeEdits.length > 0
-        ? applySourceEditsToText(
-            source.slice(baseStart, unitEnd),
-            removeEdits.map(span => ({ span: { start: span.start - baseStart, end: span.end - baseStart }, text: "" })),
-        )
-        : source.slice(baseStart, unitEnd);
+    if (DYNAMIC_SYMBOL_RE.test(lower) && fold) {
+        const existing = fold.nodes.filter(n => DYNAMIC_SYMBOL_RE.test(n.definition!.name));
+        if (existing.length > 0) {
+            const replace = replaceSymbolEdit(source, masked, existing[0], normalized);
+            if (!replace) return { edits: [], selectSpan: target.span };
+            const edits = [replace, ...removeSymbolsEdits(source, masked, target, fold.foldAst, existing.slice(1))];
+            return { edits, selectSpan: mapSpanThroughEdits(target.span, edits) };
+        }
+    }
+
+    const unitEnd = target.unitSpan.end;
+    const sliceBefore = source.slice(target.stemSpan.start, unitEnd);
     const needsSpace = /@[A-Za-z0-9_]+$/.test(sliceBefore) || /\$\S+$/.test(sliceBefore);
     const afterChar = source[unitEnd] ?? "";
     const trailSpace = afterChar && !/[\s)}\],]/.test(afterChar) ? " " : "";
-    const addition = `${needsSpace ? " " : ""}^$${normalized}${trailSpace}`;
     return {
-        edits: removeEdits.length > 0
-            ? [{ span: { start: baseStart, end: unitEnd }, text: `${sliceBefore}${addition}` }]
-            : [{ span: { start: unitEnd, end: unitEnd }, text: addition }],
+        edits: [{ span: { start: unitEnd, end: unitEnd }, text: `${needsSpace ? " " : ""}^$${normalized}${trailSpace}` }],
         selectSpan: target.span,
     };
 }
@@ -407,7 +473,7 @@ export function applyScoreEditAction(
 
         case "toggle-symbol": {
             if (target?.kind !== "note") return { edits: [], nextMode: "select", nextSpan: target?.span ?? null };
-            const { edits, selectSpan } = toggleSymbolOnNote(source, target, action.symbol);
+            const { edits, selectSpan } = toggleSymbolOnNote(source, maskedSource, target, action.symbol);
             return { edits, nextMode: "select", nextSpan: selectSpan };
         }
 
