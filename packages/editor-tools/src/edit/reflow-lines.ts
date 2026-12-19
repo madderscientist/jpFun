@@ -323,7 +323,7 @@ function formatRelation(src: string, masked: string, rel: ASTFunctionNode, epLab
     const names = eps.map(ep => epLabels.get(ep) ?? ep.label);
     if (names.some(n => !n)) return raw();
     if (IMPLICIT_RELATIONS.has(rel.callName)) {
-        const named = call.args.filter(a => a.valueSpan.start < a.valueSpan.end && Boolean(callArgName(masked, a)))
+        const named = call.args.filter(a => Boolean(callArgName(masked, a)))
             .map(a => src.slice(a.span.start, a.span.end).trim());
         return `@${rel.callName}(${[...names, ...named].join(", ")})`;
     }

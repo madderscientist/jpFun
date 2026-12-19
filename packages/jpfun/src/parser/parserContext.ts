@@ -9,7 +9,7 @@ import { readBrace } from "./parse-utils/brace-utils.js";
 import { readLabel } from "./parse-utils/label-utils.js";
 import { parseLength } from "./parse-utils/length-utils.js";
 import { invoke, evalArg, getVariable } from "./evalExpr.js";
-import { type ArgsDef, ASTBraceNode, type ASTFunctionNode, type ASTNodeBase, type BuiltinFunction, type ContentValue, type FunctionArgs, ASTLabelNode, type ParamValueMap, type paramType, type paramValue, ASTTextNode, resolveArgDef, resolveArgType, type Value } from "../functions/ASTtypes.js";
+import { type ArgsDef, ASTBraceNode, type ASTFunctionNode, type ASTNodeBase, type BuiltinFunction, type ContentValue, type FunctionArgDef, type FunctionArgs, ASTLabelNode, type ParamValueMap, type paramType, type paramValue, ASTTextNode, resolveArgDef, resolveArgType, type Value } from "../functions/ASTtypes.js";
 
 /** string、content 参数中触发求值的 `@标识符` 前缀（可带 `.段`） */
 export const VAR_REF_PREFIX_RE = /^@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/;
@@ -130,11 +130,14 @@ export class ParserContext {
         if (target !== undefined) this.labelableNodes.push(target);
     }
 
-    // 统一管理系统变量和函数私有变量
+    // 统一管理系统变量、函数默认参数与自定义变量；函数参数（含点号）传 undefined 时删除局部覆盖
     setVariable(name: string, value: Value | undefined) {
         if (Object.hasOwn(ParserContext.systemVariables, name)) {
             if (name === "fontsize" && value) value = this.length2px(value as LengthValue);
             if (value === undefined || value === "" || (typeof value === "number" && !(value > 0 && Number.isFinite(value)))) value = ParserContext.systemVariables[name].default;
+        } else if (value === undefined && name.includes(".")) {
+            delete this.variables[name];
+            return;
         }
         this.variables[name] = value;
     }
@@ -415,7 +418,7 @@ export class ParserContext {
      */
     resolveArgs(def: ArgsDef, call: CallInfo): FunctionArgs | null {
         const args: FunctionArgs = new Map();
-        const slots = new Map<string | number, { key: string | number; arg: CallArgumentInfo; type: paramType; required: boolean }>();
+        const slots = new Map<string | number, { key: string | number; arg?: CallArgumentInfo; type: paramType; argDef?: FunctionArgDef }>();
         for (let i = 0; i < call.args.length; i++) {
             const arg = call.args[i];
             const name = callArgName(this.source, arg);
@@ -435,18 +438,21 @@ export class ParserContext {
                 }
                 continue;
             }
-            if (type !== "raw" && arg.valueSpan.start >= arg.valueSpan.end) continue;
+            const empty = type !== "raw" && arg.valueSpan.start >= arg.valueSpan.end;
+            if (empty && !name) continue;
             const slotKey = argDef?.name?.toLowerCase() ?? key;
             // 移到表尾：按胜出实参自身的源码顺序求值与展开
             slots.delete(slotKey);
-            slots.set(slotKey, { key, arg, type, required: argDef?.default === null });
+            slots.set(slotKey, { key, arg: empty ? undefined : arg, type, argDef });
         }
         const labelCutoff = this.labelableNodes.length;
         let unresolvedLabel = false;
-        for (const { key, arg, type, required } of slots.values()) {
+        for (const { key, arg, type, argDef } of slots.values()) {
+            if (!arg) { args.set(key, undefined); continue; }
+            const required = argDef?.default === null;
             const value = type === "raw" ? arg : this.parseArgWithType(arg.valueSpan, type, labelCutoff, required);
             if (value !== null) args.set(key, value);
-            else if (type === "label") unresolvedLabel = true;
+            else if (type === "label" && (!argDef || required)) unresolvedLabel = true;
         }
         if (unresolvedLabel) {
             this.labelableNodes.length = labelCutoff;

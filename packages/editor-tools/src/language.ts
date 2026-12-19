@@ -5,6 +5,7 @@ import {
     callArgName,
     defaultFunctions,
     formatLength,
+    isSettableArg,
     parseLength,
     parseString,
     primaryName,
@@ -43,9 +44,7 @@ const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = 
     }]),
 );
 
-/** 与 `SetNode.resolveTarget` 保持同一规则：内容块、标签和原始参数不能作为 `@set` 的默认参数 */
-const isSettable = (arg: FunctionArgDef): arg is FunctionArgDef & { name: string } =>
-    Boolean(arg.name) && arg.type !== "content" && arg.type !== "label" && arg.type !== "raw";
+const isSettable = isSettableArg;
 
 /** 解析 `@set` 的键名：无点号查系统变量，`函数名.参数名` 按末个 `.` 查目标函数声明，并将函数别名归一到 `主名.参数名` */
 function resolveSetTarget(definitions: ReadonlyMap<string, FunctionDef>, setDef: FunctionDef, rawKey: string) {
@@ -99,12 +98,12 @@ export function argumentDoc(def: FunctionDef, argument?: FunctionArgDef, positio
         }
     }
     const value = argument.default;
-    const defaultValue = value !== null && typeof value === "object" && "px" in value
-        ? formatLength(value) : JSON.stringify(value);
+    const requirement = value === null ? "必填" : value === undefined ? "可选"
+        : `默认 \`${typeof value === "object" && "px" in value ? formatLength(value) : JSON.stringify(value)}\``;
     const title = argument.namedOnly
         ? `**${argument.name}** · 仅命名参数`
         : `**${position}. ${argument.name ?? "位置参数"}**`;
-    return `${title} · \`${argument.type}\` · ${value === null ? "必填" : `默认 \`${defaultValue}\``}`
+    return `${title} · \`${argument.type}\` · ${requirement}`
         + (argument.description ? `\n\n${argument.description}` : "");
 }
 

@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import { deepStrictEqual } from "node:assert";
 
-import { ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type FunctionDef, type paramValue } from "../src/functions/ASTtypes.js";
+import { ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type FunctionDef, type paramValue, type SourceSpan } from "../src/functions/ASTtypes.js";
+import { defaultFunctions } from "../src/functions/default.js";
 import { ParserContext } from "../src/parser/parserContext.js";
 import { compileScore } from "../src/pipeline.js";
 import { assert, commandsOfKind, compileValid, createParser, expectCompileError, expectDiagnostic, layoutOf, nearly, parse, recordCommands, sameAs } from "./helpers.js";
@@ -215,4 +216,53 @@ test("voice connection defaults preserve empty strings, scopes and final block a
     };
     visit(result.ast);
     deepStrictEqual(values, ["[-2]{3-}", "", "[-2]{3-}", ""]);
+});
+
+test("空右值恢复内置默认值：@set 支持系统选项与函数参数，普通调用仅具名空值跳过 @set", () => {
+    // 系统选项与函数参数支持 @set(k=) 复位并按作用域隔离，自定义变量留空仍报警
+    sameAs(
+        "@set(fontsize=24px, note.color=#f00) 1 { @set(fontsize=, note.color=) 2 } 3",
+        "@set(fontsize=24px, note.color=#f00) 1 { @set(fontsize=18px, note.color=#000) 2 } 3",
+    );
+    sameAs("@set(note.octave=5) @set(note.octave=) @set(o=@note.octave) @note(C, octave=@o)", "@note(C, octave=4)");
+    // 函数参数复位直接删除局部覆盖键，不残留 undefined 自有属性
+    const resetParser = createParser("@set(note.octave=5) @set(note.octave=)");
+    resetParser.parse();
+    assert(!Object.hasOwn(resetParser.variables, "note.octave"), "function setting reset must delete the local override key");
+    deepStrictEqual(parse("@set(fontsize=, note.color=)").children[0].toString("@set(fontsize=, note.color=)"),
+        "@set(fontsize=, note.color=)");
+    const badCustom = compileScore("@set(x=1) @set(x=) @note(1, octave=@x)");
+    deepStrictEqual(badCustom.diagnostics.map(item => item.code), ["W_SET_INVALID_VALUE"]);
+
+    // 不可由 @set 写入的 content/label 参数不得误读外部注入的同名变量
+    compileValid("@head() 1", { variables: { "head.left": "A" } });
+
+    // 具名空值跳过外层 @set 回到内置默认；位置空位仍继承 @set
+    sameAs("@set(note.color=#f00) @note(1, color=) @note(2)", "@note(1, color=#000) @note(2, color=#f00)");
+    sameAs("@set(note.color=#f00) @note(1, color=#0f0, color=)", "@note(1, color=#000)");
+    sameAs("@set(note.acc=#) @note(1, , 1) @note(1, acc=, octave=1)", "@note(1, #, 1) @note(1, \"\", 1)");
+    sameAs("@set(note.octave=5) @note(1, octave=) @note(C, octave=) @note(C5, octave=)", "@note(1, \"\", 0) @note(C, \"\", 4) @note(C5)");
+
+    // 必填参数恢复默认后重新触发缺参校验；可选 content 具名空值恢复缺省；@fun 同样生效
+    expectCompileError("@set(note.name=1) @set(note.name=) @note()", "E_MISSING_REQUIRED_ARG");
+    expectCompileError("@set(note.name=1) @note(name=)", "E_MISSING_REQUIRED_ARG");
+    sameAs("@head(left={@text(A)}, left=) 1", "@head() 1");
+    sameAs('@set(f=@fun({ @note(1, color=@c) }, c="#f00")) @f(c="#0f0", c=)', "@note(1, color=#f00)");
+
+    // 选填动态默认（default: undefined）的值类型参数在 @set(k=) 与 @fn(arg=) 下均能回到 undefined
+    const seen: (number | undefined)[] = [];
+    class DynFunction extends ASTFunctionNode {
+        static override def: FunctionDef = {
+            name: "dynopt", description: "", details: "",
+            args: [{ name: "opt", type: "number" }],
+        };
+        constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+            super(span, parent);
+            seen.push(this.getArgValue(args, ctx)[0] as number | undefined);
+        }
+    }
+    compileValid("@dynopt() @set(dynopt.opt=5) @dynopt() @dynopt(opt=) { @set(dynopt.opt=) @dynopt() } @dynopt()", {
+        functions: [...defaultFunctions, DynFunction],
+    });
+    deepStrictEqual(seen, [undefined, 5, undefined, undefined, 5]);
 });

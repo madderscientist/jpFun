@@ -423,4 +423,8 @@ test("force / !：强制显示实际生效的变音号，不改变音高", () =>
     strictAssert.equal(transformed('@n("1!") @n(1!, #)', "semitone-up"), '@n("#1!") @n(2!, "")');
     strictAssert.equal(transformed("@n(C, force=true) {@set(note.force=true) C4}", "to-relative"),
         "@n(n1, force=true) {@set(note.force=true) n1}", "force 实参和 @set 不改写");
+    // 具名空值 reset 作为胜出槽位参与改写，不误改先前已被覆盖的同名实参
+    const rewritten = transformed("@note(C, octave=5, octave=)", "semitone-down");
+    strictAssert.equal(rewritten, "@note(B, octave=5, octave=3)");
+    strictAssert.deepEqual(shown(rewritten), ["7:59"]);
 });

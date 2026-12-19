@@ -11,6 +11,7 @@ const argumentDescriptions = await Promise.all(definitions.map(definition => Pro
 )));
 function defaultValue(value: FunctionArgDef["default"]): string {
   if (value === null) return "必填";
+  if (value === undefined) return "可选";
   if (typeof value === "object" && "px" in value) return formatLength(value);
   return JSON.stringify(value);
 }

@@ -325,4 +325,8 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
     assert.deepEqual(runReflow(excess.next, { barsPerLine: 1 }).edits, []);
     assert.equal(runReflow(excess.next, { barsPerLine: 2 }).next, "N: 1 | 2 & 3 |\nL: a b c");
     assert.deepEqual(runReflow("N: 1 & 2 |\nL: a b\n\nN: 3 |\nL: c", { barsPerLine: 2 }).edits, []);
+
+    // 自动断行改写隐式 @tie 时保留具名空值 reset（height=）
+    const tieReset = runReflow("@set(tie.height=20px) 1 2 @tie(height=) 3 4 | 5 6 7 1 |", { barsPerLine: 1 });
+    assert.ok(tieReset.next.includes("height="), tieReset.next);
 });

@@ -11,6 +11,7 @@ test("parameter help handles incomplete, named and nested calls", () => {
         ["@up(1, @br(2em))", 12, "gap"],
         ["@set(fontsize=20px)", 10, "18px"],
         ["@set(n.octave=5)", 14, "@note"],
+        ["@head(left=", 11, "可选"],
     ]) {
         const { syntax } = analyzeScoreSyntax(source);
         const help = parameterDocAt(source, syntax, position);

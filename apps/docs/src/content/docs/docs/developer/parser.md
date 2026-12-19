@@ -68,6 +68,8 @@ static override def: FunctionDef = {
 | 指定 `name` | 按位置或名称传入 |
 | 指定 `name` 和 `namedOnly: true` | 仅按名称传入 |
 
+`default` 决定参数的必填性与默认值：`null` 表示**必填**（缺参抛 `E_MISSING_REQUIRED_ARG`），`undefined` 或省略表示**选填**（无静态默认值，省略时传入 `undefined` 由函数动态决定，适用于 `label` / `content` 等无字面量零值的参数），其余值为静态默认值。调用中具名空值（`arg=`）在 `resolveArgs` 记为 `undefined`，使 `argValues` 跳过 `@set` 直接回落到 `default`；`@set` 中对系统选项和函数参数写空右值（如 `@set(note.color=)`、`@set(fontsize=)`）时，由 `setVariable(name, undefined)` 恢复系统默认或删除函数参数的局部覆盖，自定义变量留空仍报 `W_SET_INVALID_VALUE`。
+
 **AST 解析、语法着色和编辑器提示都使用这份类型信息。** 更多信息，请参看 [源码](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 类型定义处的注释。
 
 `def` 统一标注为 `FunctionDef`，继承内置函数的子类才能覆盖它。内置函数类直接导出，并用 `DivNode satisfies ASTFunctionClass;` 校验构造契约：下游写 `node instanceof DivNode` 即可收窄并读取 `n` 等字段，不必先比较 `callName` 再强转。
@@ -86,7 +88,7 @@ static override def: FunctionDef = {
 | `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @n`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
 | `any` / `function` | 总是求值 | 无字面量快路径 | 一律进入；`any` 不查出口类型 |
 | `content` | 永不求值 | 直接 `expandContent` 展开为节点（只有节点函数声明 `content` 参数，不产生内容值） | 永不进入 |
-| `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本；找不到时严格模式抛 `E_UNKNOWN_LABEL`，非严格模式记录 `W_UNKNOWN_LABEL` 并丢弃该调用节点 | 永不进入 |
+| `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本；找不到时严格模式抛 `E_UNKNOWN_LABEL`，非严格模式记录 `W_UNKNOWN_LABEL`（必填或额外标签参数丢弃该调用节点，选填标签参数退回 `undefined`） | 永不进入 |
 | `raw` | 原样透传 | `resolveArgs` 直接保留 `CallArgumentInfo`（如 `@set` 与额外命名歌词） | 永不进入 |
 
 ### 一次调用如何变成节点

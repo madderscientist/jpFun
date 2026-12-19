@@ -124,18 +124,23 @@ function pushEdit(edits: SourceEdit[], source: string, masked: string, span: Sou
     edits.push({ span, text });
 }
 
+const NOTE_POS_SLOTS = ["name", "acc", "octave"] as const;
+
 /** 改写显式 `@note(...)` 的音高：已有实参只改值，缺失的追加为命名参数；存在默认 acc 时显式写出 acc 以覆盖它 */
 export function rewriteNoteCall(source: string, masked: string, call: CallInfo, pitch: NotePitch, hasDefaultAcc: boolean, edits: SourceEdit[] = []): SourceEdit[] {
-    const slots = new Map<string | number, SourceSpan>();
+    const slots = new Map<string, SourceSpan>();
     call.args.forEach((arg, index) => {
-        if (arg.valueSpan.start < arg.valueSpan.end) slots.set(callArgName(masked, arg) ?? index, arg.valueSpan);
+        const name = callArgName(masked, arg);
+        if (arg.valueSpan.start >= arg.valueSpan.end && !name) return;
+        const slot = name ?? NOTE_POS_SLOTS[index];
+        if (slot) slots.set(slot, arg.valueSpan);
     });
-    const nameSlot = slots.get("name") ?? slots.get(0);
-    const accSlot = slots.get("acc") ?? slots.get(1);
-    const octaveSlot = slots.get("octave") ?? slots.get(2);
+    const nameSlot = slots.get("name");
+    const accSlot = slots.get("acc");
+    const octaveSlot = slots.get("octave");
     const additions: string[] = [];
     const valueText = (value: string, slot?: SourceSpan) =>
-        !value || value.includes(",") || slot && source[slot.start] === '"' ? quoteSourceString(value) : value;
+        !value || value.includes(",") || slot && slot.start < slot.end && source[slot.start] === '"' ? quoteSourceString(value) : value;
     // name 末尾的 `!`（force）不属于音高，原样保留
     const bang = nameSlot && /!"?$/.test(source.slice(nameSlot.start, nameSlot.end)) ? "!" : "";
     const name = pitchToken(pitch, !accSlot && !hasDefaultAcc, !octaveSlot) + bang;

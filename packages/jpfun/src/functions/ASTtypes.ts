@@ -130,8 +130,8 @@ export interface FunctionArgDef {
     namedOnly?: boolean;
     description?: string;
     type: paramType;// 参数类型
-    /** 参数默认值 null表示必填 否则报错 */
-    default: Value | null;
+    /** 参数默认值：`null` 表示必填（缺参报错），省略或 `undefined` 表示可选且由函数动态决定 */
+    default?: Value | null;
 }
 
 /** 实参匹配只看参数声明：内置函数的定义、用户函数的值（FunctionValue）都满足 */
@@ -169,6 +169,11 @@ export function primaryName(def: FunctionDef): string {
     return Array.isArray(def.name) ? def.name[0] : def.name;
 }
 
+/** 可由 `@set` 写入默认值的具名参数：排除内容块、标签与原始参数 */
+export function isSettableArg(arg: FunctionArgDef): arg is FunctionArgDef & { name: string } {
+    return Boolean(arg.name) && arg.type !== "content" && arg.type !== "label" && arg.type !== "raw";
+}
+
 /**
  * `函数.参数`（小写）指向的设置：返回主名形式的变量名与参数声明，`@set` 写入与 `@函数.参数` 读取共用
  * 不是设置时为 undefined：没有这个函数或参数，或是内容、标签、原始参数（不能作默认值）
@@ -178,30 +183,32 @@ export function resolveSetting(functions: Map<string, BuiltinFunction>, name: st
     const def = dot > 0 ? functions.get(name.slice(0, dot))?.def : undefined;
     if (!def) return undefined;
     const argName = name.slice(dot + 1), arg = resolveArgDef(def, argName, -1);
-    if (!arg || arg.type === "content" || arg.type === "label" || arg.type === "raw") return undefined;
+    if (!arg || !isSettableArg(arg)) return undefined;
     return [`${primaryName(def)}.${argName}`.toLowerCase(), arg];
 }
 
 /**
- * 按声明顺序取实参：名字、位置（编号独立于仅命名参数）、`函数.参数` 的设置、声明的默认值依次回落，必填参数缺少时报错
+ * 按声明顺序取实参：名字、位置（编号独立于仅命名参数）、`函数.参数` 的设置、声明的默认值依次回落，必填参数缺少时报错；
+ * 实参表里显式写入 `undefined`（如具名空值 `arg=`）时跳过 `@set`，直接取声明的默认值
  * 节点函数的 getArgValue 与用户函数的调用共用；fn 是设置的前缀，也用于报错
  */
-export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): paramValue[] {
+export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): (paramValue | undefined)[] {
     let position = 0;
     return def.args.map(argDef => {
         const index = argDef.namedOnly ? undefined : position++;
         const name = argDef.name?.toLowerCase();
-        const value = (name ? args.get(name) : undefined)
-            ?? (index === undefined ? undefined : args.get(index))
-            ?? (name ? ctx.variables[`${fn}.${name}`.toLowerCase()] : undefined)
-            ?? argDef.default;
+        const supplied = name && args.has(name) ? args.get(name)
+            : index !== undefined && args.has(index) ? args.get(index)
+            : name && isSettableArg(argDef) ? ctx.variables[`${fn}.${name}`.toLowerCase()]
+            : undefined;
+        const value = supplied ?? argDef.default;
         if (value === null) throw Diagnostic.error.MissingArg(fn, index ?? argDef.name!, span, argDef.name);  // 仅命名参数必有名字
-        return value as paramValue;
+        return value as paramValue | undefined;
     });
 }
 
-// 节点函数构造器收到的实参表：raw 参数保留 CallArgumentInfo，content 参数已展开为 ASTNodeBase（语法糖直构造亦然）
-export type FunctionArgs = Map<string | number, paramValue>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
+// 节点函数构造器收到的实参表：raw 参数保留 CallArgumentInfo，content 参数已展开为 ASTNodeBase（语法糖直构造亦然）；具名空值记为 undefined 表示恢复内置默认
+export type FunctionArgs = Map<string | number, paramValue | undefined>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
 
 // 所有函数节点的基类，提供通用的参数提取方法和标签功能
 // 不构造节点的调用（未知名字、乐谱中被忽略的值）实例化本类作占位，def 为 undefined
@@ -227,7 +234,7 @@ export class ASTFunctionNode extends ASTNodeBase {
     // 原子去糖，默认没有，子类只需要定义 static deSugarAtom 即可；需要关系去糖时在产出的 sugar 节点上挂 relation
     declare static deSugarAtom?: deSugarAtomFunction;
 
-    getArgValue(args: FunctionArgs, ctx: ParserContext): paramValue[] {
+    getArgValue(args: FunctionArgs, ctx: ParserContext): (paramValue | undefined)[] {
         const def = this.def;
         return def ? argValues(def, args, ctx, primaryName(def), this.sourceSpan) : [];
     }

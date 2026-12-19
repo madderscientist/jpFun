@@ -327,9 +327,9 @@ H.tempo: 94
 ~~~
 \`title\` / \`subtitle\` 居中，分别预设大、小字号；\`author\` 小字号右对齐；\`signature\` 和 \`tempo\` 放在左区。\`H.left:\`、\`H.center:\`、\`H.right:\` 可直接写对应区的零时长内容。以 \`@\` 或 \`{\` 开头的值按 jpFun 解析，其余按字段的文本规则处理。`,
         args: [
-            { name: "left", description: "左区零时长内容，如调性、拍号与速度记号", type: "content" as const, default: "" },
-            { name: "center", description: "中区零时长内容，如标题与副标题", type: "content" as const, default: "" },
-            { name: "right", description: "右区零时长内容，如作者与署名", type: "content" as const, default: "" },
+            { name: "left", description: "左区零时长内容，如调性、拍号与速度记号", type: "content" as const },
+            { name: "center", description: "中区零时长内容，如标题与副标题", type: "content" as const },
+            { name: "right", description: "右区零时长内容，如作者与署名", type: "content" as const },
             { name: "gap", description: "每个区内相邻行的垂直间距", type: "length" as const, default: { px: DEFAULT_GAP_PX, em: 0 } },
         ],
     };
@@ -457,16 +457,15 @@ H.tempo: 94
     ) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
-        this.gap = ctx.length2px(this.getArgValue(args, ctx)[3] as LengthValue);
-        const rows = (name: SlotName, index: number) => {
-            const value = args.get(name) ?? args.get(index);
-            if (!(value instanceof ASTNodeBase)) return [];
-            return value instanceof ASTBraceNode ? value.content : [value];
-        };
+        const [left, center, right, gap] = this.getArgValue(args, ctx) as [
+            ASTNodeBase | undefined, ASTNodeBase | undefined, ASTNodeBase | undefined, LengthValue,
+        ];
+        this.gap = ctx.length2px(gap);
+        const rows = (value: ASTNodeBase | undefined) => !value ? [] : value instanceof ASTBraceNode ? value.content : [value];
         this.slots = [
-            new HeadSlotNode(span, this, "left", rows("left", 0)),
-            new HeadSlotNode(span, this, "center", rows("center", 1)),
-            new HeadSlotNode(span, this, "right", rows("right", 2)),
+            new HeadSlotNode(span, this, "left", rows(left)),
+            new HeadSlotNode(span, this, "center", rows(center)),
+            new HeadSlotNode(span, this, "right", rows(right)),
         ];
     }
 
