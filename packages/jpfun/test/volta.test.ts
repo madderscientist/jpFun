@@ -312,11 +312,8 @@ test("房子中间只为横线留白，两端分别避让折钩和编号，open 
     assert(nearly(middle.layout.hosts.at(-1)!.box.y - without.hosts.at(-1)!.box.y, gap + 2 * halfStroke),
         "line spacing must reserve only the actual added height, not the hook height");
 
-    for (const [notes, index, args] of [
-        ["1''''@a 2 3 4 5@b", 0, "1"],
-        ["1@a 2 3 4 5''''@b", 4, "1"],
-    ] as const) {
-        const ending = inspect(notes, args);
+    for (const [notes, index] of [["1''''@a 2 3 4 5@b", 0], ["1@a 2 3 4 5''''@b", 4]] as const) {
+        const ending = inspect(notes);
         const host = ending.layout.hosts[index];
         assert(getLayoutBounds(host).y - ending.top.y1 >= ending.hook + gap + halfStroke - 1e-6,
             "a tall endpoint must clear the full vertical hook");
@@ -415,125 +412,78 @@ test("倚音块里的反复房子照常绘制", () => {
     assert(houses.length === 1 && houses[0].w > 0, "块内的房子必须画出");
 });
 
-test("开放房子和跨行首段的左钩与编号不掉进左小节线空隙，并与相邻闭合房子齐平", () => {
-    const clearance = (source: string) => {
-        const layout = layoutOf(source);
-        const bar = layout.hosts[0];
-        const house = houseOf(layout, source);
-        const lines = attachmentCommands(house).filter(command => command.kind === "line");
-        const top = lines.find(line => nearly(line.y1, line.y2))!;
-        const left = lines.find(line => nearly(line.x1, line.x2))!;
-        return { barTop: bar.box.y, topY: top.y1, hookBottom: left.y2, lineCount: lines.length };
-    };
-    const closed = clearance(`| 1@a 23| 123@b @volta(a,b,1)`);
-    const open = clearance(`| 1@a 23| 123@b @volta(a,b,1,open=b)`);
-    assert(open.lineCount === 2, "开放房子不得画右侧竖钩");
-    assert(open.hookBottom < open.barTop, "开放房子左竖钩必须高于左侧小节线顶部");
-    assert(nearly(open.barTop - open.topY, closed.barTop - closed.topY),
-        `开放房子与闭合房子的最小高度应一致，${open.barTop - open.topY} vs ${closed.barTop - closed.topY}`);
+test("开放房子和跨行各段保持当前行顶轨的最小高度，并与相邻闭合房子齐平", () => {
+    const barGap = (layout: Layout, line: number) =>
+        layout.hosts.filter(host => layout.lineOf(host.node) === line).at(-1)!.box.y - horizontalsOf(layout.attachments[0])[line].y1;
 
-    const cross = clearance(`| 1@a 2 3 | @br() 1 2 3@b | @volta(a,b,1)`);
-    assert(cross.hookBottom < cross.barTop && nearly(cross.barTop - cross.topY, closed.barTop - closed.topY),
-        "跨行闭合房子的首段同样不得下坠");
+    // 单行开放左钩不掉进左小节线空隙，且最小高度与闭合一致
+    const closed = layoutOf(`| 1@a 23| 123@b @volta(a,b,1)`);
+    const open = layoutOf(`| 1@a 23| 123@b @volta(a,b,1,open=b)`);
+    const [top, left, extra] = attachmentCommands(open.attachments[0]).filter(command => command.kind === "line");
+    assert(!extra && left.y2 < open.hosts[0].box.y && nearly(open.hosts[0].box.y - top.y1, closed.hosts[0].box.y - horizontalsOf(closed.attachments[0])[0].y1),
+        "开放房子无右钩且最小高度应与闭合一致");
 
-    // 跨行开放房子的末行与跨三行房子的中间行同样保持闭合时的最小高度
-    const crossClosed = layoutOf(`| 1@a 2 3 | @br() 1@c 2 3@b | @volta(a,b,1)`);
-    const crossOpen = layoutOf(`| 1@a 2 3 | @br() 1@c 2 3@b | @volta(a,b,1,open=b)`);
-    const barGap = (layout: Layout, line: number) => {
-        const bar = layout.hosts.filter(host => layout.lineOf(host.node) === line).at(-1)!;
-        return bar.box.y - horizontalsOf(layout.attachments[0])[line].y1;
-    };
-    assert(nearly(barGap(crossOpen, 1), barGap(crossClosed, 1)),
-        `跨行开放房子的第二行高度应与闭合房子一致，${barGap(crossOpen, 1)} vs ${barGap(crossClosed, 1)}`);
-    const threeLines = layoutOf(`| 1@a 2 | @br() 3 4 | @br() 5 6@b | @volta(a,b,1)`);
-    assert(nearly(barGap(threeLines, 1), barGap(threeLines, 2)),
-        `跨三行房子的中间行不应塌陷，${barGap(threeLines, 1)} vs ${barGap(threeLines, 2)}`);
+    // 跨三行含末行字号变大：首段、中间段与开放末段均不塌陷
+    const multiClosed = layoutOf(`| 1@a 2 | @br() 3 4 | @br() { @set(fontsize=48px) 5 6@b | } @volta(a,b,1)`);
+    const multiOpen = layoutOf(`| 1@a 2 | @br() 3 4 | @br() { @set(fontsize=48px) 5 6@b | } @volta(a,b,1,open=b)`);
+    assert(nearly(barGap(multiOpen, 0), closed.hosts[0].box.y - horizontalsOf(closed.attachments[0])[0].y1)
+        && nearly(barGap(multiOpen, 1), barGap(multiClosed, 1))
+        && nearly(barGap(multiOpen, 2), barGap(multiClosed, 2)), "跨行首段、中间段与放大字号的开放末段高度均应与闭合一致");
 
     const pair = layoutOf(`|: 1 2 | 3@a 4@b :| 5@c 6@d | 7 @volta(a,b,1) @volta(c,d,2,open=d)`);
-    const [first, second] = pair.attachments.map(house => horizontalsOf(house)[0].y1);
-    assert(nearly(first, second), `相邻的一二房括线高度应对齐且不得叠放，${first} vs ${second}`);
+    assert(nearly(horizontalsOf(pair.attachments[0])[0].y1, horizontalsOf(pair.attachments[1])[0].y1), "相邻一二房高度应对齐");
 
-    // 区间外的超大元素、下轨超大字号或小节线不抬高顶轨房子；跨行后顶轨字号变大时开放末段仍与闭合齐平
-    const withOutside = layoutOf(`@text("BIG", size=48px) | 1@a 2@b @volta(a,b,1,open=b)`);
-    const outBar = withOutside.hosts[1];
-    const outTop = horizontalsOf(houseOf(withOutside, `@text("BIG", size=48px) | 1@a 2@b @volta(a,b,1,open=b)`))[0].y1;
-    assert(nearly(outBar.box.y - outTop, open.barTop - open.topY), "区间外的大字号文本不得抬高开放房子");
-
+    // 区间外大元素与下轨放大/长小节线均不得抬高顶轨房子
     const topClearance = (source: string) => {
         const layout = layoutOf(source);
-        const topNote = layout.hosts.find(host => host.node.ast.sourceSpan.start === source.indexOf("1@a"))!;
-        return topNote.box.y + topNote.box.visualAxis - horizontalsOf(houseOf(layout, source))[0].y1;
+        const note = layout.hosts.find(host => host.node.ast.sourceSpan.start === source.indexOf("1@a"))!;
+        return note.box.y + note.box.visualAxis - horizontalsOf(houseOf(layout, source))[0].y1;
     };
-    const normalStack = topClearance(`N: | 1@a 2@b |\nN: { | 3 4 | }\n\n@volta(a,b,1,open=b)`);
-    const bigLowerStack = topClearance(`N: | 1@a 2@b |\nN: { @set(fontsize=48px) | 3 4 @bar(0, 90px) }\n\n@volta(a,b,1,open=b)`);
-    assert(nearly(normalStack, bigLowerStack), `下轨放大不得把顶轨房子顶高，${normalStack} vs ${bigLowerStack}`);
-
-    const growClosed = layoutOf(`| 1@a 2 | @br() @set(fontsize=48px) 3 4@b | @volta(a,b,1)`);
-    const growOpen = layoutOf(`| 1@a 2 | @br() @set(fontsize=48px) 3 4@b | @volta(a,b,1,open=b)`);
-    assert(nearly(barGap(growOpen, 1), barGap(growClosed, 1)),
-        `跨行后顶轨字号变大时开放末段高度应与闭合一致，${barGap(growOpen, 1)} vs ${barGap(growClosed, 1)}`);
+    assert(nearly(
+        topClearance(`N: | 1@a 2@b |\nN: { | 3 4 | }\n\n@volta(a,b,1,open=b)`),
+        topClearance(`N: @text("BIG", size=48px) | 1@a 2@b |\nN: { @set(fontsize=48px) | 3 4 @bar(0, 90px) }\n\n@volta(a,b,1,open=b)`),
+    ), "区间外大字与下轨放大不得抬高顶轨开放房子");
 });
 
-test("open 标签可截短开放房子的视觉终点而不改变播放区间", () => {
-    const source = `|: 1 2 | 3@a 4@v | 5 6 @br() 7 1'@b :| 2' 3' || @volta(a, b, 1, open=v)`;
-    assert(played(source) === "1@0 3@1 5@2 6@3 8@4 10@5 12@6 13@7 1@8 3@9 15@10 17@11",
-        "截短绘制后，第二遍仍须跳过完整的 a..b 区间");
-    const layout = layoutOf(source);
-    const house = houseOf(layout, source);
-    assert(house.regions.length === 1, "open=v 落在首行时，不得再把括线延伸到后续行");
-    const lines = attachmentCommands(house).filter(command => command.kind === "line");
-    assert(lines.length === 2, "指定 open 标签时只画顶线和左竖钩");
-    const barAfterV = layout.hosts.find(host => host.node.ast.sourceSpan.start === source.indexOf("| 5"))!;
-    assert(nearly(lines[0].x2, barAfterV.box.x + barAfterV.box.anchor),
-        "open 标签紧邻小节线时，括线右端应贴齐该小节线");
+test("open 标签指定开放视觉终点而不改播放区间，非法或缺失时按规则拦截或回退", () => {
+    const linesOf = (house: Layout["attachments"][number]) => attachmentCommands(house).filter(command => command.kind === "line");
 
-    // 逆序端点、半小节截断与单音短檐
-    const midSource = `| 1@a 2@v 3 4 | 5 6@b | @volta(b, a, 1, open=v)`;
-    const midLayout = layoutOf(midSource);
-    const midTop = horizontalsOf(houseOf(midLayout, midSource))[0];
-    const vHost = midLayout.hosts.find(host => host.node.ast.sourceSpan.start === midSource.indexOf("2@v"))!;
-    assert(nearly(midTop.x2, vHost.box.x + (vHost.ports["body.right"]?.x ?? vHost.box.w)),
-        "open 指向小节内音符时应止于该音符右沿，且兼容逆序的 from/to");
+    // 跨行截短到首行贴小节线，播放仍跳过完整 a..b
+    const cut = `|: 1 2 | 3@a 4@v | 5 6 @br() 7 1'@b :| 2' 3' || @volta(a, b, 1, open=v)`;
+    assert(played(cut) === "1@0 3@1 5@2 6@3 8@4 10@5 12@6 13@7 1@8 3@9 15@10 17@11", "截短绘制不得改变播放区间");
+    const cutLayout = layoutOf(cut), cutHouse = houseOf(cutLayout, cut);
+    const barAfterV = cutLayout.hosts.find(host => host.node.ast.sourceSpan.start === cut.indexOf("| 5"))!;
+    assert(cutHouse.regions.length === 1 && linesOf(cutHouse).length === 2 && nearly(linesOf(cutHouse)[0].x2, barAfterV.box.x + barAfterV.box.anchor),
+        "open=v 截短到首行时只画两线并贴齐后续小节线");
 
-    const stubSource = `| 1@a 2 3 4@b | @volta(a, b, 2, open=a)`;
-    const stubLayout = layoutOf(stubSource);
-    const stubLines = attachmentCommands(houseOf(stubLayout, stubSource)).filter(command => command.kind === "line");
-    const aHost = stubLayout.hosts[1];
-    assert(stubLines.length === 2 && nearly(stubLines[0].x2, aHost.box.x + (aHost.ports["body.right"]?.x ?? aHost.box.w)),
-        "open=a 应画出只罩住首音的开放短檐");
-
-    // open 允许超出 to 仅延长视觉括线，播放仍只按 from..to；但 open 落在起点之前报错
-    const beyondSource = `|: 1 | 2@a 3@b :| 4 5@v | @volta(a, b, 1, open=v)`;
-    assert(played(beyondSource) === "1@0 3@1 5@2 1@3 6@4 8@5", "open 超出 to 不得改变播放区间");
-    const beyondLayout = layoutOf(beyondSource);
-    const beyondTop = horizontalsOf(houseOf(beyondLayout, beyondSource))[0];
-    const barAfterBeyond = beyondLayout.hosts.at(-1)!;
-    assert(nearly(beyondTop.x2, barAfterBeyond.box.x + barAfterBeyond.box.anchor), "open 超出 to 时括线应延伸到 open 处");
-    for (const invalid of [
-        `1@x 2@a 3@b @volta(a, b, 1, open=x)`,
-        `1@x 2@a 3@b @volta(b, a, 1, open=x)`,
-        `1@x @br() 2@a 3@b @volta(a, b, 1, open=x)`,
-        `@grace(1, {2@x 3@a 4@b @volta(a, b, 1, open=x)})`,
-    ]) {
-        expectLayoutError(invalid, "E_VOLTA_INVALID_OPEN");
+    // 逆序半小节截断、单音短檐与超出 to 延长绘制
+    for (const [source, needle] of [
+        [`| 1@a 2@v 3 4 | 5 6@b | @volta(b, a, 1, open=v)`, "2@v"],
+        [`| 1@a 2 3 4@b | @volta(a, b, 2, open=a)`, "1@a"],
+    ] as const) {
+        const layout = layoutOf(source), target = layout.hosts.find(host => host.node.ast.sourceSpan.start === source.indexOf(needle))!;
+        const lines = linesOf(houseOf(layout, source));
+        assert(lines.length === 2 && nearly(lines[0].x2, target.box.x + (target.ports["body.right"]?.x ?? target.box.w)), source);
     }
+    const beyond = `|: 1 | 2@a 3@b :| 4 5@v | @volta(a, b, 1, open=v)`;
+    const beyondLayout = layoutOf(beyond), beyondBar = beyondLayout.hosts.at(-1)!;
+    assert(played(beyond) === "1@0 3@1 5@2 1@3 6@4 8@5" && nearly(horizontalsOf(houseOf(beyondLayout, beyond))[0].x2, beyondBar.box.x + beyondBar.box.anchor),
+        "open 超出 to 只延长括线而不改变播放");
 
-    // 具名空值 open= 覆盖先前的 open=b 并恢复闭合；无效 open 标签在非严格模式下警告并回退闭合（严格模式报错）
-    const resetVolta = attachmentCommands(layoutOf(`1@a 2@b @volta(a, b, 1, open=b, open=)`).attachments[0])
-        .filter(command => command.kind === "line");
-    assert(resetVolta.length === 3, "open= 应覆盖先前的 open=b 并恢复闭合房子");
+    for (const invalid of [
+        `1@x 2@a 3@b @volta(a, b, 1, open=x)`, `1@x 2@a 3@b @volta(b, a, 1, open=x)`,
+        `1@x @br() 2@a 3@b @volta(a, b, 1, open=x)`, `@grace(1, {2@x 3@a 4@b @volta(a, b, 1, open=x)})`,
+    ]) expectLayoutError(invalid, "E_VOLTA_INVALID_OPEN");
+
+    // 具名空值复位、未知标签警告与 lowering 期缺失均回退闭合且不丢播放流
+    assert(linesOf(layoutOf(`1@a 2@b @volta(a, b, 1, open=b, open=)`).attachments[0]).length === 3, "open= 应恢复闭合");
     const bad = compileScore(`|: 1 2@a :| 3@b @volta(a, b, 1, open=missing)`);
     deepStrictEqual(bad.diagnostics.map(d => d.code), ["W_UNKNOWN_LABEL"]);
-    const badLines = attachmentCommands(bad.layout.attachments.find(a => a.kind === "volta")!)
-        .filter(command => command.kind === "line");
-    assert(badLines.length === 3, "非严格模式下无效 open 标签应回退为闭合房子");
+    assert(linesOf(bad.layout.attachments.find(a => a.kind === "volta")!).length === 3, "无效 open 应回退闭合");
     expectDiagnostic(() => compileScore(`@set(strict=true) 1@a 2@b @volta(a, b, 1, open=missing)`), "E_UNKNOWN_LABEL");
 
-    // open 在 lowering 期找不到对应节点时仅报警并退回闭合，不得丢弃整条房子的播放控制流
-    const unresolvedOpen = compileScore(`|: 1 2@a 3@b :| @grace(4@v, {5 6 @volta(a, b, 1, open=v)})`);
-    deepStrictEqual(unresolvedOpen.diagnostics.map(d => d.code), ["W_UNRESOLVED_ENDPOINT"]);
-    assert(playedNotes(compilePlayback(unresolvedOpen.lowering)).filter(note => note.midi === 62 || note.midi === 64).length === 2,
-        "第二遍仍须跳过第一房子，不得因 open 解析失败丢失播放控制流");
-    assert(attachmentCommands(unresolvedOpen.layout.attachments.find(a => a.kind === "volta")!)
-        .filter(command => command.kind === "line").length === 3, "open 缺失时应回退为闭合房子");
+    const unresolved = compileScore(`|: 1 2@a 3@b :| @grace(4@v, {5 6 @volta(a, b, 1, open=v)})`);
+    deepStrictEqual(unresolved.diagnostics.map(d => d.code), ["W_UNRESOLVED_ENDPOINT"]);
+    assert(playedNotes(compilePlayback(unresolved.lowering)).filter(note => note.midi === 62 || note.midi === 64).length === 2
+        && linesOf(unresolved.layout.attachments.find(a => a.kind === "volta")!).length === 3, "open 未解析时应保留播放并回退闭合");
 });

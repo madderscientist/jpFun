@@ -39,6 +39,10 @@ function playbackSignature(lowering) {
 test("unlabeled @tie and bare @ placeholders receive fresh labels and become explicit calls", () => {
     const { next } = runReflow("1@ 2@ @tie() 3 4 | 5 5 ^ $tr @tie(height=0.8em) 6 7 |", { barsPerLine: 1 });
     assert.equal(next, "1@t1 2@t2 3 4 | @tie(t1, t2)\n\n5@t3 5@t4 ^ $tr 6 7 | @tie(t3, t4, height=0.8em)");
+    assert.ok(runReflow("@set(tie.height=20px) 1 2 @tie(height=) 3 4 | 5 6 7 1 |", { barsPerLine: 1 }).next.includes("height="));
+    const volta = runReflow("1@v 2 | 3@a 4@b | 5 6@v @volta(a, , 1, to=b, open=a, open=v) |", { barsPerLine: 1 });
+    assert.deepEqual(volta.nextCompiled.diagnostics, []);
+    assert.match(volta.next, /@volta\(a, , 1, to=b, open=a, open=t\d+\)/);
 });
 
 test("cross-barline unlabeled @tie inside @voice survives splitting across N: systems", () => {
@@ -325,13 +329,4 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
     assert.deepEqual(runReflow(excess.next, { barsPerLine: 1 }).edits, []);
     assert.equal(runReflow(excess.next, { barsPerLine: 2 }).next, "N: 1 | 2 & 3 |\nL: a b c");
     assert.deepEqual(runReflow("N: 1 & 2 |\nL: a b\n\nN: 3 |\nL: c", { barsPerLine: 2 }).edits, []);
-
-    // 自动断行改写隐式 @tie 时保留具名空值 reset（height=）
-    const tieReset = runReflow("@set(tie.height=20px) 1 2 @tie(height=) 3 4 | 5 6 7 1 |", { barsPerLine: 1 });
-    assert.ok(tieReset.next.includes("height="), tieReset.next);
-
-    // 自动断行同步处理 @volta 的 open 标签（重名标签改写、空位参数保护、仅改胜出槽位与放置顺序）
-    const voltaDup = runReflow("1@v 2 | 3@a 4@b | 5 6@v @volta(a, , 1, to=b, open=a, open=v) |", { barsPerLine: 1 });
-    assert.deepEqual(voltaDup.nextCompiled.diagnostics, []);
-    assert.match(voltaDup.next, /@volta\(a, , 1, to=b, open=a, open=t\d+\)/);
 });
