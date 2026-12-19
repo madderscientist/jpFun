@@ -8,7 +8,7 @@ import type {
 } from "../../layout/types.js";
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { MERGE_KEY_ANCHOR, type TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, sizeOf, type TemporalNodeBase } from "../temporal.js";
 import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
 import type { PlaybackColumnOf, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
 import { repeatPass } from "../bar/index.js";
@@ -29,10 +29,10 @@ export class VoltaNode extends ASTFunctionNode {
         details: `\
 ~~~jpfun
 |: 1 2 | 3@a 4@b :| 5@c 6@d | 7
-@volta(a, b, 1) @volta(c, d, 2)
+@volta(a, b, 1) @volta(c, d, 2, open=d)
 ~~~
 - **额外位置参数**：更多遍数；例如 \`@volta(a, b, 1, 2)\` 让前两遍共用一个房子。遍数顺序不限，谱面按升序显示。
-- **\`open=true\`**：去掉终点竖钩，画成开放房子，常用于最后一个房子；括线终点仍由 \`to\` 决定。
+- **\`open=标签\`**：指定开放房子的视觉终点标签，去掉终点竖钩并把括线画到该标签处；不能位于区间起点之前，允许在区间内截短或超出 \`to\` 延长绘制，均不影响播放区间。
 
 本例第一遍演奏 \`a\` 到 \`b\`，第二遍演奏 \`c\` 到 \`d\`。
 播放区间包含终点事件的完整时值，但不包含其结束时刻的小节线或后续事件。`,
@@ -60,9 +60,8 @@ export class VoltaNode extends ASTFunctionNode {
             {
                 name: "open",
                 namedOnly: true,
-                description: "是否去掉终点向下竖钩",
-                type: "boolean" as const,
-                default: false,
+                description: "开放房子的视觉终点标签；省略时画闭合房子并延伸到 `to`，传入时去掉终点竖钩并延伸到该标签（不影响播放）",
+                type: "label" as const,
             },
         ],
     };
@@ -74,7 +73,8 @@ export class VoltaNode extends ASTFunctionNode {
     /** 调用时的字号，作为数字与括线的尺寸基准 */
     readonly size: number;
     readonly font: string;
-    readonly open: boolean;
+    /** 开放房子的视觉终点标签；缺省表示闭合房子并画到 to */
+    readonly open?: ASTFunctionNode;
 
     /** volta 不推进时间，只把 AST 端点解析成稳定的 temporal 引用 */
     override loweringEnter(ctx: LoweringContext) {
@@ -84,13 +84,19 @@ export class VoltaNode extends ASTFunctionNode {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("volta", this.sourceSpan));
             return [];
         }
-        ctx.addAttachment(new VoltaAttachment(this, from, to));
+        const open = this.open ? ctx.getTemporalNodes(this.open).at(-1)?.rootHost : undefined;
+        if (this.open && !open) {
+            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("volta", this.sourceSpan));
+        }
+        ctx.addAttachment(new VoltaAttachment(this, from, to, open));
         return [];
     }
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, pass, open] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number, boolean];
+        const [from, to, pass, open] = this.getArgValue(args, ctx) as [
+            ASTFunctionNode, ASTFunctionNode, number, ASTFunctionNode | undefined,
+        ];
         this.open = open;
         this.font = ctx.variables.numberfont;
         // 第一个遍数走 def.args，其余的落在 extraArgs 里，按位置索引取
@@ -111,7 +117,8 @@ export class VoltaNode extends ASTFunctionNode {
 
     override toString(source: string) {
         const name = (node: ASTFunctionNode) => node.label ?? node.toString(source);
-        return `@volta(${name(this.from)}, ${name(this.to)}, ${this.passes.join(", ")}, open=${this.open})`;
+        const open = this.open ? `, open=${name(this.open)}` : "";
+        return `@volta(${name(this.from)}, ${name(this.to)}, ${this.passes.join(", ")}${open})`;
     }
 }
 
@@ -131,10 +138,11 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
         private readonly ast: VoltaNode,
         readonly from: TemporalNodeBase,
         readonly to: TemporalNodeBase,
+        readonly open?: TemporalNodeBase,
     ) {}
 
     get sourceSpan(): SourceSpan { return this.ast.sourceSpan; }
-    get endPoints() { return [this.from, this.to] as const; }
+    get endPoints() { return this.open ? [this.from, this.to, this.open] : [this.from, this.to]; }
 
     /** 房子只决定跳不跳过本列；遍数怎么数、什么时候回跳都归小节线 */
     playbackFlow(columnOf: PlaybackColumnOf): PlaybackFlowHook | undefined {
@@ -158,23 +166,26 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
     /** 首末列的首个主体与紧邻的小节线，两端贴着它们；标签不可见或不在列中时不画 */
     private anchorsOf(lines: readonly LineView[], { lineOf, scratch }: LayoutContext) {
         return scratch(this, () => {
-            if (!this.from.visual || !this.to.visual) return undefined;
             const locate = (node: TemporalNodeBase) => {
-                const line = lineOf(node);
-                const view = lines[line];
-                return { line, view, column: view.columnOf(node) };
+                if (!node.visual) return undefined;
+                const line = lineOf(node), view = lines[line], column = view?.columnOf(node) ?? -1;
+                return column < 0 ? undefined : { line, view, column };
             };
-            // 两个标签谁写在前面不一定，按谱面顺序摆正
-            let [from, to] = [locate(this.from), locate(this.to)];
-            if (from.line > to.line || (from.line === to.line && from.column > to.column)) [from, to] = [to, from];
-            if (from.column < 0 || to.column < 0) return undefined;
+            const start = locate(this.from), end = locate(this.to);
+            const open = this.open ? locate(this.open) : undefined;
+            if (!start || !end || this.open && !open) return undefined;
+            // 两个标签谁写在前面不一定，按谱面顺序摆正；传入 open 时以它为视觉终点，不得早于起点
+            const before = (a: typeof start, b: typeof start) => a.line < b.line || a.line === b.line && a.column < b.column;
+            const [first, last] = before(end, start) ? [end, start] : [start, end];
+            if (open && before(open, first)) throw new ErrorDiagnostic("E_VOLTA_INVALID_OPEN", "@volta 的 open 不能位于区间起点之前", this.ast.sourceSpan);
+            const tail = open ?? last;
             return {
-                firstLine: from.line,
-                lastLine: to.line,
-                head: from.view.columns[from.column][0],
-                tail: to.view.columns[to.column][0],
-                leftBar: barIn(from.view.columns[from.column - 1]),
-                rightBar: barIn(to.view.columns[to.column + 1]),
+                firstLine: first.line,
+                lastLine: tail.line,
+                head: first.view.columns[first.column][0],
+                tail: tail.view.columns[tail.column][0],
+                leftBar: barIn(first.view.columns[first.column - 1]),
+                rightBar: barIn(tail.view.columns[tail.column + 1]),
             };
         });
     }
@@ -215,7 +226,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
         return {
             left: (leftBar ? -5 : head.box.anchor - (head.ports["body.left"]?.x ?? 0)) + strokeWidth / 2,
             right: (rightBar ? 0 : (tail.ports["body.right"]?.x ?? tail.box.w) - tail.box.anchor) + strokeWidth / 2,
-            width: startWidth + (local || this.ast.open ? 0 : strokeWidth),
+            width: startWidth + (local || this.open ? 0 : strokeWidth),
         };
     }
 
@@ -230,7 +241,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
     createGeometry(context: AttachmentLayoutContext) {
         const { line } = context;
         const { firstLine, lastLine, head, tail, leftBar, rightBar } = this.anchorsOf(context.lines, context)!;
-        const closed = !this.ast.open;
+        const closed = !this.open;
 
         const size = this.ast.size;
         const { style, text, metrics, strokeWidth, textX, startWidth } = this.label(context.textMeasurer);
@@ -241,14 +252,13 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
         const startBottom = Math.max(hook + halfStroke, textY - metrics.baseline + metrics.h);
         const gap = size * 0.2;
 
-        // 房子挂在最上方的行上；中间行可能整行空白，没有内容可以参照，退到它的轴上
-        let topTrack = head.node.track;
+        // 房子挂在最上方的行上；空行没有轨时退到首端点所在轨
+        let topTrack = head.node.track, topAxis = Infinity;
         for (const track of context.lines[line].trackRuns.keys()) {
-            if (context.getVisualAxis(track) < context.getVisualAxis(topTrack)) topTrack = track;
+            const axis = context.getVisualAxis(track);
+            if (axis < topAxis) { topAxis = axis; topTrack = track; }
         }
-        const hostTop = (line !== firstLine && line !== lastLine
-            ? context.getRangeExtents()
-            : context.getRangeExtents([head.node, tail.node]))?.top ?? context.getVisualAxis(topTrack);
+        if (topAxis === Infinity) topAxis = context.getVisualAxis(topTrack);
 
         // 换行断点跟随系统的视觉边界；空行没有主体时仍退到内容区页边
         const span = context.lineSpan(line, topTrack);
@@ -274,7 +284,12 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
             const extent = context.getRangeExtents({ left: part.x, right: part.x + part.w });
             if (extent) lineY = Math.min(lineY, extent.top - gap - (part.y + part.h));
         }
-        if (lineY === Infinity) lineY = hostTop - gap - halfStroke;
+        // 房子跨过的每一行都至少高过当前行顶轨本体加折钩高度（不读 occupied，免得与前一房子的右钩叠加）
+        const startX = line === firstLine && leftBar ? leftBar.box.x : left;
+        const staffTop = context.staffExtent(topTrack)?.top ?? topAxis - ((context.lines[line].trackRuns.get(topTrack) ?? [])
+            .reduce((max, host) => host.box.x + host.box.w < startX || host.box.x > right ? max
+                : Math.max(max, host.node.mergeKey === MERGE_KEY_ANCHOR ? host.box.visualAxis : host.node.T.isZero() ? 0 : sizeOf(host.node) * 0.5), 0) || size * 0.5);
+        lineY = Math.min(lineY, staffTop - gap - (line === firstLine ? startBottom : hook + halfStroke));
         for (const part of parts) part.y += lineY;
 
         return {

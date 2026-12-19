@@ -37,6 +37,7 @@ import {
     preprocessSource,
     quoteSourceString,
     readCall,
+    resolveArgDef,
     resolveConnections,
     type CompileScoreOptions,
     type CompileScoreResult,
@@ -153,7 +154,8 @@ function createTemporalLookup(astToTemporal: ReadonlyMap<ASTNodeBase, TemporalNo
 /** 能读出端点的才按关系提取重排；未覆盖的类型返回空，留在原位 */
 function endpointsOf(rel: ASTFunctionNode): readonly ASTFunctionNode[] {
     if (rel instanceof TieNode || rel instanceof BeamNode) return rel.endPoints;
-    if (rel instanceof GlissNode || rel instanceof DynNode || rel instanceof OttavaNode || rel instanceof VoltaNode) {
+    if (rel instanceof VoltaNode) return rel.open ? [rel.from, rel.to, rel.open] : [rel.from, rel.to];
+    if (rel instanceof GlissNode || rel instanceof DynNode || rel instanceof OttavaNode) {
         return [rel.from, rel.to];
     }
     return [];
@@ -327,15 +329,19 @@ function formatRelation(src: string, masked: string, rel: ASTFunctionNode, epLab
             .map(a => src.slice(a.span.start, a.span.end).trim());
         return `@${rel.callName}(${[...names, ...named].join(", ")})`;
     }
-    const argPatches: Patch[] = [];
-    let pi = 0;
-    for (const a of call.args) {
-        if (a.valueSpan.start >= a.valueSpan.end) continue;
-        const k = callArgName(masked, a)?.toLowerCase();
-        const idx = k === "from" ? 0 : k === "to" ? 1 : !k && pi < 2 ? pi : -1;
-        if (!k) pi++;
-        if (idx >= 0) argPatches.push({ start: a.valueSpan.start, end: a.valueSpan.end, order: 0, text: names[idx]! });
-    }
+    const labelDefs = rel.def!.args.filter(arg => arg.type === "label");
+    const winners = new Map<number, SourceSpan | undefined>();
+    call.args.forEach((a, i) => {
+        const name = callArgName(masked, a);
+        const empty = a.valueSpan.start >= a.valueSpan.end;
+        if (empty && !name) return;
+        const def = resolveArgDef(rel.def!, name, i);
+        const idx = def ? labelDefs.indexOf(def) : -1;
+        if (idx >= 0 && idx < names.length) winners.set(idx, empty ? undefined : a.valueSpan);
+    });
+    const argPatches: Patch[] = [...winners].flatMap(([idx, span]) =>
+        span ? [{ start: span.start, end: span.end, order: 0, text: names[idx]! }] : [],
+    );
     return slicePatched(src, rel.sourceSpan.start, rel.sourceSpan.end, argPatches).trim();
 }
 

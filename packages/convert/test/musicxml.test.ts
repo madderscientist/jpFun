@@ -683,6 +683,14 @@ test("MusicXML ending 生成 volta、覆盖延音并支持分支 tie 链", () =>
   const ties = [...source.matchAll(/@tie\((mx\d+), (mx\d+)\)/g)].map(match => [match[1], match[2]]);
   assert(ties.length === 3 && ties[0][1] === ties[1][0] && ties[0][0] === ties[2][0], source);
   assert(compilePlayback(lower(source)).diagnostics.length === 0, source);
+
+  const openEnding = musicXmlToJpFun(partwise(`
+  <measure number="1"><attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes><barline location="left"><repeat direction="forward"/></barline><note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice></note></measure>
+  <measure number="2"><barline location="left"><ending number="1" type="start"/></barline><note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice></note><barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline></measure>
+  <measure number="3"><barline location="left"><ending number="2" type="start"/></barline><note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice></note><barline location="right"><ending number="2" type="discontinue"/></barline></measure>`));
+  assert(/@volta\((mx\d+), (mx\d+), 2, open=\2\)/.test(openEnding), openEnding);
+  assert(!/@volta\((mx\d+), \1, 2/.test(openEnding), "两拍末音的 to 与 open 均应指向增时线标签");
+  assert(compileValid(openEnding).layout.attachments.filter(item => item.kind === "volta").length === 2, openEnding);
 });
 
   test("MusicXML defaults 和 credit 生成页面与完整谱头", () => {

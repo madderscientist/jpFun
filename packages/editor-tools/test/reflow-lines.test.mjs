@@ -329,4 +329,9 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
     // 自动断行改写隐式 @tie 时保留具名空值 reset（height=）
     const tieReset = runReflow("@set(tie.height=20px) 1 2 @tie(height=) 3 4 | 5 6 7 1 |", { barsPerLine: 1 });
     assert.ok(tieReset.next.includes("height="), tieReset.next);
+
+    // 自动断行同步处理 @volta 的 open 标签（重名标签改写、空位参数保护、仅改胜出槽位与放置顺序）
+    const voltaDup = runReflow("1@v 2 | 3@a 4@b | 5 6@v @volta(a, , 1, to=b, open=a, open=v) |", { barsPerLine: 1 });
+    assert.deepEqual(voltaDup.nextCompiled.diagnostics, []);
+    assert.match(voltaDup.next, /@volta\(a, , 1, to=b, open=a, open=t\d+\)/);
 });

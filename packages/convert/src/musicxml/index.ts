@@ -1002,8 +1002,7 @@ function labelRelations(score: ParsedScore, diagnostics: MusicXmlDiagnostic[]) {
         eventLabel(from);
         const endpoint = endingLabels.get(keyOf(ending.end)) ?? { at: to.start, label: eventLabel(to) };
         endingLabels.set(keyOf(ending.end), endpoint);
-        const open = ending.open ? ", open=true" : "";
-        relations.push(() => `@volta(${eventLabel(from)}, ${endpoint.label}, ${ending.from.passes.join(", ")}${open})`);
+        relations.push(() => `@volta(${eventLabel(from)}, ${endpoint.label}, ${ending.from.passes.join(", ")}${ending.open ? `, open=${endpoint.label}` : ""})`);
     }
     return { relations, metadata };
 }

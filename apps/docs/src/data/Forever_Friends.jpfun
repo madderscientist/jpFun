@@ -72,7 +72,7 @@ L: @ One day we'll see the world and through the {grey @} have fai-th in the {ha
 
 N: {
   0@x 0 0 0 | Ab4/ Db5/ Eb5/ Ab5// F5// F5 @tie() - |
-  F5/ Eb5/ F5/ Gb5// Eb5// Eb5 @tie() - |
+  F5/ Eb5/ F5/ Gb5// Eb5// Eb5 @tie() -@volta_open |
 }
 L: @@@@Hold me like a {friend, @@} kiss me like a {friend, @@}
 
@@ -87,12 +87,12 @@ N: {
   C5// Db5// Eb5/ Eb5/ C5/ Db5/ C5// Db5// Db5/ @tie() Bb4/ |
   Gb5/ Ab5// Db5// Db5 @tie() Db5/. @tie() Db5// Db5// C5/ Db5// |
   Db5 @tie() - - - |
-  @rest(4)@y @volta(x, y, 1) :|
+  @rest(4)@y @volta(x, y, 1, open=volta_open) :|
 }
 L: me-lo-dy ne-ver say good-{bye, @} we'll al-ways {be@@} for-e-ver {friends. @@@@}
 
 N: {
-Eb6/@a Eb6// Eb6/. Eb6/ Ab5 -@b @volta(a, b, 2, open=true) |
+Eb6/@a Eb6// Eb6/. Eb6/ Ab5 -@b @volta(a, b, 2, open=b) |
 Bb5 - - 0/ C5// Bb4// | Eb5 - A4 - |
 D5. C5/ A4 - |
 }
