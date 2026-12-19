@@ -168,6 +168,11 @@ test("toggling symbols and grace notes on a note", () => {
         ["staccato", "1/^$staccato 2", ["staccato"]],
         ["accent", "1/^$staccato ^$accent 2", ["staccato", "accent"]],
         ["staccato", "1/^$accent 2", ["accent"]],
+        ["p", "1/^$accent ^$p 2", ["accent", "p"]],
+        ["mf", "1/^$accent ^$mf 2", ["accent", "mf"]],
+        ["ppp", "1/^$accent ^$ppp 2", ["accent", "ppp"]],
+        ["fff", "1/^$accent ^$fff 2", ["accent", "fff"]],
+        ["fff", "1/^$accent 2", ["accent"]],
         ["accent", "1/ 2", []],
     ]) {
         const res = runEdit(source, 0, { type: "toggle-symbol", symbol });

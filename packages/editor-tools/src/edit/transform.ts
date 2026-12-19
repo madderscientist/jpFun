@@ -180,30 +180,56 @@ function rewriteNoteRhythmInPlace(
     return { edits, selectSpan: { start: target.stemSpan.start, end: target.stemSpan.start + newStem.length } };
 }
 
+const DYNAMIC_SYMBOLS = new Set(["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff"]);
+
+function findSymbolRemovalSpan(source: string, target: NoteEditTarget, symbolName: string): SourceSpan | null {
+    const escaped = symbolName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const unitEnd = target.unitSpan.end;
+    const match = new RegExp(`\\s*[\\^_]\\s*\\$${escaped}(?=\\s|$|[\\^_)}])`, "i").exec(source.slice(target.stemSpan.end, unitEnd));
+    if (!match) return null;
+    const start = target.stemSpan.end + match.index;
+    let end = start + match[0].length;
+    if (start === target.stemSpan.end) end = skipSpaces(source, end, unitEnd);
+    return { start, end };
+}
+
 /**
  * 在音符上挂载或卸载装饰符号（`^$staccato`、`^$accent` 等）：
- * 注意 `$symbol` 与 `@label` 词法器均吞到空白为止，因此追加符号时需在 `@label` 或已有 `$symbol` 后加空格分隔。
+ * - 力度符号（`ppp`..`fff`）彼此互斥：挂载新力度时先移除已有力度再追加新力度，再次点击同一力度则卸载
+ * - 注意 `$symbol` 与 `@label` 词法器均吞到空白为止，因此追加符号时需在 `@label` 或已有 `$symbol` 后加空格分隔。
  */
 function toggleSymbolOnNote(source: string, target: NoteEditTarget, symbolName: string): { edits: SourceEdit[]; selectSpan: SourceSpan } {
     const normalized = symbolName.replace(/^\$/, "");
+    const lower = normalized.toLowerCase();
     const unitEnd = target.unitSpan.end;
-    if (!target.symbols.some(s => s.toLowerCase() === normalized.toLowerCase())) {
-        const sliceBefore = source.slice(target.stemSpan.start, unitEnd);
-        const needsSpace = /@[A-Za-z0-9_]+$/.test(sliceBefore) || /\$\S+$/.test(sliceBefore);
-        const afterChar = source[unitEnd] ?? "";
-        const trailSpace = afterChar && !/[\s)}\],]/.test(afterChar) ? " " : "";
-        return {
-            edits: [{ span: { start: unitEnd, end: unitEnd }, text: `${needsSpace ? " " : ""}^$${normalized}${trailSpace}` }],
-            selectSpan: target.span,
-        };
+    if (target.symbols.some(s => s.toLowerCase() === lower)) {
+        const span = findSymbolRemovalSpan(source, target, normalized);
+        return { edits: span ? [{ span, text: "" }] : [], selectSpan: target.span };
     }
-    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const match = new RegExp(`\\s*[\\^_]\\s*\\$${escaped}(?=\\s|$|[\\^_)}])`, "i").exec(source.slice(target.stemSpan.end, unitEnd));
-    if (!match) return { edits: [], selectSpan: target.span };
-    const removeStart = target.stemSpan.end + match.index;
-    let removeEnd = removeStart + match[0].length;
-    if (removeStart === target.stemSpan.end) removeEnd = skipSpaces(source, removeEnd, unitEnd);
-    return { edits: [{ span: { start: removeStart, end: removeEnd }, text: "" }], selectSpan: target.span };
+
+    const removeEdits = DYNAMIC_SYMBOLS.has(lower)
+        ? target.symbols
+            .filter(s => DYNAMIC_SYMBOLS.has(s.toLowerCase()))
+            .map(s => findSymbolRemovalSpan(source, target, s))
+            .filter((span): span is SourceSpan => span !== null)
+        : [];
+    const baseStart = target.stemSpan.start;
+    const sliceBefore = removeEdits.length > 0
+        ? applySourceEditsToText(
+            source.slice(baseStart, unitEnd),
+            removeEdits.map(span => ({ span: { start: span.start - baseStart, end: span.end - baseStart }, text: "" })),
+        )
+        : source.slice(baseStart, unitEnd);
+    const needsSpace = /@[A-Za-z0-9_]+$/.test(sliceBefore) || /\$\S+$/.test(sliceBefore);
+    const afterChar = source[unitEnd] ?? "";
+    const trailSpace = afterChar && !/[\s)}\],]/.test(afterChar) ? " " : "";
+    const addition = `${needsSpace ? " " : ""}^$${normalized}${trailSpace}`;
+    return {
+        edits: removeEdits.length > 0
+            ? [{ span: { start: baseStart, end: unitEnd }, text: `${sliceBefore}${addition}` }]
+            : [{ span: { start: unitEnd, end: unitEnd }, text: addition }],
+        selectSpan: target.span,
+    };
 }
 
 /**

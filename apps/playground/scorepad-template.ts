@@ -39,9 +39,17 @@ const SYMBOLS: readonly { id: string; label: string; icon: string }[] = [
     { id: "tenuto", label: "保持", icon: "—" },
     { id: "fermata", label: "延长", icon: "𝄐" },
     { id: "tr", label: "颤音", icon: "tr" },
+];
+
+const DYNAMICS: readonly { id: string; label: string; icon: string }[] = [
+    { id: "ppp", label: "极弱", icon: "ppp" },
+    { id: "pp", label: "很弱", icon: "pp" },
     { id: "p", label: "弱", icon: "p" },
+    { id: "mp", label: "中弱", icon: "mp" },
     { id: "mf", label: "中强", icon: "mf" },
     { id: "f", label: "强", icon: "f" },
+    { id: "ff", label: "很强", icon: "ff" },
+    { id: "fff", label: "极强", icon: "fff" },
 ];
 
 const BAR_TYPES: readonly { type: number; symbol: string; label: string }[] = [
@@ -163,6 +171,9 @@ export function renderScorePadMarkup(): string {
                     <section class="scorepad-section" aria-label="多音关系与装饰">
                         <div class="scorepad-chip-row" id="padRelations">
                             ${RELATION_COMMANDS.map(cmd => `<button type="button" class="pad-btn chip-btn" data-relation-cmd="${cmd.kind}" title="${cmd.label}" aria-label="${cmd.label}"><strong>${cmd.icon}</strong></button>`).join("")}
+                        </div>
+                        <div class="scorepad-chip-row" id="padDynamics" role="group" aria-label="力度">
+                            ${DYNAMICS.map(dyn => `<button type="button" class="pad-btn chip-btn" data-symbol="${dyn.id}" title="${dyn.label}" aria-label="${dyn.label}"><strong>${dyn.icon}</strong></button>`).join("")}
                         </div>
                         <div class="scorepad-chip-row" id="padSymbols">
                             ${SYMBOLS.map(sym => `<button type="button" class="pad-btn chip-btn" data-symbol="${sym.id}" title="${sym.label}" aria-label="${sym.label}"><strong>${sym.icon}</strong></button>`).join("")}
