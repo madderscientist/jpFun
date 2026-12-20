@@ -5,6 +5,7 @@ import { Diagnostic, ErrorDiagnostic } from "../src/diagnostic.js";
 import { ASTLabelNode, type ASTNodeBase, ASTTextNode, type FunctionDef } from "../src/functions/ASTtypes.js";
 import { DashNode } from "../src/functions/dash/index.js";
 import { defaultFunctions } from "../src/functions/default.js";
+import { UpNode } from "../src/functions/up/index.js";
 import { readCall } from "../src/parser/parse-utils/call-utils.js";
 import { ParserContext } from "../src/parser/parserContext.js";
 import { preprocessSource } from "../src/parser/preprocess.js";
@@ -471,3 +472,11 @@ test("诊断保留结构化参数并支持自定义格式化", () => {
         Diagnostic.format = originalFormat;
     }
 });
+
+test("FoldNode.flatten 在左/右合并路径下保持成员顺序", () => {
+    for (const foldSrc of ["@up(1, 2) ^ @up(3, 4)", "@up(@up(1, 2), @up(3, 4))"]) {
+        const fold = parse(foldSrc).content[0] as UpNode;
+        deepStrictEqual(fold.contents.map(c => foldSrc.slice(c.sourceSpan.start, c.sourceSpan.end)), ["1", "2", "3", "4"], foldSrc);
+    }
+});
+

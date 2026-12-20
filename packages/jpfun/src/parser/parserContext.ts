@@ -54,8 +54,8 @@ export class ParserContext {
      * 分组只存在于 AST 路径，导致语法糖并不会和函数调用一样开辟新的层级，因此只有 0（顶层）是可信的，非零的具体数值不可依赖
      */
     readonly scopeDepth: number;
-    /** 已用的执行预算，全局共享；见 spend */
-    private readonly budget: { steps: number };
+    /** 全局共享状态：执行预算步数（见 enter） */
+    private readonly shared: { steps: number };
     /** 所在函数调用的形参名（含外层），创建内容值时记下它们的值；见 evalExpr.ts */
     params?: string[];
 
@@ -91,7 +91,7 @@ export class ParserContext {
         if (ctx instanceof ParserContext) {
             // 构建子上下文
             this.scopeDepth = ctx.scopeDepth + 1;
-            this.budget = ctx.budget;
+            this.shared = ctx.shared;
             this.params = ctx.params;
             this.source = ctx.source;
             this.diagnostics = ctx.diagnostics; // 诊断信息全局共享
@@ -103,7 +103,7 @@ export class ParserContext {
             this.nodes = [];    // 待消费节点不共享，每个上下文单独维护
         } else {
             this.scopeDepth = 0;
-            this.budget = { steps: 0 };
+            this.shared = { steps: 0 };
             this.source = ctx.source;
             this.diagnostics = ctx.diagnostics ?? [];
             this.variables = Object.fromEntries(Object.entries(ParserContext.systemVariables).map(([name, definition]) => [name, definition.default]));
@@ -377,7 +377,7 @@ export class ParserContext {
 
     /** 进入一次调用或展开：新建子上下文，计入预算，按需写入形参（同时记下形参名供 quote 快照）；深度不设上限，只受调用栈限制 */
     enter(span: SourceSpan, params?: Record<string, Value>): ParserContext {
-        if (++this.budget.steps > MAX_STEPS) throw Diagnostic.error.BudgetExceeded(MAX_STEPS, span);
+        if (++this.shared.steps > MAX_STEPS) throw Diagnostic.error.BudgetExceeded(MAX_STEPS, span);
         const sub = new ParserContext(this);
         const names = params ? Object.keys(params) : [];
         if (names.length) {

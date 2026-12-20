@@ -110,7 +110,7 @@ export class FoldNode extends ASTFunctionNode {
     /** 遇到另一个折叠体就展平到自己身上；返回 this 只是为了链式写法 */
     addContent(node: ASTNodeBase, side: FoldSide, ctx: ParserContext, gap: number = this.gap): FoldNode {
         if (this.contents.length === 0) side = "above"; // 还没有宿主，来者即宿主
-        if (node instanceof FoldNode) return this.flatten(node, side, ctx, gap);
+        if (node instanceof FoldNode) return this.flatten(node, side, ctx, gap, true, false);
         if (side === "above") {
             if (this.contents.length > 0) this.aboveGaps.push(gap);
             this.contents.push(node);
@@ -167,10 +167,17 @@ export class FoldNode extends ASTFunctionNode {
      *
      * 被掏空的一方必须撤销候选登记：空壳已不在 AST 里，留在表中会让 @tie() 取到孤儿端点。
      */
-    private flatten(drop: FoldNode, side: FoldSide, ctx: ParserContext, gap: number = this.gap, registered = true): FoldNode {
-        // 成员顺序跟随源码；比较必须在 growSpan 之前
-        const front: FoldNode = drop.sourceSpan.start < this.sourceSpan.start ? drop : this;
-        const back: FoldNode = front === drop ? this : drop;
+    private flatten(
+        drop: FoldNode,
+        side: FoldSide,
+        ctx: ParserContext,
+        gap: number = this.gap,
+        registered = true,
+        dropFirst = false,
+    ): FoldNode {
+        // 前后次序由调用方显式给出，避免宏展开或参数重排下被源码 span 误判
+        const front: FoldNode = dropFirst ? drop : this;
+        const back: FoldNode = dropFirst ? this : drop;
         const [backHost, ...backAbove] = back.contents;
         const hasHost = front.contents.length > 0;
         const demoted = backHost ? [backHost] : [];
@@ -213,7 +220,7 @@ export class FoldNode extends ASTFunctionNode {
             // 右操作数可能已被 @tie() 等按引用取走（它就在本层剩余部分里，先于合成解析），
             // 而新建的左包装无人引用，所以合并时让右边存活；接收者就是存活的那一方
             const merged = right instanceof FoldNode
-                ? right.flatten(host, cls.side, ctx, wrapper.gap, host !== wrapper)
+                ? right.flatten(host, cls.side, ctx, wrapper.gap, host !== wrapper, true)
                 : host.addContent(right, cls.side, ctx, wrapper.gap);
             // 语法糖不走 pushNode，这里补登记；null 同样入表，和显式调用一样成为边界
             ctx.labelableNodes.push(merged.labelable());
