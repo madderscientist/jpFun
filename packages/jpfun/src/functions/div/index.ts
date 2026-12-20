@@ -193,18 +193,23 @@ export class DivNode extends ASTFunctionNode {
         if (count === 0) return [];
         const self = this;
         ctx.deferFinalize(registerAutomaticBeams, -5);
-        ctx.beginLoweringGroup(this, {
-            onTemporal(node) {
+        const group = {
+            hasTarget: false,
+            onTemporal(node: TemporalNodeBase) {
+                if (node.visual) group.hasTarget = true;
                 const addon = (node.addon ??= {}) as typeof node.addon & { [DIV_OWNER_KEY]?: DivNode };
                 addon[DIV_ADDON_KEY] = (Number(addon[DIV_ADDON_KEY]) || 0) + count;
                 addon[DIV_OWNER_KEY] = self;
                 node.T.divPow2(count);
             },
-        });
+        };
+        ctx.beginLoweringGroup(this, group);
         return [];
     }
     override loweringExit(ctx: LoweringContext) {
-        if (this.n > 0) ctx.endLoweringGroup(this);
+        if (this.n > 0 && !(ctx.endLoweringGroup(this) as { hasTarget?: boolean }).hasTarget) {
+            ctx.diagnostics.push(new WarningDiagnostic("W_DIV_NO_TARGET", "@div 中没有可减时的可见对象", this.sourceSpan));
+        }
         return [];
     }
 

@@ -290,7 +290,7 @@ test("标签不越过所在层的开头向前绑定", () => {
         assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
     }
     deepStrictEqual(compileScore("1 @div({@x}) 2@y @tie(x,y)").diagnostics.map(item => item.code),
-        ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL"]);
+        ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL", "W_DIV_NO_TARGET"]);
 });
 
 test("标签名不能以 @ 开头", () => {

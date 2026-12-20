@@ -26,7 +26,10 @@ function reportTieIssue(diagnostics: Diagnostic[], strict: boolean, suffix: stri
 
 function createTieObserver(ctx: LoweringContext) {
     const domains = new Map<Track, Map<symbol, TieDomain>>();
+    const issues: ((diagnostics: Diagnostic[]) => void)[] = [];
+    // 所有括号诊断统一在收尾上报，避免被外层非法宿主/子项（如 `(1 3)<4`）吞进隔离域时先吐出伴生误报
     ctx.deferFinalize(result => {
+        for (const emit of issues) emit(result.diagnostics);
         for (const byScope of domains.values()) {
             for (const { stack } of byScope.values()) {
                 for (const { open } of stack) {
@@ -37,6 +40,9 @@ function createTieObserver(ctx: LoweringContext) {
     });
     return {
         domains,
+        report(strict: boolean, suffix: string, message: string, span: SourceSpan) {
+            issues.push(diagnostics => reportTieIssue(diagnostics, strict, suffix, message, span));
+        },
         onTemporal(event: TemporalNodeBase) {
             if (!event.visual) return;
             const domain = domains.get(event.track)?.get(ctx.scope);
@@ -64,7 +70,7 @@ export class TieMarkNode extends ASTNodeBase {
     }
 
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const { domains } = ctx.useTemporalObserver(createTieObserver);
+        const { domains, report } = ctx.useTemporalObserver(createTieObserver);
 
         let byScope = domains.get(track);
         let domain = byScope?.get(ctx.scope);
@@ -76,7 +82,7 @@ export class TieMarkNode extends ASTNodeBase {
         }
 
         if (!domain?.stack.length) {
-            reportTieIssue(ctx.diagnostics, this.strict, "TIE_UNMATCHED_CLOSE", "多余的连音线右括号 ')'：前面没有匹配的 '('", this.sourceSpan);
+            report(this.strict, "TIE_UNMATCHED_CLOSE", "多余的连音线右括号 ')'：前面没有匹配的 '('", this.sourceSpan);
             return [];
         }
 
@@ -101,8 +107,7 @@ export class TieMarkNode extends ASTNodeBase {
         }
         stack.pop();
         if (topValid) emit(top, endpoints[top.firstIndex], last!);
-        else reportTieIssue(
-            ctx.diagnostics,
+        else report(
             top.open.strict || this.strict,
             topHas ? "TIE_SINGLE_ENDPOINT" : "TIE_EMPTY",
             topHas ? "连音线括号内只有一个有效端点，无法形成连音线" : "连音线括号内没有可连接的音符",

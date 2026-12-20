@@ -396,9 +396,20 @@ test("括号连音线：基础配对、跨结构、番茄栈与播放合并", ()
     const snap = commandsOfKind("@set(tie.height=10px) (1 @set(tie.height=30px) 2)", "path");
     assert(nearly(tieApexHeight(snap[0]), 10), "bracket tie must snapshot tie.height at '('");
 
-    // 括号直接作为 ^ / < 操作数时保留原操作数错误
-    expectLoweringError("1 ^ (2 3)", "E_UP_INVALID_CHILD");
-    expectLoweringError("1 < (2 3)", "E_GRACE_INVALID_CONTENT");
+    // 括号直接作为 ^ / < / > / / 操作数时：不先吐出伴生括号误报，空 div 显式报警
+    for (const [source, code] of [
+        ["1 ^ (2 3)", "E_UP_INVALID_CHILD"],
+        ["1 < (2 3)", "E_GRACE_INVALID_CONTENT"],
+        ["(1 3)<4", "E_GRACE_INVALID_HOST"],
+        ["(1 3)>4", "E_GRACE_INVALID_CONTENT"],
+        ["(1 3)^4", "E_UP_INVALID_CHILD"],
+        ["@set(strict=true) (1 3)<4", "E_GRACE_INVALID_HOST"],
+    ] as const) {
+        deepStrictEqual(expectCompileError(source, code).diagnostics.map(d => d.code), [code], source);
+    }
+    deepStrictEqual(tiePairs("(1 2)/").codes, ["W_DIV_NO_TARGET"]);
+    deepStrictEqual(compileScore("@div({})").diagnostics.map(d => d.code), ["W_DIV_NO_TARGET"]);
+    deepStrictEqual(compileScore("@div({}, 0)").diagnostics, []);
 
     // 嵌套与番茄连续匹配栈（空括号、单端点外层均不触发 FIFO 抢占）
     deepStrictEqual(tiePairs("((4 | 5) 5)").pairs, [["note:4", "note:5"], ["note:4", "note:5"]]);
