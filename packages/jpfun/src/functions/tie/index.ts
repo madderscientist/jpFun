@@ -68,10 +68,16 @@ function endpointNotes(
 
 /** 弧带中部最大厚度与字号之比 */
 const THICKNESS_RATIO = 0.09;
-/** 参考弧线的跨度约为弧高的 5 倍；在 2.5em 处平滑达到 0.5em 上限 */
-const AUTO_SPAN_RATIO = 2.5;
-const AUTO_HEIGHT_RATIO = 0.5;
+/** 自动弧高的渐近上限与半高跨度（相对端点字号）；跨度为 2.4em 时恰取上限的一半 0.5em */
+const AUTO_MAX_HEIGHT_RATIO = 1;
+const AUTO_HALF_SPAN_RATIO = 2.4;
 const CROSS_LINE_HEIGHT_RATIO = 0.45;
+
+/** 弧线控制点横距：短弧取跨度 1/4，长弧温和收敛以稳定起落斜率，避免嵌套弧交叉 */
+const arcHandleRun = (span: number, size: number) => Math.min(span * 0.25, size * 0.4 + span * 0.05);
+
+const autoTieHeight = (span: number, size: number) =>
+    span <= 0 ? 0 : size * AUTO_MAX_HEIGHT_RATIO * (2 / Math.PI) * Math.atan(span / (size * AUTO_HALF_SPAN_RATIO));
 
 export class TieNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -83,6 +89,7 @@ export class TieNode extends ASTFunctionNode {
 1@a 2 3@b @tie(a, b, height=0.5em)
 ~~~
 - **括号简写**：\`(…)\` 连接首尾端点，支持嵌套与连续连音 \`(1 (2) 3)\`，并可跨 \`{\`/\`}\` 与同编制 \`N:\` 系统边界；\`(\` 处快照 \`tie.height\` 与 \`tie.level\` 默认值
+  - 括号不穿越 \`@grace\`（\`<\`/\`>\`）、\`@up\`/\`@down\`（\`^\`/\`_\`）隔离域及不同音轨/声部；这类跨成员或跨声部连线请使用 \`@标签\` + \`@tie(a, b)\`
 - **额外位置参数**：端点标签，按顺序连接；不足两个时向前查找最近的可标记对象，包括增时线
 
 跨行时自动拆成多段。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
@@ -90,7 +97,7 @@ export class TieNode extends ASTFunctionNode {
         args: [{
             name: "height",
             namedOnly: true,
-            description: "弧顶高出较高端点的距离；非正数按跨度自动取值，最高 0.5em，跨行时各段统一为 0.45em",
+            description: "弧顶高出较高端点的距离；非正数按跨度自动缩放，跨行时各段统一为 0.45em",
             type: "length" as const,
             default: { px: 0, em: 0 },
         }, {
@@ -165,9 +172,16 @@ function reserveTieClearance(host: LayoutHost, peak: number) {
     const left = ports["body.left"]?.x ?? 0;
     const right = ports["body.right"]?.x ?? box.w;
     const halfWidth = Math.max(0, box.anchor - left, right - box.anchor);
-    const u = Math.min(0.5, halfWidth / (size * AUTO_SPAN_RATIO));
-    let t = Math.min(0.5, u / 0.75);
-    for (let i = 0; i < 2; i++) t = Math.min(0.5, u / (0.75 * (1 + 2 * t * (1 - t))));
+    const refSpan = size * AUTO_HALF_SPAN_RATIO;
+    const u = Math.min(0.5, halfWidth / refSpan);
+    const a = arcHandleRun(refSpan, size) / refSpan;
+    let lo = 0, hi = 0.5;
+    for (let i = 0; i < 12; i++) {
+        const t = (lo + hi) * 0.5;
+        const x = t * (3 * a + t * (3 - 9 * a + t * (6 * a - 2)));
+        if (x < u) lo = t; else hi = t;
+    }
+    const t = (lo + hi) * 0.5;
     const height = size * 0.1 + 4 * t * (1 - t) * peak;
     const content = getLayoutBounds(host, true);
     reserveHost(host, { top: box.y + box.visualAxis - content.y + height });
@@ -195,7 +209,8 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     }
 
     reserve(host: LayoutHost) {
-        reserveTieClearance(host, this.clearance || sizeOf(host.node) * AUTO_HEIGHT_RATIO);
+        const size = sizeOf(host.node);
+        reserveTieClearance(host, this.clearance || autoTieHeight(size * AUTO_HALF_SPAN_RATIO, size));
     }
 
 
@@ -315,8 +330,7 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
 
     private resolveHeight(span: number) {
         if (this.height > 0) return this.height;
-        const ratio = Math.min(1, span / (this.size * AUTO_SPAN_RATIO));
-        return this.size * AUTO_HEIGHT_RATIO * ratio * (2 - ratio);
+        return autoTieHeight(span, this.size);
     }
 
     private hostTop(context: AttachmentLayoutContext, track: Track) {
@@ -327,10 +341,11 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private arcSegment(start: LayoutPoint, end: LayoutPoint) {
         if (start.x > end.x) [start, end] = [end, start];
 
-        const run = (end.x - start.x) * 0.25;
+        const span = end.x - start.x;
+        const run = arcHandleRun(span, this.size);
         const leftX = start.x + run;
         const rightX = end.x - run;
-        const height = this.resolveHeight(end.x - start.x);
+        const height = this.resolveHeight(span);
         const drop = Math.abs(end.y - start.y);
         const lift = cubicLift(height, drop);
         const inner = cubicLift(height - this.thickness, drop);

@@ -68,9 +68,9 @@ L: 满天都是小星星。
 @tremolo(5)  @tremolo({5 -}, n=2)  @tremolo({#5,^7, 2^4})  @tremolo({#5,/^7,/ 2/^4/}) % 单音与双音震音
 
 @text("延音线与滑音连线 ")
-1@ 2@ @tie()
-1@x 2 3@a 4@y @arp(5^6@b) @tie(a, b) @tie(x, y, height=1em) % 相邻简写与标签指定
-1@g1 5@g2 2@g3 @gliss(g1, g2) @gliss(g3, g2)                  % 两音间的滑音连线
+(1 2)  (1 (2) 3)  1@ 2@ @tie()                              % 括号语法糖、连续连音与相邻简写
+1@x 2 3@a 4@y @arp(5^6@b) @tie(a, b) @tie(x, y, height=1em) % 标签指定与自定义高度
+1@g1 5@g2 2@g3 @gliss(g1, g2) @gliss(g3, g2)                % 两音间的滑音连线
 
 @text("渐强与渐弱 ")
 1 ^ $p 2@d1 3 5@d2 @dyn(d1, d2, 24)  5 ^ $f 3@d3 2 1@d4 @dyn(d3, d4, -24)

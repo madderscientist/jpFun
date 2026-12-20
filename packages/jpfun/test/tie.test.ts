@@ -64,10 +64,12 @@ test("连音线弧高支持自动跨度缩放、显式长度、作用域继承�
     assert(nearly(tieApexHeight(commandsOfKind(`1@a 2@b @tie(a,b,height=10px)`, "path")[0]), 10), "fixed length height");
 
     const autoPaths = commandsOfKind("1@a 2@b 3 4 5 6 7 1@c @tie(a,b,c)", "path", 20);
-    assert(tieApexHeight(autoPaths[0]) < tieApexHeight(autoPaths[1]) && nearly(tieApexHeight(autoPaths[1]), 10),
-        "automatic height grows with span and caps at 0.5em");
+    assert(tieApexHeight(autoPaths[0]) < tieApexHeight(autoPaths[1]) && tieApexHeight(autoPaths[1]) < 20,
+        "automatic height grows monotonically with span within its asymptotic cap");
     const [graceTiePath] = tiePaths(layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", 20).attachments[0]);
-    assert(nearly(tieApexHeight(graceTiePath), 7), "grace tie automatic height scales with endpoint font size");
+    const [graceTieLarge] = tiePaths(layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", 40).attachments[0]);
+    assert(nearly(tieApexHeight(graceTieLarge), tieApexHeight(graceTiePath) * 2) && tieApexHeight(graceTiePath) < tieApexHeight(autoPaths[1]),
+        "grace tie automatic height scales with endpoint font size");
     deepStrictEqual(commandsOfKind("1@a 2@b @tie(a,b,height=0)", "path"), commandsOfKind("1@a 2@b @tie(a,b)", "path"));
 
     const crossAuto = commandsOfKind("1@a @br() 2@b @tie(a,b)", "path", 20);
