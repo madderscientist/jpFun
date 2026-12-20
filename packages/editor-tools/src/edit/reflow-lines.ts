@@ -2,7 +2,7 @@
  * 自动断行与声部语法糖重排引擎
  *
  * 1. 基于 AST 为无标签 `@tie` / `@beam` 补齐标签，并对重排域内的同名重复标签去重；
- * 2. 将 `@voices` / `@voice` 与 `V:` / `N:` / `L:` 统一拉平为多轨时间流，跨行自动补齐歌词 `@` 与 JE 八度括号；
+ * 2. 将 `@voices` / `@voice` 与 `V:` / `N:` / `L:` 统一拉平为多轨时间流，跨行自动补齐歌词 `@`；
  * 3. 单次自然横排测宽（按对象时间 `obj.t` 直接归入切点段）+ 动态规划选出最优断点；
  * 4. 输出规范 `V:` / `N:` / `L:` 语法糖（无词顶层单旋律保持原貌），关系调用挂在最晚端点所在系统末尾。
  */
@@ -21,7 +21,6 @@ import {
     GlissNode,
     LYRIC_OPENING_PUNCTUATION,
     LYRIC_SILENT_PUNCTUATION,
-    NoteNode,
     OttavaNode,
     TieNode,
     VoiceNode,
@@ -70,8 +69,6 @@ interface RawPiece {
     barType: number;
     t: Fraction;
     end: Fraction;
-    je0: number;
-    je1: number;
 }
 interface VoiceSys {
     name: string;
@@ -80,7 +77,6 @@ interface VoiceSys {
     lyricTimes: Fraction[];
     lyrics: { name: string; tokens: readonly LyricSlot[] }[];
     end: Fraction;
-    je1: number;
     blocked: boolean;
 }
 interface SystemInfo {
@@ -107,17 +103,13 @@ interface MergedBlock {
     voices: {
         name: string;
         repName: boolean;
-        pieces: { text: string; barType: number; t: Fraction; end: Fraction; je0: number; je1: number }[];
+        pieces: { text: string; barType: number; t: Fraction; end: Fraction }[];
         lyricTimes: Fraction[];
         lyrics: { name: string; repName: boolean; slots: LyricSlot[] }[];
     }[];
     rels: { text: string; latest: Fraction }[];
     cuts: { time: Fraction; indices: number[] }[];
 }
-
-const jeOpen = (n: number) => (n > 0 ? "[".repeat(n) : n < 0 ? "(".repeat(-n) : "");
-const jeClose = (n: number) => (n > 0 ? "]".repeat(n) : n < 0 ? ")".repeat(-n) : "");
-const isPureJe = (s: string) => /^[()[\]\s]+$/.test(s);
 
 function hasComment(comments: readonly SourceSpan[], a: number, b: number): boolean {
     let lo = 0, hi = comments.length;
@@ -177,19 +169,6 @@ function collapseNewlines(text: string): string {
         } else out += ch;
     }
     return out.trim();
-}
-
-function jeDelta(masked: string, start: number, end: number): number {
-    let d = 0, br = 0;
-    for (let i = start; i < end; i++) {
-        const ch = masked[i];
-        if (ch === '"') { const c = findClosingQuote(masked, i, end); if (c >= 0) i = c; }
-        else if (ch === "@") { const c = readCall(masked, i, end); if (c?.closeParenSpan) i = c.closeParenSpan.end - 1; }
-        else if (ch === "{") br++;
-        else if (ch === "}") br = Math.max(0, br - 1);
-        else if (br === 0) d += ch === "(" || ch === "]" ? -1 : ch === "[" || ch === ")" ? 1 : 0;
-    }
-    return d;
 }
 
 function slicePatched(src: string, a: number, b: number, patches: readonly Patch[]): string {
@@ -303,13 +282,15 @@ function buildRelationPlan(src: string, compiled: CompileScoreResult, reflowSpan
             && !(wrap instanceof ASTBraceNode && src[wrap.sourceSpan.start] === "{")
             && !(ep.parent instanceof ASTBraceNode && src[ep.parent.sourceSpan.start] === "{");
         const end = wrap.sourceSpan.end;
-        if (src[end] === "@" && (end + 1 >= src.length || /[\s(){},]/.test(src[end + 1]))) bareAt.add(end);
-        const nxt = src[bareAt.has(end) ? end + 1 : end] ?? "";
-        const sp = nxt && !/[\s(){},]/.test(nxt) ? " " : "";
+        const hasBareAt = src[end] === "@" && (end + 1 >= src.length || /[\s(){},]/.test(src[end + 1]));
+        if (hasBareAt) bareAt.add(end);
+        const nxt = src[hasBareAt ? end + 1 : end] ?? "";
+        const sp = nxt && !/[\s){},]/.test(nxt) ? " " : "";
         if (needBrace) {
             patches.push({ start: wrap.sourceSpan.start, end: wrap.sourceSpan.start, order: 0, text: "{" });
             patches.push({ start: end, end: end, order: 2, text: `}@${f}${sp}` });
         } else patches.push({ start: end, end: end, order: 1, text: `@${f}${sp}` });
+        if (hasBareAt) patches.push({ start: end, end: end + 1, order: 3, text: "" });
     }
     patches.sort((a, b) => a.start - b.start || a.end - b.end || a.order - b.order);
     return { epLabels, patches, bareAt };
@@ -355,10 +336,9 @@ function extractStream(
     items: readonly ASTNodeBase[],
     temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[],
     startT: Fraction,
-    initJe = 0,
 ) {
     const pieces: RawPiece[] = [], rels: ASTFunctionNode[] = [];
-    let cur = startT.clone(), maxEnd = startT.clone(), je = initJe, blocked = false, lastBr = -1;
+    let cur = startT.clone(), maxEnd = startT.clone(), blocked = false, lastBr = -1;
 
     for (let i = 0; i < items.length; i++) {
         const item = items[i], name = callNameOf(item);
@@ -367,21 +347,13 @@ function extractStream(
         if (item instanceof ASTFunctionNode && endpointsOf(item).length) { rels.push(item); continue; }
         if (item instanceof ASTLabelNode) { pieces.at(-1)?.labels.push(item); continue; }
 
-        const je0 = je;
         if (item instanceof ASTTextNode) {
             const t = src.slice(item.sourceSpan.start, item.sourceSpan.end).trim();
             if (!t) continue;
-            je += jeDelta(masked, item.sourceSpan.start, item.sourceSpan.end);
-            const prev = pieces.at(-1);
-            if (prev?.isText && prev.span.end === item.sourceSpan.start && isPureJe(t) && isPureJe(src.slice(prev.span.start, prev.span.end))) {
-                prev.span = { start: prev.span.start, end: item.sourceSpan.end };
-                prev.je1 = je;
-            } else pieces.push({ span: item.sourceSpan, labels: [], isText: true, barType: -1, t: cur.clone(), end: cur.clone(), je0, je1: je });
+            pieces.push({ span: item.sourceSpan, labels: [], isText: true, barType: -1, t: cur.clone(), end: cur.clone() });
             continue;
         }
         if (name === "set") blocked = true;
-        je += jeDelta(masked, item.sourceSpan.start, item.sourceSpan.end);
-        if (item instanceof NoteNode) je = item.jeOctaveOffset;
         const labels: ASTLabelNode[] = [];
         let adj = item.sourceSpan.end;
         while (i + 1 < items.length && items[i + 1] instanceof ASTLabelNode && items[i + 1].sourceSpan.start === adj) {
@@ -400,10 +372,10 @@ function extractStream(
         pieces.push({
             span: item.sourceSpan, labels, isText: false,
             barType: item instanceof BarNode ? item.type : -1,
-            t: t0, end: t1, je0, je1: je,
+            t: t0, end: t1,
         });
     }
-    return { pieces, rels, end: maxEnd, je1: je, blocked };
+    return { pieces, rels, end: maxEnd, blocked };
 }
 
 function extractSystems(src: string, compiled: CompileScoreResult, comments: readonly SourceSpan[], temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[]) {
@@ -426,7 +398,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
         return hits.sort((a, b) => a - b).map(i => lyricObjs[i].node.t.clone());
     };
     const systems: SystemInfo[] = [], gapsOk: boolean[] = [];
-    let barrier = false, topJe = 0, lastBr = -1;
+    let barrier = false, lastBr = -1;
 
     const push = (sys: SystemInfo, prevEnd: number) => {
         if (systems.length) gapsOk.push(!barrier && !hasComment(comments, prevEnd, sys.span.start) && !systems.at(-1)!.finalBar);
@@ -468,7 +440,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
                 const s = extractStream(src, masked, raw instanceof ASTBraceNode ? raw.content : [raw], temporalsOf, startT);
                 const cs = raw.sourceSpan;
                 return {
-                    name: v.name, pieces: s.pieces, rels: s.rels, end: s.end, je1: s.je1, blocked: s.blocked,
+                    name: v.name, pieces: s.pieces, rels: s.rels, end: s.end, blocked: s.blocked,
                     lyricTimes: lyricTimesIn(cs.start, cs.end, nameHost?.track),
                     lyrics: v.lyrics.map(l => ({ name: l.name, tokens: l.tokens })),
                 };
@@ -491,7 +463,7 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
                 span: { start: node.sourceSpan.start, end: endOff }, sugar: true, explicitConn, specs, conns,
                 braceSpace: multi && vNodes.length > 1 ? node.braceSpace : 0, fontSize: node.size, voices, rels,
                 finalBar: voices.every(v => v.pieces.at(-1)?.barType === 2),
-                ok: !customGap && topJe === 0 && connOk && !hasComment(comments, node.sourceSpan.start, endOff)
+                ok: !customGap && connOk && !hasComment(comments, node.sourceSpan.start, endOff)
                     && voices.every(v => v.pieces.length > 0 && !v.blocked),
             }, systems.at(-1)?.span.end ?? node.sourceSpan.start);
             i = idx;
@@ -507,14 +479,13 @@ function extractSystems(src: string, compiled: CompileScoreResult, comments: rea
             if (!bare.length) b0 = cur.sourceSpan.start;
             bare.push(cur); b1 = cur.sourceSpan.end; j++;
         }
-        const s = extractStream(src, masked, bare, temporalsOf, bare.flatMap(n => temporalsOf(n))[0]?.t.clone() ?? new Fraction(), topJe);
-        topJe = s.je1;
+        const s = extractStream(src, masked, bare, temporalsOf, bare.flatMap(n => temporalsOf(n))[0]?.t.clone() ?? new Fraction());
         const hasBar = s.pieces.some(p => p.barType >= 0), lastP = s.pieces.at(-1);
         if (!hasBar) barrier = true;
         push({
             span: { start: b0, end: b1 }, sugar: false, explicitConn: false, specs: [], conns: [], braceSpace: 0, fontSize: 18,
             voices: [{
-                name: "", pieces: s.pieces, rels: [], end: s.end, je1: s.je1, blocked: s.blocked, lyrics: [],
+                name: "", pieces: s.pieces, rels: [], end: s.end, blocked: s.blocked, lyrics: [],
                 lyricTimes: lyricTimesIn(b0, b1, compiled.lowering.rootTrack),
             }],
             rels: s.rels, finalBar: lastP?.barType === 2,
@@ -539,7 +510,6 @@ function groupSystems(systems: readonly SystemInfo[], gapsOk: readonly boolean[]
         while (end < systems.length && gapsOk[end - 1]) {
             const prev = systems[end - 1], next = systems[end], vc = prev.voices.length;
             if (!next.ok || vc !== next.voices.length) break;
-            if (!prev.sugar && next.sugar && prev.voices.some(v => v.je1 !== 0)) break;
             if (prev.voices.some(v => !v.end.equals(prev.voices[0].end))) break;
             if (prev.voices.some(v => v.lyrics.some(l => l.tokens.slice(v.lyricTimes.length).some(t => Boolean(t?.length))))) break;
             if (vc > 1 && (prev.conns.length !== next.conns.length || prev.conns.some((a, c) => {
@@ -601,12 +571,13 @@ function buildBlock(
         const pieces: MergedBlock["voices"][number]["pieces"] = [], lyricTimes: Fraction[] = [];
 
         systems.forEach((sys, si) => {
-            const sv = sys.voices[v], before = pieces.length;
+            const sv = sys.voices[v];
             for (const p of sv.pieces) {
                 let text: string | null;
                 if (p.isText) {
-                    const raw = src.slice(p.span.start, p.span.end).trim();
-                    text = raw === "@" && plan.bareAt.has(p.span.start) ? null : raw;
+                    let raw = "";
+                    for (let k = p.span.start; k < p.span.end; k++) if (!plan.bareAt.has(k)) raw += src[k];
+                    text = collapseNewlines(raw.trim()) || null;
                 } else {
                     text = collapseNewlines(slicePatched(src, p.span.start, p.span.end, plan.patches).trim());
                     for (const l of p.labels) {
@@ -614,11 +585,7 @@ function buildBlock(
                         text += `${/\$[^\s(){},]+$/.test(text) ? " " : ""}${lt}`;
                     }
                 }
-                if (text !== null) pieces.push({ text, barType: p.barType, t: p.t, end: p.end, je0: p.je0, je1: p.je1 });
-            }
-            if (sugar && si < systems.length - 1 && sv.je1 !== 0 && pieces.length > before) {
-                const last = pieces[pieces.length - 1];
-                pieces[pieces.length - 1] = { ...last, text: `${last.text} ${jeClose(sv.je1)}`, je1: 0 };
+                if (text !== null) pieces.push({ text, barType: p.barType, t: p.t, end: p.end });
             }
             lyricTimes.push(...sv.lyricTimes);
             const nSlots = sv.lyricTimes.length;
@@ -643,9 +610,7 @@ function buildBlock(
         if (m0 < 0) return map;
         v.pieces.forEach((p, idx) => {
             if (p.barType < 0) return;
-            let cut = p.barType === 3 ? idx : idx + 1;
-            if (p.barType === 3) while (cut > 0 && v.pieces[cut - 1].barType < 0 && isPureJe(v.pieces[cut - 1].text) && v.pieces[cut - 1].je0 === 0) cut--;
-            else while (cut < v.pieces.length && v.pieces[cut].barType < 0 && isPureJe(v.pieces[cut].text) && v.pieces[cut].je1 === 0) cut++;
+            const cut = p.barType === 3 ? idx : idx + 1;
             if (m0 >= cut || m1 < cut || isBlocked(p.t)) return;
             const k = p.t.toString();
             if (!map.has(k) || p.barType !== 3) map.set(k, { time: p.t, index: cut });
@@ -709,9 +674,7 @@ function renderBlock(block: MergedBlock, chosen: readonly number[], eol: string)
                 else if (endVoices.has(vi)) lines.push("V|:");
             }
             const p0 = prevCut ? prevCut.indices[vi] : 0, p1 = nextCut ? nextCut.indices[vi] : v.pieces.length;
-            const open = jeOpen(p0 > 0 && p0 < v.pieces.length ? v.pieces[p0].je0 : 0);
-            const close = jeClose(nextCut && p1 > p0 ? v.pieces[p1 - 1].je1 : 0);
-            const tokens = [...(open ? [open] : []), ...v.pieces.slice(p0, p1).map(p => p.text), ...(close ? [close] : [])];
+            const tokens = v.pieces.slice(p0, p1).map(p => p.text);
             lines.push(`${formatHeader("N", firstSys || v.repName ? v.name : "")} ${tokens.join(" ")}`);
 
             if (v.lyrics.length) {

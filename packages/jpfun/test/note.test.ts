@@ -24,7 +24,7 @@ function noteFacts(source: string) {
 const C = "@set(note.carry=true) ";
 const midis = (source: string) => noteFacts(source).map(note => note.midi);
 
-test("note source transformations preserve pitches, timing, selections and JE scopes", () => {
+test("note source transformations preserve pitches, timing and selections", () => {
     strictAssert.deepEqual(midis('@set(note.acc=#) 1 C4 #1 C#4 b1 Cb4 n1 Cn4 @n(1) @n(C4)'),
         [60, 60, 61, 61, 59, 59, 60, 60, 61, 61]);
     strictAssert.equal(transformed("123", "to-absolute", [{ start: 1, end: 2 }]), "1D4 3");
@@ -33,7 +33,7 @@ test("note source transformations preserve pitches, timing, selections and JE sc
 
     for (const sample of [
         "1234567 #1 b3 7' 1,, 0 Z 8 9 X C0 C-1 F#4 Bb3",
-        "@key(D3) 1 #2 b7 C#4 (1 [2] 3) {C3 D3}>E3",
+        "@key(D3) 1 #2 b7 C#4 {C3 D3}>E3",
         'N: C4 D4 | E4 F4\nL: "C4 D4"\nN: G3 A3 | B3 C4',
     ]) {
         const facts = noteFacts(sample);
@@ -51,10 +51,12 @@ test("note source transformations preserve pitches, timing, selections and JE sc
 });
 
 test("rhythm suffixes skip ignored text nodes", () => {
-    strictAssert.deepEqual(noteFacts("(1)/ (2)."), [
-        { midi: 48, time: "0", duration: "1/2" },
-        { midi: 50, time: "1/2", duration: "3/2" },
-    ]);
+    const expected = [
+        { midi: 60, time: "0", duration: "1/2" },
+        { midi: 62, time: "1/2", duration: "3/2" },
+    ];
+    strictAssert.deepEqual(noteFacts("1 text/ 2 text."), expected);
+    strictAssert.deepEqual(noteFacts("1\n/ 2\n."), expected);
     strictAssert.deepEqual(parse("1 text/").children?.map(node => node instanceof ASTTextNode ? "text" : "function"),
         ["function", "text"]);
 });
@@ -316,17 +318,6 @@ test("tempo 与 key 自己上谱，set 纯词法，不可见事件不分配布�
     "invisible state events must not allocate box, springs, ports or decorations");
     strictAssert.deepEqual(invisibleStateEvents.map(event => event.addon), [undefined, { breakBefore: { gap: 18, minGap: 7.2 } }],
         "only the boundary control needs addon; an ordinary program state event must not allocate it");
-});
-
-test("JE 谱括号按局部作用域调整八度，去糖后不重复应用", () => {
-    // 支持嵌套，离开大括号作用域后恢复八度
-    strictAssert.deepEqual(midis(`(1 [2] 3) 4 [[5]] {(6} 7`), [48, 62, 52, 65, 91, 57, 71]);
-
-    const source = `(@note(1))`;
-    const { ast } = compileScore(source).layout.hosts[0].node;
-    const replaced = source.slice(0, ast.sourceSpan.start) + ast.toString(source) + source.slice(ast.sourceSpan.end);
-    // 替换为音符的去糖写法后，外层 JE 括号不能重复施加偏移
-    strictAssert.deepEqual([...midis(source), ...midis(replaced)], [48, 48]);
 });
 
 test("carry：数字音名按本小节前文读谱，同列互不影响，八度、小节线、转调与声部各自独立", () => {

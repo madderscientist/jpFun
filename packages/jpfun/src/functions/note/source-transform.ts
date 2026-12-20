@@ -34,7 +34,7 @@ export function applySourceEdits(source: string, edits: readonly SourceEdit[]): 
 }
 
 interface NoteSource {
-    ast: ASTNodeBase & { name: string; acc: string; octave: number; hasDefaultAcc: boolean; jeOctaveOffset: number };
+    ast: ASTNodeBase & { name: string; acc: string; octave: number; hasDefaultAcc: boolean };
     resolvedMidi: number | null;
     keySignature: string;
     displayAcc?: string;
@@ -55,7 +55,7 @@ function targetPitch(note: NoteSource, operation: NoteTransform) {
         || operation !== "to-relative" && NOTE_LETTERS.includes(note.ast.name);
     const midi = note.resolvedMidi! + (operation === "semitone-up" ? 1 : operation === "semitone-down" ? -1 : 0);
     const tonic = tonality2Midi(note.keySignature)!;
-    if (![midi, tonic, note.ast.octave, note.ast.jeOctaveOffset].every(Number.isSafeInteger)) fail(note.ast.sourceSpan);
+    if (![midi, tonic, note.ast.octave].every(Number.isSafeInteger)) fail(note.ast.sourceSpan);
     const spelling = operation === "semitone-down" ? FLAT_NOTE_NAMES : SHARP_NOTE_NAMES;
     let name: string, acc: string, octave: number;
     if (operation === "to-absolute") {
@@ -64,11 +64,11 @@ function targetPitch(note: NoteSource, operation: NoteTransform) {
         name = NOTE_LETTERS[(base + degree) % 7];
         const tonicAcc = normalizeAccidentalOffset(tonic - NoteNameMap[NOTE_LETTERS[base]]);
         octave = Math.floor((tonic - tonicAcc) / 12) - 1 + Math.floor((base + degree) / 7)
-            + note.ast.octave + note.ast.jeOctaveOffset;
+            + note.ast.octave;
         acc = offsetToAccidental(midi - ((octave + 1) * 12 + NoteNameMap[name]));
     } else if (operation === "to-relative") {
         const ast = note.ast;
-        const relative = resolveLetterNameToJianpu(ast.name, ast.acc, ast.octave + ast.jeOctaveOffset, note.keySignature);
+        const relative = resolveLetterNameToJianpu(ast.name, ast.acc, ast.octave, note.keySignature);
         if (!relative) fail(ast.sourceSpan);
         ({ renderName: name, renderAcc: acc, renderOctave: octave } = relative);
         // carry 下按显示的记号写出，数字音名读回来音高不变
@@ -80,7 +80,7 @@ function targetPitch(note: NoteSource, operation: NoteTransform) {
         acc = pitch.slice(1);
         octave = Math.floor(value / 12) - (absolute ? 1 : 0);
     }
-    return { name, acc, octave: octave - note.ast.jeOctaveOffset, absolute };
+    return { name, acc, octave, absolute };
 }
 
 /**

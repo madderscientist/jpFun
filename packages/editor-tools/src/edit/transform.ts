@@ -811,7 +811,7 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
         const label = allocated[allocIndex++];
         const pos = ep.span.end;
         const afterChar = source[pos] ?? "";
-        edits.push({ span: { start: pos, end: pos }, text: `@${label}${afterChar && !/[\s(){},]/.test(afterChar) ? " " : ""}` });
+        edits.push({ span: { start: pos, end: pos }, text: `@${label}${afterChar && !/[\s){},]/.test(afterChar) ? " " : ""}` });
         return label;
     });
 
