@@ -51,6 +51,9 @@ export interface LoweringGroup {
     onAttachment?(attachment: LoweringAttachment): void;
 }
 
+/** 文档级时间事件观察者；复用 LoweringGroup.onTemporal 契约 */
+export type TemporalObserver = Required<Pick<LoweringGroup, "onTemporal">>;
+
 /**
  * 时间流动模式（由 AST 节点的 timeFlowModel 返回）
  *

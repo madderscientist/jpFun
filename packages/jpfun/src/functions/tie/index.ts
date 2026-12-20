@@ -1,5 +1,6 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
+import { deSugarTieAtom } from "./sugar.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import { pathBounds } from "../../layout/path.js";
@@ -53,8 +54,9 @@ function endpointNotes(
     if (!index) {
         index = context[TIE_NOTES] = new Map();
         for (const note of context.notes) {
+            const leaf = note.origins.at(-1)?.node;
             for (const { node } of note.origins) {
-                if (!(TIE_ENDPOINT in node)) continue;
+                if (!(TIE_ENDPOINT in node) || (leaf && leaf.track !== node.track)) continue;
                 const group = index.get(node);
                 if (group) group.push(note);
                 else index.set(node, [note]);
@@ -77,8 +79,10 @@ export class TieNode extends ASTFunctionNode {
         description: "连音线",
         details: `\
 ~~~jpfun
+(1 2 3)  % 或 (1 (2) 3) 连续连音
 1@a 2 3@b @tie(a, b, height=0.5em)
 ~~~
+- **括号简写**：\`(…)\` 连接首尾端点，支持嵌套与连续连音 \`(1 (2) 3)\`，并可跨 \`{\`/\`}\` 与同编制 \`N:\` 系统边界；\`(\` 处快照 \`tie.height\` 与 \`tie.level\` 默认值
 - **额外位置参数**：端点标签，按顺序连接；不足两个时向前查找最近的可标记对象，包括增时线
 
 跨行时自动拆成多段。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
@@ -97,6 +101,8 @@ export class TieNode extends ASTFunctionNode {
             default: { px: 0, em: 0 },
         }]
     };
+
+    static override deSugarAtom = deSugarTieAtom;
 
     endPoints: ASTFunctionNode[] = [];
     readonly height: number;
@@ -167,7 +173,7 @@ function reserveTieClearance(host: LayoutHost, peak: number) {
     reserveHost(host, { top: box.y + box.visualAxis - content.y + height });
 }
 
-class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
+export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     readonly kind = "tie";
     layer = "foreground" as const;
     private readonly size: number;

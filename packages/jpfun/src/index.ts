@@ -31,7 +31,7 @@ export * from "./functions/stack/index.js";
 export * from "./functions/symbol/index.js";
 export * from "./functions/tempo/index.js";
 export * from "./functions/text/index.js";
-export * from "./functions/tie/index.js";
+export { TieNode } from "./functions/tie/index.js";
 export * from "./functions/tremolo/index.js";
 export * from "./functions/tuplet/index.js";
 export * from "./functions/up/index.js";

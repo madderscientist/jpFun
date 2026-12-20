@@ -316,3 +316,11 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
     assert.equal(runReflow(excess.next, { barsPerLine: 2 }).next, "N: 1 | 2 & 3 |\nL: a b c");
     assert.deepEqual(runReflow("N: 1 & 2 |\nL: a b\n\nN: 3 |\nL: c", { barsPerLine: 2 }).edits, []);
 });
+
+test("reflow splits and merges bracket ties across N: systems without losing pairing", () => {
+    const split = runReflow("N: 1 (2 | 2) 3 |", { barsPerLine: 1 });
+    assert.equal(split.nextCompiled.layout.lineCount, 2);
+    assert.equal(split.nextCompiled.lowering.attachments.filter(a => a.kind === "tie").length, 1);
+    assert.deepEqual(runReflow(split.next, { barsPerLine: 1 }).edits, []);
+    assert.equal(runReflow(split.next, { barsPerLine: 2 }).nextCompiled.layout.lineCount, 1);
+});

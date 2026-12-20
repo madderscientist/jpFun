@@ -208,6 +208,10 @@ test("toggling symbols and grace notes on a note", () => {
         ["1^3@a 2@b @tie(a,b)", 1, { type: "delete" }, "1 2"],
         ["1^3<{5 6} 2", 2, { type: "delete" }, "1^3<{6} 2"],
         ["1@a 2@b @tie(a,b) @gliss(a,b)", 0, { type: "delete" }, "2"],
+        // 括号连音线内的音符编辑与删除保持原括号位置
+        ["(1 2/)", 1, rhythm(2), "(1 2//)"],
+        ["(1 2 3)", 1, { type: "delete" }, "(1 3)"],
+        ["{1 2 (3}/ 4)", 2, rhythm(2), "1/ 2/ (3// 4)"],
     ]);
 });
 
