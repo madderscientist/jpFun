@@ -23,7 +23,7 @@ export function createSubdomains(
     prepare: (host: LayoutHost, inColumn: boolean) => number,
     solver?: HorizontalSolver,
 ) {
-    const { rowOf } = notation;
+    const { sameRowOf } = notation;
 
     return function layout(
         context: LayoutPrepareContext,
@@ -34,7 +34,7 @@ export function createSubdomains(
     ): LayoutHost {
         const members = columns.flat();
         const window: HorizontalWindow = {};
-        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), rowOf, window, true);
+        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), sameRowOf, window, true);
         const { view } = line;
         for (const member of members) prepare(member, true);
         // 块是子域的版心，块内的布局位置就是成员的位置

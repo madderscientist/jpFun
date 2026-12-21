@@ -22,7 +22,7 @@ export interface HorizontalWindow {
 export function prepareHorizontalLine(
     columns: readonly (readonly LayoutHost[])[],
     index: number,
-    rowOf: (track: Track) => Track,
+    rowOf: ((track: Track) => Track) | undefined,
     window: HorizontalWindow,
     compact = false,
 ) {

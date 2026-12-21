@@ -393,6 +393,45 @@ test("同一行的轨像一条轨一样互相避让：占位不重复计宽，�
     deepStrictEqual(right.box.x - (left.box.x + left.box.w), 4);
 });
 
+test("同列同轨溢出元素按节点可查，且无锁乱序 hook 仍按末列与内层顺序执行", () => {
+    const [a, b, other] = [new Track(), new Track(), new Track()];
+    const make = (track: Track, T: Fraction, w: number) =>
+        layoutElement({ alpha_L: 0, alpha_R: 0 }, { x: 0, w, anchor: w / 2 }, { t: Fraction.ZERO, T, track });
+    // 单轨与多轨下，同列同轨较短元素落在溢出槽，按节点查询仍能各自命中
+    for (const extra of [[], [make(b, Fraction.ONE, 40)]]) {
+        const long = make(a, Fraction.ONE, 20);
+        const short = make(a, new Fraction(1, 2), 6);
+        const alien = make(other, Fraction.ONE, 10);
+        let seen: number[] = [];
+        layoutHorizontal([[short, long, ...extra]], Infinity, {
+            hooks: [{
+                start: 0,
+                end: 0,
+                hook: ({ edge }) => {
+                    seen = [
+                        edge(0, "L", long.time as TemporalNodeBase),
+                        edge(0, "L", short.time as TemporalNodeBase),
+                        edge(0, "L", alien.time as TemporalNodeBase),
+                    ];
+                },
+            }],
+        });
+        deepStrictEqual(seen, [10, 3, 0]);
+    }
+    // 无锁 hook 乱序登记时，仍按末列升序、同末列首列降序、同区间保持登记顺序
+    const order: string[] = [];
+    const cols = [0, 1, 2].map(t => [layoutElement({ alpha_L: 0, alpha_R: 0 }, { x: 0, w: 10, anchor: 5 }, { t: new Fraction(t), T: Fraction.ONE, track: a })]);
+    layoutHorizontal(cols, Infinity, {
+        hooks: [
+            { start: 0, end: 2, hook: () => { order.push("0-2a"); } },
+            { start: 1, end: 2, hook: () => { order.push("1-2"); } },
+            { start: 0, end: 2, hook: () => { order.push("0-2b"); } },
+            { start: 0, end: 0, hook: () => { order.push("0-0"); } },
+        ],
+    });
+    deepStrictEqual(order, ["0-0", "1-2", "0-2a", "0-2b"]);
+});
+
 test("居中分组的成员附件伸到宿主内容上方时分组让位，宿主与成员的附件不重叠", () => {
     const lowered = lower("1 @voices(@voice(2))");
     const [host, member] = lowered.columns.flat().filter(node => node.ast instanceof NoteNode);

@@ -40,14 +40,15 @@ export type BoundNotation = ReturnType<typeof bindNotation>;
 /** 解析本轮记谱法；不传工厂时各项都是默认画法 */
 export function bindNotation(lowering: LoweringResult, context: LayoutContext, factory?: NotationFactory) {
     const notation = factory?.(lowering, context) ?? {};
-    const rows = new Map<Track, Track>();
+    const { sameRow } = notation;
+    const rows = sameRow ? new Map<Track, Track>() : undefined;
     const rowOf = (track: Track): Track => {
-        let row = rows.get(track);
+        let row = rows!.get(track);
         if (!row) {
             const { parent } = track;
             // 只有分组成员会并入，倚音私有轨这类不在分组里的子轨是子域的根
-            const merged = parent?.groups.some(group => group.members.includes(track)) && notation.sameRow!(track);
-            rows.set(track, row = merged ? rowOf(parent!) : track);
+            const merged = parent?.groups.some(group => group.members.includes(track)) && sameRow!(track);
+            rows!.set(track, row = merged ? rowOf(parent!) : track);
         }
         return row;
     };
@@ -55,7 +56,9 @@ export function bindNotation(lowering: LoweringResult, context: LayoutContext, f
     return {
         staffExtent: (track: Track, context: AttachmentLayoutContext) => notation.staffExtent?.(track, context),
         /** 轨道所在的行，以行首轨代表，见 Notation.sameRow */
-        rowOf: notation.sameRow ? rowOf : (track: Track) => track,
+        rowOf: sameRow ? rowOf : (track: Track) => track,
+        /** 横向求解使用的同行归并函数；记谱法未声明 sameRow 时省略，避免收集包络轨 */
+        sameRowOf: sameRow ? rowOf : undefined,
         /** 依登记顺序给出本轮要测量的附件与画法：记谱法自有的、文档的、叠在上方的 */
         eachAttachment(visit: (attachment: LayoutAttachment, painter: AttachmentPainter) => void) {
             for (const attachment of notation.attachments ?? []) visit(attachment, attachment);

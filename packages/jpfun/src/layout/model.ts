@@ -12,7 +12,7 @@ import type {
     TimeLineEvent,
 } from "./types.js";
 import { Fraction } from "../fraction.js";
-import type { Track } from "../lowering/track.js";
+import { Track } from "../lowering/track.js";
 import type { TemporalNodeBase } from "../functions/temporal.js";
 
 const DEFAULT_ALPHA = 8;    // 控制无约束时元素的margin; F=alpha*beta:=1
@@ -184,7 +184,8 @@ function fillPlaceholders(columns: LayoutElement[][]): {
             } else sortedCol[rIdx] = el;
         }
 
-        // 填充不足的部分
+        // 填充不足的部分（溢出槽数为 same - rows，故 same === col.length 表示主槽已满）
+        if (same === col.length) continue;
         const colTime = col[0].time.t;
         for (const rowId of idOrderMap) {
             const rIdx = rowId[1];
@@ -560,14 +561,15 @@ export function layoutHorizontal(
     const gaps = new Float64Array(mat.length + 1);
     // 同一行的几条轨互相避让：每次求解时为它们追加一条包络轨，各列取这几条轨左右占用的最大值与自然间隙的最小值，
     // 不同轨的元素之间因而也留出间隙。各轨元素自身的占用与弹簧不变，hook 读写的仍是它们，占位元素也不重复计宽
-    const byRow = new Map<Track, number[]>();
-    if (rowOf) for (const [track, slot] of slots) {
-        const row = rowOf(track);
-        const lane = byRow.get(row);
-        if (lane) lane.push(slot);
-        else byRow.set(row, [slot]);
+    const lanes: number[][] = [];
+    if (rowOf && rows > 1) {
+        const byRow = new Map<Track, number[]>();
+        for (const [track, slot] of slots) {
+            const row = rowOf(track), lane = byRow.get(row);
+            if (!lane) byRow.set(row, [slot]);
+            else if (lane.push(slot) === 2) lanes.push(lane);
+        }
     }
-    const lanes = [...byRow.values()].filter(lane => lane.length > 1);
     /** 各段锚点距离的下界（含间隔）：实宽与自然距离；首次加宽时才建 */
     let spans: { hard: Float64Array; natural: Float64Array } | undefined;
     /** 由首末边界代表、不再投影的锁定块内部各列（见 HorizontalLayoutHookContext.lock）；首次代表时才建 */
@@ -576,10 +578,13 @@ export function layoutHorizontal(
     let locked = false;
     let entry!: HorizontalHookEntry;
 
-    /** 列中目标的元素：轨取它的槽，节点取它自己的元素 */
+    /** 列中目标的元素：轨取它的槽，节点先查所在轨的主槽，同列同轨多元素时再扫溢出槽 */
     const element = (column: number, target: TemporalNodeBase | Track) => {
-        const slot = slots.get(target as Track);
-        return slot === undefined ? mat[column].find(el => el.time === target) : mat[column][slot];
+        const col = mat[column], isTrack = target instanceof Track;
+        const slot = slots.get(isTrack ? target : target.track);
+        if (slot === void 0) return void 0;
+        if (isTrack || col[slot].time === target) return col[slot];
+        for (let i = rows; i < col.length; i++) if (col[i].time === target) return col[i];
     };
     /** 段距在本次求解里还要兑现的部分：扣去求解时另加的列间隔；已锁定的不再读取，紧排的只兑现实宽 */
     const owed = (c: number): [hard: number, natural: number] => {
@@ -706,7 +711,7 @@ export function layoutHorizontal(
             else inks.set(el, [{ source, side, extent }]);
         },
         inkOf(column, node, side, scope) {
-            const el = element(column, node);
+            const el = inks && element(column, node);
             let extent = -Infinity;
             for (const ink of el && inks?.get(el) || []) if (ink.side === side && scope.has(ink.source)) extent = Math.max(extent, ink.extent);
             return extent;
@@ -716,11 +721,11 @@ export function layoutHorizontal(
     // 见 LineView.registerHorizontalLayoutHook：跨入锁定区间的 hook 推迟到它的末列；末列相同时首列靠右的先、原区间短的先，原区间相同按登记顺序
     let ordered = hooks;
     if (hooks.length > 1) {
-        const deferred = new Map<HorizontalHookEntry, number>();
+        let deferred: Map<HorizontalHookEntry, number> | undefined;
         for (const l of hooks) if (l.locks && l.start < l.end) for (const h of hooks) {
-            if (!h.locks && h.start < l.start && l.start <= h.end && h.end < l.end) deferred.set(h, Math.max(deferred.get(h) ?? 0, l.end));
+            if (!h.locks && h.start < l.start && l.start <= h.end && h.end < l.end) (deferred ??= new Map()).set(h, Math.max(deferred.get(h) ?? 0, l.end));
         }
-        const due = (h: HorizontalHookEntry) => deferred.get(h) ?? h.end;
+        const due = (h: HorizontalHookEntry) => deferred?.get(h) ?? h.end;
         ordered = [...hooks].sort((a, b) => due(a) - due(b) || b.start - a.start || a.end - b.end);
     }
     const finish: (() => void)[] = [];
