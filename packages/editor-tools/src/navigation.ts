@@ -91,6 +91,17 @@ export function collectVisibleTemporalNodes({ layout, lowering }: CompileScoreRe
     return nodes;
 }
 
+/** 提取括号连音线起止 `(` / `)` 记号区间；非括号语法糖返回 null */
+export function parenTieSpans(
+    attachment: { readonly kind?: string; readonly sourceSpan?: SourceSpan },
+    maskedSource: string,
+): readonly [SourceSpan, SourceSpan] | null {
+    const s = attachment.sourceSpan;
+    return attachment.kind === "tie" && s && s.end - s.start >= 2 && maskedSource[s.start] === "(" && maskedSource[s.end - 1] === ")"
+        ? [{ start: s.start, end: s.start + 1 }, { start: s.end - 1, end: s.end }]
+        : null;
+}
+
 export function createPreviewNavigationMap(compiled: CompileScoreResult): PreviewNavigationMap {
     const hitTargets: PreviewNavigationTarget[] = [];
     const playbackRegions: { scoreTime: number; region: Rect }[] = [];
@@ -136,6 +147,8 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         first = last;
     }
 
+    const parenSpansByTarget = new Map<PreviewNavigationTarget, readonly [SourceSpan, SourceSpan]>();
+
     for (const attachment of compiled.layout.attachments) {
         if (attachment.regions.length === 0) continue;
         if (attachment.sourceSpan) {
@@ -143,11 +156,17 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         }
         const shared: Rect[] = [];
         for (const region of attachment.regions) {
-            if (region.sourceSpan) hitTargets.push({ span: region.sourceSpan, regions: [region], kind: "attachment" });
-            else shared.push(region);
+            if (region.sourceSpan) {
+                hitTargets.push({ span: region.sourceSpan, regions: [region], kind: "attachment" });
+            } else {
+                shared.push(region);
+            }
         }
         if (attachment.sourceSpan && shared.length > 0) {
-            hitTargets.push({ span: attachment.sourceSpan, regions: shared, kind: "attachment" });
+            const target: PreviewNavigationTarget = { span: attachment.sourceSpan, regions: shared, kind: "attachment" };
+            hitTargets.push(target);
+            const parenSpans = parenTieSpans(attachment, compiled.maskedSource);
+            if (parenSpans) parenSpansByTarget.set(target, parenSpans);
         }
     }
 
@@ -183,7 +202,8 @@ export function createPreviewNavigationMap(compiled: CompileScoreResult): Previe
         });
     }
 
-    const sourceTargets = [...hitTargets];
+    // 括号连音线在源码侧只绑定起止记号，避免括号内空白误中及连续连音混淆
+    const sourceTargets = hitTargets.flatMap(t => parenSpansByTarget.get(t)?.map(span => ({ ...t, span })) ?? [t]);
     for (const [node, regions] of ancestorRegions) {
         sourceTargets.push({
             span: node.sourceSpan,

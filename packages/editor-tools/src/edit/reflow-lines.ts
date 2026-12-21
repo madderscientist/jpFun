@@ -50,7 +50,7 @@ import {
     type VoiceConnection,
 } from "jpfun";
 import { callNameOf, climbSingleWrappers } from "./index-targets.js";
-import { allocateLabels, applySourceEditsToText } from "./spans.js";
+import { allocateLabels, applySourceEditsToText, SYMBOL_TOKEN_END_RE } from "./spans.js";
 
 /** 其余字段是测量自然宽度的编译选项，应与预览一致，例如文本测量器与记谱法 */
 export interface ReflowLineBreaksOptions extends Omit<CompileScoreOptions, "horizontalOnly"> {
@@ -175,6 +175,7 @@ function slicePatched(src: string, a: number, b: number, patches: readonly Patch
     let out = "", pos = a;
     for (const p of patches) {
         if (p.start < a || p.end > b || p.start < pos) continue;
+        if (p.start === p.end && (p.order === 0 ? p.start === b : p.start === a)) continue;
         out += src.slice(pos, p.start) + p.text;
         pos = p.end;
     }
@@ -280,7 +281,7 @@ function buildRelationPlan(src: string, compiled: CompileScoreResult, reflowSpan
         epLabels.set(ep, f);
         const needBrace = (ep.callName === "up" || ep.callName === "down") && src[ep.sourceSpan.end - 1] !== ")"
             && !(wrap instanceof ASTBraceNode && src[wrap.sourceSpan.start] === "{")
-            && !(ep.parent instanceof ASTBraceNode && src[ep.parent.sourceSpan.start] === "{");
+            && !(ep.parent instanceof ASTBraceNode && ep.parent.children.length === 1 && src[ep.parent.sourceSpan.start] === "{");
         const end = wrap.sourceSpan.end;
         const hasBareAt = src[end] === "@" && (end + 1 >= src.length || /[\s(){},]/.test(src[end + 1]));
         if (hasBareAt) bareAt.add(end);
@@ -642,6 +643,17 @@ function formatHeader(prefix: "N" | "L" | "V{" | "V[", name = ""): string {
     return `${prefix}(${/[(){}%"\r\n\\]/.test(name) || name.trim() !== name ? quoteSourceString(name) : name}):`;
 }
 
+function joinPieces(texts: readonly string[]): string {
+    let out = "", prev = "";
+    for (const text of texts) {
+        if (!text) continue;
+        if (prev && !prev.endsWith("(") && (text !== ")" || SYMBOL_TOKEN_END_RE.test(prev))) out += " ";
+        out += text;
+        prev = text;
+    }
+    return out;
+}
+
 function renderBlock(block: MergedBlock, chosen: readonly number[], eol: string): string {
     const sysCount = chosen.length + 1, startCuts = [-1, ...chosen], endCuts = [...chosen, block.cuts.length];
     const relsBySys: string[][] = Array.from({ length: sysCount }, () => []);
@@ -656,7 +668,8 @@ function renderBlock(block: MergedBlock, chosen: readonly number[], eol: string)
         return Array.from({ length: sysCount }, (_, s) => {
             const p0 = startCuts[s] < 0 ? 0 : block.cuts[startCuts[s]].indices[0];
             const p1 = endCuts[s] >= block.cuts.length ? v.pieces.length : block.cuts[endCuts[s]].indices[0];
-            return [...v.pieces.slice(p0, p1).map(p => p.text), ...relsBySys[s]].join(" ");
+            const body = joinPieces(v.pieces.slice(p0, p1).map(p => p.text));
+            return [body, ...relsBySys[s]].filter(Boolean).join(" ");
         }).join(`${eol}${eol}`);
     }
 
@@ -674,8 +687,8 @@ function renderBlock(block: MergedBlock, chosen: readonly number[], eol: string)
                 else if (endVoices.has(vi)) lines.push("V|:");
             }
             const p0 = prevCut ? prevCut.indices[vi] : 0, p1 = nextCut ? nextCut.indices[vi] : v.pieces.length;
-            const tokens = v.pieces.slice(p0, p1).map(p => p.text);
-            lines.push(`${formatHeader("N", firstSys || v.repName ? v.name : "")} ${tokens.join(" ")}`);
+            const body = joinPieces(v.pieces.slice(p0, p1).map(p => p.text));
+            lines.push(`${formatHeader("N", firstSys || v.repName ? v.name : "")} ${body}`);
 
             if (v.lyrics.length) {
                 const s0 = prevCut ? lowerBoundTime(v.lyricTimes, prevCut.time) : 0;

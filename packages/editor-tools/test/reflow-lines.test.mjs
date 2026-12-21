@@ -319,8 +319,29 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
 
 test("reflow splits and merges bracket ties across N: systems without losing pairing", () => {
     const split = runReflow("N: 1 (2 | 2) 3 |", { barsPerLine: 1 });
+    assert.equal(split.next, "N: 1 (2 |\n\nN: 2) 3 |");
     assert.equal(split.nextCompiled.layout.lineCount, 2);
     assert.equal(split.nextCompiled.lowering.attachments.filter(a => a.kind === "tie").length, 1);
     assert.deepEqual(runReflow(split.next, { barsPerLine: 1 }).edits, []);
-    assert.equal(runReflow(split.next, { barsPerLine: 2 }).nextCompiled.layout.lineCount, 1);
+    assert.equal(runReflow(split.next, { barsPerLine: 2 }).next, "N: 1 (2 | 2) 3 |");
+
+    assert.equal(runReflow("(1 2) (3 4) | 5 6 7 1' |", { barsPerLine: 1 }).next, "(1 2) (3 4) |\n\n5 6 7 1' |");
+    assert.equal(runReflow("(1 (2) 3 4) | 5 6 |", { barsPerLine: 1 }).next, "(1 (2) 3 4) |\n\n5 6 |");
+    assert.equal(
+        runReflow("N: 1 2 3 (4 | 5) 6 7 8 |\nN: 1 2 3 4 | 5 6 7 8 |", { barsPerLine: 1 }).next,
+        "N: 1 2 3 (4 |\nN: 1 2 3 4 |\n\nN: 5) 6 7 8 |\nN: 5 6 7 8 |",
+    );
+
+    // 紧邻括号的无标签 @tie() 改写补丁不得向相邻括号重复注入 `{` 或 `@tN`；`)` 前与多子花括号内的 `$symbol` 必须安全隔离
+    for (const src of [
+        "(1 2) 3 @tie() | 4 5 |",
+        "(1^$tr 2) 3 @tie() | 4 5 |",
+        "(1 2 ^ $tr ) | 3 4 |",
+        "{(1 2^$tr ) 3}/ @tie() | 4 5 |",
+    ]) {
+        const res = runReflow(src, { barsPerLine: 1 });
+        assert.deepEqual(res.nextCompiled.diagnostics, [], src);
+        assert.deepEqual(runReflow(res.next, { barsPerLine: 1 }).edits, [], src);
+    }
+    assert.equal(runReflow("(1 2 ^ $tr ) | 3 4 |", { barsPerLine: 1 }).next, "(1 2 ^ $tr ) |\n\n3 4 |");
 });

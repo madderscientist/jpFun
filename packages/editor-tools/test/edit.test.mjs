@@ -8,6 +8,7 @@ import {
     applySourceEditsToText,
     createScoreEditIndex,
     editHitAt,
+    editTargetAt,
     insertSlotAfter,
     mapSpanThroughEdits,
     stepOctave,
@@ -22,6 +23,10 @@ function runEdit(source, target, action) {
         : typeof target === "function" ? target(index) : null;
     if (target !== null) assert.ok(resolved);
     const result = applyScoreEditAction(source, compiled, index, resolved, typeof action === "function" ? action(index) : action);
+    const ordered = [...result.edits].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
+    for (let i = 1; i < ordered.length; i++) {
+        assert.ok(ordered[i - 1].span.end <= ordered[i].span.start, `overlapping edits for ${source}`);
+    }
     const nextSource = applySourceEditsToText(source, result.edits);
     const nextCompiled = compileScore(nextSource);
     const nextIndex = createScoreEditIndex(nextSource, nextCompiled);
@@ -356,4 +361,151 @@ test("preview hit detection resolves both existing targets and the insertion slo
     assert.equal(hitNote?.kind, "target");
     assert.equal(hitNote.target.kind, "note");
     assert.equal(adjacentEditTarget(index, note0.span, 1)?.span.start, note1.span.start);
+});
+
+test("paren tie relations: indexing, direct deletion, and endpoint deletion cleanup", () => {
+    const tieAt = pos => index => editTargetAt(index, pos);
+
+    // 连续连音 (1 (2) 3) 通过各括号精确区分两条关系，空白不误中，且预览点击返回配对关系
+    const cont = "(1 (2) 3)";
+    const contCompiled = compileScore(cont);
+    const contIndex = createScoreEditIndex(cont, contCompiled);
+    const contNav = createPreviewNavigationMap(contCompiled);
+    const t1 = editTargetAt(contIndex, 0);
+    const t2 = editTargetAt(contIndex, 3);
+    assert.equal(t1?.kind, "relation");
+    assert.equal(t2?.kind, "relation");
+    assert.equal(editTargetAt(contIndex, 5), t1);
+    assert.equal(editTargetAt(contIndex, 8), t2);
+    assert.equal(editTargetAt(contIndex, 2), null);
+    assert.equal(editTargetAt(contIndex, t1.span), t1);
+    assert.equal(editTargetAt(contIndex, t2.span), t2);
+    const hitArc = editHitAt(contIndex, contNav, t1.region.x + t1.region.w / 2, t1.region.y + t1.region.h / 2, 4, contIndex.defaultInsertSlot);
+    assert.equal(hitArc?.kind, "target");
+    assert.equal(hitArc.target, t1);
+
+    assertEdits([
+        // 直接删除括号连音线：只移除成对括号，保留内部音符并保护词法空格
+        ["(1 2)", tieAt(0), { type: "delete" }, "1 2"],
+        ["( 1 2 )", tieAt(0), { type: "delete" }, "1 2"],
+        ["1 ( 2 3 ) 4", tieAt(2), { type: "delete" }, "1 2 3 4"],
+        ["1(2 3)4", tieAt(1), { type: "delete" }, "1 2 3 4"],
+        ["(1 2)@tie()", tieAt(0), { type: "delete" }, "1 2 @tie()"],
+        ["{(1 2)}/", tieAt(1), { type: "delete" }, "{1 2}/"],
+        ["(1 (2) 3)", tieAt(0), { type: "delete" }, "1 (2 3)"],
+        ["(1 (2) 3)", tieAt(3), { type: "delete" }, "(1 2) 3"],
+        ["((1 2) 3)", tieAt(1), { type: "delete" }, "(1 2 3)"],
+        ["((1 2) 3)", tieAt(0), { type: "delete" }, "(1 2) 3"],
+        // 删除音符使 () 连音线剩余端点不足 2 个或交叠支点清空时自动清理对应括号
+        ["(1 2)", 0, { type: "delete" }, "2"],
+        ["(1 2)", 1, { type: "delete" }, "1"],
+        ["(1 -)", 1, { type: "delete" }, "1"],
+        ["(1 (2) 3)", 1, { type: "delete" }, "1 3"],
+        ["(1 (2) 3)", 0, { type: "delete" }, "(2 3)"],
+        ["(1 (2) 3)", 2, { type: "delete" }, "(1 2)"],
+        ["(1 2 (3) 4 5)", 2, { type: "delete" }, "1 2 4 5"],
+        ["(1 (2) (3) 4)", 1, { type: "delete" }, "1 (3 4)"],
+        ["((1 2) 3)", 0, { type: "delete" }, "(2 3)"],
+        // 和弦删成员、倚音删附枝保持外层 ()；删倚音宿主或删子域内仅剩一音的 () 自动清理
+        ["(1 2^3)", 2, { type: "delete" }, "(1 2)"],
+        ["(1<6 2)", 1, { type: "delete" }, "(1 2)"],
+        ["(1<6 2)", 0, { type: "delete" }, "2"],
+        ["1 < {(2 3)}", 1, { type: "delete" }, "1 < {3}"],
+        // 多声部跨行按轨隔离：其他声部的音符不充当本声部 () 的存活端点
+        ["N: (1 2)\nN: 3 4 5", 0, { type: "delete" }, "N: 2\nN: 3 4 5"],
+        // 宏展开保护：删无关音符或剩余宏内仍有 >=2 端点时不误删 ()；仅剩 1 端点时才清理
+        ["@set(m={1 2}) (@m()) 3", 2, { type: "delete" }, "@set(m={1 2}) (@m())"],
+        ["@set(m={1 2}) (@m() 3)", 2, { type: "delete" }, "@set(m={1 2}) (@m())"],
+        ["@set(m={1}) (@m() 2)", 1, { type: "delete" }, "@set(m={1}) @m()"],
+        // $symbol 词法器吞到空白或 }，在 ) 前追加/卸载符号、删后继/关系、解包 @tuplet、重排小节线或拆嵌套节奏时始终补空格
+        ["(1 2)", 1, { type: "toggle-symbol", symbol: "tr" }, "(1 2^$tr )"],
+        ["@div((1 2))", 1, { type: "toggle-symbol", symbol: "tr" }, "@div((1 2^$tr ))"],
+        ["(1 2^$tr ^{$p})", 1, { type: "toggle-symbol", symbol: "p" }, "(1 2^$tr )"],
+        ["(1 2^$tr 3)", 2, { type: "delete" }, "(1 2^$tr )"],
+        ["(1 2^$tr @tie())", tieAt(9), { type: "delete" }, "(1 2^$tr )"],
+        ["(1 @tuplet({2 3 4^$tr}, 2))", tieAt(3), { type: "delete" }, "(1 2 3 4^$tr )"],
+        ["(1 {2^$tr}/)", 1, rhythm(2), "(1 2//^$tr )"],
+        ["({1 2^$tr}/)", 0, rhythm(2), "(1// 2/^$tr )"],
+        ["{(1 {2 3^$tr}/) 4}/", 0, rhythm(2), "(1// 2// 3//^$tr ) 4/"],
+        ["@meter(4,4) (1 2^$tr |) 3 4", 0, { type: "reflow-bars" }, "@meter(4,4) (1 2^$tr ) 3 4 |"],
+        // 调用实参顶层拆掉 () 且内部含低八度逗号时对整个实参补 {} 保护；无逗号直接删除
+        ["@div((1, 2))", tieAt(5), { type: "delete" }, "@div({1, 2})"],
+        ["@div((1, 2))", 1, { type: "delete" }, "@div({1,})"],
+        ["@div((1 2))", tieAt(5), { type: "delete" }, "@div(1 2)"],
+        ["@div((1 (2) 3,))", tieAt(8), { type: "delete" }, "@div({(1 2) 3,})"],
+        ["@div((1 (2) 3,))", 1, { type: "delete" }, "@div({1 3,})"],
+        // 含 $symbol 与显式关系的组合删除不产生重叠补丁
+        ["(1 2@a 3@b ^$tr @tie(a,b)) 4", 2, { type: "delete" }, "(1 2) 4"],
+        // 尾随插入槽与小节线重排自动跨过配对右括号 )（含跨行/注释/嵌套花括号/尾随标签与括号内关系调用），同时不越出 N: { ... }
+        ["(1 2)", null, appendNote("3"), "(1 2) 3"],
+        ["((1 2))", null, appendNote("3"), "((1 2)) 3"],
+        ["(1 2\n)", null, appendNote("3"), "(1 2\n) 3"],
+        ["(1 2 % comment\n)", null, appendNote("3"), "(1 2 % comment\n) 3"],
+        ["(1 {2 3})", null, appendNote("4"), "(1 {2 3}) 4"],
+        ["N: { 1 2 }", null, appendNote("3"), "N: { 1 2 3 }"],
+        ["(1 2)@a (3 4)@b @tie(a,b)", null, appendNote("5"), "(1 2)@a (3 4)@b 5 @tie(a,b)"],
+        ["(1@o1 2@o2 @ottava(o1, o2, 1))", null, appendNote("7"), "(1@o1 2@o2 @ottava(o1, o2, 1)) 7"],
+        ["@meter(2,4) (1 2) 3 4", 0, { type: "reflow-bars" }, "@meter(2,4) (1 2) | 3 4 |"],
+        ["@meter(2,4) (1 2 3 4)", 0, { type: "reflow-bars" }, "@meter(2,4) (1 2 | 3 4) |"],
+    ]);
+
+    // 选中括号弧线后直接插入音符，复用末端音符的安全插入锚点，不破坏外层标签/@tuplet/减时线
+    for (const [src, openPos, expected] of [
+        ["(1 2)@a 3@b @tie(a,b)", 0, "(1 2)@a 7 3@b @tie(a,b)"],
+        ["@tuplet({1 (2 3)}, 2) 4", 11, "@tuplet({1 (2 3)}, 2) 7 4"],
+        ["{(1 2)}/ 3", 1, "{(1 2)}/ 7 3"],
+    ]) {
+        const c = compileScore(src);
+        const idx = createScoreEditIndex(src, c);
+        const arc = editTargetAt(idx, openPos);
+        assert.equal(arc?.kind, "relation");
+        const slot = insertSlotAfter(src, c, idx, arc.span);
+        const res = applyScoreEditAction(src, c, idx, null, { type: "insert-note", slot, pitch: "7", rhythm: { div: 0, dot: 0 }, autoBar: false });
+        const next = applySourceEditsToText(src, res.edits);
+        assert.equal(next, expected, src);
+        assert.deepEqual(compileScore(next).diagnostics, [], src);
+    }
+
+    // 重排小节线前方因 $symbol 补空格时，后方选中音符的 nextSpan 同步偏移不误中空格
+    const guardedReflow = runEdit("@meter(4,4) (1 2^$tr |) 3 4", 4, { type: "reflow-bars" });
+    assert.equal(guardedReflow.nextSource, "@meter(4,4) (1 2^$tr ) 3 4 |");
+    const reflowedSelected = editTargetAt(guardedReflow.nextIndex, guardedReflow.result.nextSpan);
+    assert.equal(reflowedSelected?.kind, "note");
+    assert.equal(reflowedSelected?.pitch, "3");
+
+    // 裸调用实参内对跨/含括号区间建 @tuplet，自动包入完整闭合 ) 或以 {} 保护外层实参，不静默改变后续音符时值
+    {
+        const src = "@div(1 (2 3) 4)";
+        const idx = createScoreEditIndex(src, compileScore(src));
+        const okRes = applyRelationCommand(src, { kind: "tuplet", targets: idx.streamTargets.slice(0, 3), normal: 2 });
+        const okNext = applySourceEditsToText(src, okRes.edits);
+        assert.equal(okNext, "@div(@tuplet({1 (2 3)}, 2) 4)");
+        assert.deepEqual(compileScore(okNext).diagnostics, []);
+        const splitRes = applyRelationCommand(src, { kind: "tuplet", targets: idx.streamTargets.slice(0, 2), normal: 2 });
+        assert.equal(applySourceEditsToText(src, splitRes.edits), "@div({@tuplet({1 (2}, 2) 3) 4})");
+    }
+
+    // 为括号内末尾端点（含挂在 ) 后的标签）施加关系命令时，调用语句落在括号与标签之外
+    for (const [relSrc, expected] of [
+        ["(1 2)", "(1@o1 2@o2) @ottava(o1, o2, 1)"],
+        ["(1 2)@a", "(1@o1 2)@a @ottava(o1, a, 1)"],
+    ]) {
+        const idx = createScoreEditIndex(relSrc, compileScore(relSrc));
+        const res = applyRelationCommand(relSrc, { kind: "ottava", targets: [idx.streamTargets[0], idx.streamTargets[1]], shift: 1 });
+        const next = applySourceEditsToText(relSrc, res.edits);
+        assert.equal(next, expected, relSrc);
+        assert.deepEqual(compileScore(next).diagnostics, [], relSrc);
+    }
+
+    // reflow-lines 重定位关系选区时区分括号与显式 @tie() 且按同轨过滤，多声部断行后仍选中原连音线
+    const mixRel = runEdit("1 2 @tie() (3 4) | 5 6 |", tieAt(11), { type: "reflow-lines", barsPerLine: 1 });
+    const relocatedTie = editTargetAt(mixRel.nextIndex, mixRel.result.nextSpan);
+    assert.equal(relocatedTie?.kind, "relation");
+    assert.equal(mixRel.nextSource.slice(relocatedTie.span.start, relocatedTie.span.end), "(3 4)");
+
+    const mvSrc = "N: 1 2 | 3 4 | (5 6) |\nN: (7 1) | 2 3 | 4 5 |";
+    const mvRel = runEdit(mvSrc, tieAt(mvSrc.indexOf("(5 6)")), { type: "reflow-lines", barsPerLine: 2 });
+    const mvTarget = editTargetAt(mvRel.nextIndex, mvRel.result.nextSpan);
+    assert.equal(mvTarget?.kind, "relation");
+    assert.equal(mvRel.nextSource.slice(mvTarget.span.start, mvTarget.span.end), "(5 6)");
 });

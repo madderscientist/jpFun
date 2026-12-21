@@ -118,6 +118,8 @@ export interface RelationEditTarget extends BaseEditTarget {
     readonly kind: "relation";
     readonly relationKind: RelationKind;
     readonly regions: readonly Rect[];
+    /** 离散源码记号区间（如成对括号连音线的 `(` 与 `)`）；存在时按各区间定向删改而非整段删去 */
+    readonly sourceSpans?: readonly SourceSpan[];
 }
 
 export type ScoreStreamTarget =

@@ -11,7 +11,10 @@ import {
     DivNode,
     ErrorDiagnostic,
     Fraction,
+    GraceNode,
+    type GraceTemporal,
     type SymbolNode,
+    type Track,
     analyzeScoreSyntax,
     callArgName,
     compileScore,
@@ -31,16 +34,19 @@ import {
     type SyntaxAnalysis,
     type TemporalNodeBase,
 } from "jpfun";
-import { callAt, labelSymbolAt } from "../language.js";
+import { argumentIndexAt, callAt, labelSymbolAt } from "../language.js";
 import {
     adjacentEditTarget,
     climbSingleWrappers,
     collectDeletedLabels,
+    collectParenTieAttachments,
     countTemporalsInSubtree,
     createScoreEditIndex,
     editTargetAt,
+    isDescendantOrSelf,
     trailingSiblingLabel,
     unwrapSymbolNode,
+    type ParenTieEntry,
 } from "./index-targets.js";
 import { reflowLineBreaks } from "./reflow-lines.js";
 import {
@@ -49,6 +55,7 @@ import {
     deleteRangeCleanly,
     formatNoteWithRhythm,
     formatPitchToken,
+    guardSymbolBoundaries,
     isInCallArg,
     isTopLevelLineBreakAllowed,
     mapSpanThroughEdits,
@@ -189,10 +196,12 @@ function rewriteNoteRhythmInPlace(
                 innerEdits.push({ span: relSpan, text: formatStemSlice(source, member, isTarget ? rhythm : member.rhythm) });
                 if (isTarget) targetRelSpan = relSpan;
             }
-            const replacedInner = applySourceEditsToText(source.slice(innerSpan.start, innerSpan.end), innerEdits);
-            const mappedRel = mapSpanThroughEdits(targetRelSpan, innerEdits);
+            const innerSlice = source.slice(innerSpan.start, innerSpan.end);
+            const guardedInner = guardSymbolBoundaries(innerSlice, innerEdits);
+            const replacedInner = applySourceEditsToText(innerSlice, guardedInner);
+            const mappedRel = mapSpanThroughEdits(targetRelSpan, guardedInner);
             return {
-                edits: [{ span: sharedDiv.sourceSpan, text: replacedInner }],
+                edits: guardSymbolBoundaries(source, [{ span: sharedDiv.sourceSpan, text: replacedInner }]),
                 selectSpan: { start: sharedDiv.sourceSpan.start + mappedRel.start, end: sharedDiv.sourceSpan.start + mappedRel.end },
             };
         }
@@ -215,7 +224,7 @@ function rewriteNoteRhythmInPlace(
         const relEnd = target.span.end - innerSpan.start;
         const updated = innerSlice.slice(0, relStart) + newStem + innerSlice.slice(relEnd);
         return {
-            edits: [{ span: outerRhythm.sourceSpan, text: updated }],
+            edits: guardSymbolBoundaries(source, [{ span: outerRhythm.sourceSpan, text: updated }]),
             selectSpan: { start: outerRhythm.sourceSpan.start + relStart, end: outerRhythm.sourceSpan.start + relStart + newStem.length },
         };
     }
@@ -335,7 +344,8 @@ function toggleSymbolOnNote(
     const isDyn = DYNAMIC_SYMBOL_RE.test(lower);
     const same = entries.filter(e => e.sym.definition!.name.toLowerCase() === lower);
     const dynamics = isDyn ? entries.filter(e => DYNAMIC_SYMBOL_RE.test(e.sym.definition!.name)) : [];
-    if (same.length > 0) return removeFoldMembers(source, masked, foldAst!, (isDyn ? dynamics : same).map(e => e.child)) ?? [];
+    const finish = (edits: SourceEdit[]) => guardSymbolBoundaries(source, edits);
+    if (same.length > 0) return finish(removeFoldMembers(source, masked, foldAst!, (isDyn ? dynamics : same).map(e => e.child)) ?? []);
     if (dynamics.length > 0) {
         const { sym } = dynamics[0];
         const symSpan = sym.sourceSpan;
@@ -343,7 +353,7 @@ function toggleSymbolOnNote(
             ? [{ span: { start: symSpan.start + 1, end: symSpan.end }, text: normalized }]
             : rewriteCallArgs(source, masked, symSpan, [{ index: 0, name: "name", value: normalized }], ["symbol"]);
         const extra = replaceEdits ? removeFoldMembers(source, masked, foldAst!, dynamics.slice(1).map(d => d.child)) : null;
-        return replaceEdits && extra ? [...replaceEdits, ...extra] : [];
+        return replaceEdits && extra ? finish([...replaceEdits, ...extra]) : [];
     }
 
     const op = isDyn ? "_" : "^";
@@ -358,7 +368,7 @@ function toggleSymbolOnNote(
             { span: { start: insertPos, end: insertPos }, text: `${needsSpace ? " " : ""}${op}$${normalized}}` },
         ];
     }
-    return [{ span: { start: insertPos, end: insertPos }, text: `${needsSpace ? " " : ""}${op}$${normalized}${trailingSpace(source, insertPos, syntax)}` }];
+    return finish([{ span: { start: insertPos, end: insertPos }, text: `${needsSpace ? " " : ""}${op}$${normalized}` }]);
 }
 
 /**
@@ -442,10 +452,10 @@ function reflowBarsForCurrentMeter(source: string, index: ScoreEditIndex, anchor
         const nextNonPlain = items.slice(i + 1).find(c => !(c.kind === "bar" && c.barType === 0));
         if (nextNonPlain?.kind === "bar") continue;
         if (item.enclosingTupletSpan && nextNonPlain && nextNonPlain.span.end <= item.enclosingTupletSpan.end) continue;
-        const insertPos = item.enclosingTupletSpan ? Math.max(item.unitSpan.end, item.enclosingTupletSpan.end) : item.unitSpan.end;
+        const insertPos = item.enclosingTupletSpan ? Math.max(item.postGroupInsertEnd, item.enclosingTupletSpan.end) : item.postGroupInsertEnd;
         edits.push({ span: { start: insertPos, end: insertPos }, text: " |" });
     }
-    return edits;
+    return guardSymbolBoundaries(source, edits);
 }
 
 function advanceAfterPitchEdit(index: ScoreEditIndex, targetSpan: SourceSpan, edits: SourceEdit[], advance = true): ScoreEditResult {
@@ -496,20 +506,112 @@ function applySettingEdit(
     return insertTextResult(source, syntax, insertPos, callText, target ? "select" : "insert");
 }
 
+interface DeleteEditItem { span: SourceSpan; text: string; strictGap?: boolean }
+
+/** 若 `pos` 处于未加 `{...}` 保护的调用实参顶层，返回该实参的值区间 */
+function bareCallArgAt(source: string, maskedSource: string, pos: number, syntax: SyntaxAnalysis): SourceSpan | null {
+    if (!isInCallArg(source, pos, syntax)) return null;
+    const call = callAt(syntax.calls, pos);
+    const span = call?.args[argumentIndexAt(call, pos)]?.valueSpan;
+    return span && !(source[span.start] === "{" && readBrace(maskedSource, span.start, span.end) === span.end - 1) ? span : null;
+}
+
+/** 合并相邻/重叠的删除补丁，消除残留空白并保护词法空格 */
+function finalizeDeleteEdits(source: string, items: DeleteEditItem[]): SourceEdit[] {
+    items.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
+    const merged: DeleteEditItem[] = [];
+    for (const cur of items) {
+        const prev = merged.at(-1);
+        if (prev && prev.text === "" && cur.text === "") {
+            if (cur.span.start <= prev.span.end || /^[^\S\n]+$/.test(source.slice(prev.span.end, cur.span.start))) {
+                prev.span.end = Math.max(prev.span.end, cur.span.end);
+                prev.strictGap ||= cur.strictGap;
+                continue;
+            }
+        }
+        merged.push(cur);
+    }
+    const isHSpace = (ch: string) => ch !== "" && ch !== "\n" && ch !== "\r" && /\s/.test(ch);
+    return guardSymbolBoundaries(source, merged.map((e, i) => {
+        if (e.text !== "" || e.span.start >= e.span.end) return { span: e.span, text: e.text };
+        let { start, end } = e.span;
+        const l0 = source[start - 1] ?? "", r0 = source[end] ?? "";
+        if ((!l0 || l0 === "\n" || l0 === "\r" || isHSpace(l0)) && isHSpace(r0)) {
+            end = Math.min(i + 1 < merged.length ? merged[i + 1].span.start : source.length, skipSpaces(source, end, source.length));
+        } else if ((!r0 || r0 === "\n" || r0 === "\r") && isHSpace(l0)) {
+            start = Math.max(i > 0 ? merged[i - 1].span.end : 0, skipSpacesBack(source, start - 1) + 1);
+        }
+        const l = source[start - 1] ?? "", r = source[end] ?? "";
+        const needSpace = Boolean(l && r) && !/[\s({]/.test(l) && !/[\s)},]/.test(r)
+            && (e.strictGap || GREEDY_TOKEN_END_RE.test(source.slice(0, start)) || !/[/.^_@]/.test(r));
+        return { span: { start, end }, text: needSpace ? " " : "" };
+    }));
+}
+
+/** 构造删除一对 `()` 连音线的编辑项；裸调用实参内暴露逗号时对整个实参补 `{...}` 保护 */
+function deleteParenPair(
+    source: string,
+    maskedSource: string,
+    open: SourceSpan,
+    close: SourceSpan,
+    syntax: SyntaxAnalysis,
+    wrappedArgs = new Set<number>(),
+): DeleteEditItem[] {
+    const items: DeleteEditItem[] = [
+        { span: { ...open }, text: "", strictGap: true },
+        { span: { ...close }, text: "", strictGap: true },
+    ];
+    const argSpan = source.slice(open.end, close.start).includes(",") ? bareCallArgAt(source, maskedSource, open.start, syntax) : null;
+    if (argSpan && !wrappedArgs.has(argSpan.start)) {
+        wrappedArgs.add(argSpan.start);
+        items.push({ span: { start: argSpan.start, end: argSpan.start }, text: "{" });
+        items.push({ span: { start: argSpan.end, end: argSpan.end }, text: "}" });
+    }
+    return items;
+}
+
+/** 收集删去 `deletedRoot` 后剩余端点不足 2 个或交叠支点清空的成对 `()` 连音线 */
+function collectBrokenParenTies(compiled: CompileScoreResult, deletedRoot: ASTNodeBase): ParenTieEntry[] {
+    const affected = collectParenTieAttachments(compiled).filter(({ open, close, first, last }) =>
+        !(open.start >= deletedRoot.sourceSpan.start && close.end <= deletedRoot.sourceSpan.end)
+        && (isDescendantOrSelf(first.ast, deletedRoot) || isDescendantOrSelf(last.ast, deletedRoot))
+    );
+    if (affected.length === 0) return [];
+    const ordersByTrack = new Map<Track, Set<number>>();
+    const add = (n: TemporalNodeBase) => {
+        const t = n.visual ? ASTFunctionNode.findLabelable(n.ast) : null;
+        const ep = t === n.ast ? n : t ? compiled.lowering.astToTemporal.get(t)?.at(-1) : undefined;
+        if (!ep?.visual || ep.track !== n.track || isDescendantOrSelf(ep.ast, deletedRoot)) return;
+        (ordersByTrack.get(ep.track) ?? ordersByTrack.set(ep.track, new Set()).get(ep.track)!).add(ep.order);
+    };
+    for (const col of compiled.lowering.columns) for (const n of col) add(n);
+    for (const list of compiled.lowering.astToTemporal.values()) {
+        for (const n of list) if (n.ast instanceof GraceNode) for (const g of (n as GraceTemporal).graces) add(g);
+    }
+    const count = (t: Track, lo: number, hi: number) => [...(ordersByTrack.get(t) ?? [])].filter(o => o >= lo && o <= hi).length;
+    const kept = affected.filter(t => count(t.first.track, t.first.order, t.last.order) >= 2);
+    const broken = new Set(affected.filter(t => !kept.includes(t)));
+    // 核心番茄 FIFO 规则保证交叠连续连音共享唯一支点（a.last === b.first）
+    for (const a of kept) for (const b of kept) {
+        if (a.last === b.first && isDescendantOrSelf(a.last.ast, deletedRoot)) { broken.add(a); broken.add(b); }
+    }
+    return [...broken];
+}
+
 /**
- * AST 改写原语 3：收集 `deletedRoot` 子树关联标签，级联清理其引用的失效关系与孤立标签，
+ * AST 改写原语 3：收集 `deletedRoot` 子树关联标签，级联清理其引用的失效关系、孤立标签与失效的 `()` 连音线，
  * 并合并相邻/重叠的删除补丁、保护词法空格。
  */
 function deleteWithOrphanCleanup(
     source: string,
     maskedSource: string,
-    rootAst: ASTNodeBase,
+    compiled: CompileScoreResult,
     deletedRoot: ASTNodeBase,
     baseEdits: readonly SourceEdit[],
     syntax: SyntaxAnalysis,
 ): SourceEdit[] {
-    const items: SourceEdit[] = baseEdits.map(e => ({ span: { ...e.span }, text: e.text }));
-    const delLabels = collectDeletedLabels(rootAst, deletedRoot);
+    const items: DeleteEditItem[] = baseEdits.map(e => ({ span: { ...e.span }, text: e.text }));
+    const delLabels = collectDeletedLabels(compiled.ast, deletedRoot);
     for (const l of delLabels) {
         if (!baseEdits.some(e => l.sourceSpan.start >= e.span.start && l.sourceSpan.end <= e.span.end)) {
             items.push({ span: deleteRangeCleanly(source, l.sourceSpan), text: "" });
@@ -526,28 +628,15 @@ function deleteWithOrphanCleanup(
     }
     const deletedCallSpans = [...calls].map(c => c.span);
     for (const call of calls) {
-        items.push(...deleteRelationCallAndOrphanLabels(source, maskedSource, call.span, call.name.toLowerCase(), syntax, deletedCallSpans));
-    }
-    items.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
-    const merged: SourceEdit[] = [];
-    for (const cur of items) {
-        const prev = merged[merged.length - 1];
-        if (prev && cur.span.start <= prev.span.end) {
-            if (cur.span.end <= prev.span.end) continue;
-            if (prev.text === "" && cur.text === "") { prev.span.end = cur.span.end; continue; }
-        } else if (prev && prev.text === "" && cur.text === "" && /^[^\S\n]+$/.test(source.slice(prev.span.end, cur.span.start))) {
-            prev.span.end = cur.span.end;
-            continue;
+        for (const e of deleteRelationCallAndOrphanLabels(source, maskedSource, call.span, call.name.toLowerCase(), syntax, deletedCallSpans)) {
+            items.push({ span: { ...e.span }, text: e.text });
         }
-        merged.push(cur);
     }
-    return merged.map(e => {
-        if (e.text !== "" || e.span.start >= e.span.end) return e;
-        const l = source[e.span.start - 1] ?? "", r = source[e.span.end] ?? "";
-        const needSpace = l && r && !/[\s({[]/.test(l) && !/[\s)}\],]/.test(r)
-            && (GREEDY_TOKEN_END_RE.test(source.slice(0, e.span.start)) || !/[/.^_@]/.test(r));
-        return needSpace ? { span: e.span, text: " " } : e;
-    });
+    const wrappedArgs = new Set<number>();
+    for (const { open, close } of collectBrokenParenTies(compiled, deletedRoot)) {
+        items.push(...deleteParenPair(source, maskedSource, open, close, syntax, wrappedArgs));
+    }
+    return finalizeDeleteEdits(source, items);
 }
 
 export function applyScoreEditAction(
@@ -719,7 +808,11 @@ export function applyScoreEditAction(
                     return ord >= 0 ? newList.filter(pred)[ord] : undefined;
                 };
                 const relocated = target.kind === "relation"
-                    ? findNth(index.targets, nextIndex.targets, t => t.kind === "relation" && t.relationKind === target.relationKind)
+                    ? findNth(index.targets, nextIndex.targets, t =>
+                        t.kind === "relation"
+                        && t.trackIndex === target.trackIndex
+                        && t.relationKind === target.relationKind
+                        && Boolean(t.sourceSpans?.length) === Boolean(target.sourceSpans?.length))
                     : findNth(index.streamTargets, nextIndex.streamTargets, t => t.trackIndex === target.trackIndex && t.kind === target.kind)
                         ?? findNth(index.streamTargets, nextIndex.streamTargets, t => t.kind === target.kind);
                 nextSpan = relocated?.span ?? null;
@@ -748,8 +841,10 @@ export function applyScoreEditAction(
                 return { edits, nextMode: neighbor ? "select" : "insert", nextSpan: neighbor ? mapSpanThroughEdits(neighbor.span, edits) : null };
             };
             if (target.kind === "relation") {
-                const edits = deleteRelationCallAndOrphanLabels(source, maskedSource, target.span, target.relationKind, getSyntax());
-                return selectNeighbor(target.span.start, 0, edits);
+                const items = target.sourceSpans?.length === 2
+                    ? deleteParenPair(source, maskedSource, target.sourceSpans[0], target.sourceSpans[1], getSyntax())
+                    : deleteRelationCallAndOrphanLabels(source, maskedSource, target.span, target.relationKind, getSyntax()).map(e => ({ span: { ...e.span }, text: e.text }));
+                return selectNeighbor(target.span.start, 0, finalizeDeleteEdits(source, items));
             }
             if ((target.kind === "meter" || target.kind === "key") && target.inHeader) {
                 return { edits: [], nextMode: "select", nextSpan: target.span };
@@ -759,7 +854,7 @@ export function applyScoreEditAction(
                 const gp = target.graceBranchParent;
                 if (countTemporalsInSubtree(gp.grace, compiled.lowering.astToTemporal) <= 1) {
                     const baseEdits: SourceEdit[] = [{ span: gp.sourceSpan, text: source.slice(gp.host.sourceSpan.start, gp.host.sourceSpan.end) }];
-                    const edits = deleteWithOrphanCleanup(source, maskedSource, compiled.ast, gp.grace, baseEdits, syntax);
+                    const edits = deleteWithOrphanCleanup(source, maskedSource, compiled, gp.grace, baseEdits, syntax);
                     return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(gp.host.sourceSpan, edits) };
                 }
             }
@@ -767,14 +862,14 @@ export function applyScoreEditAction(
                 const { fold, child } = target.chordParent;
                 const foldEdits = removeFoldMembers(source, maskedSource, fold, [child]);
                 if (!foldEdits) return { edits: [], nextMode: "select", nextSpan: target.span };
-                const edits = deleteWithOrphanCleanup(source, maskedSource, compiled.ast, child, foldEdits, syntax);
+                const edits = deleteWithOrphanCleanup(source, maskedSource, compiled, child, foldEdits, syntax);
                 return selectNeighbor(target.span.start, target.unitSpan.end, edits);
             }
             const deletedAst = target.kind === "note"
                 ? target.graceHostParent ?? climbSingleWrappers(target.foldAst ?? target.ast)
                 : climbSingleWrappers(target.ast);
             const edits = deleteWithOrphanCleanup(
-                source, maskedSource, compiled.ast, deletedAst,
+                source, maskedSource, compiled, deletedAst,
                 [{ span: deleteRangeCleanly(source, deletedAst.sourceSpan), text: "" }],
                 syntax,
             );
@@ -790,13 +885,30 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
 
     if (spec.kind === "tuplet") {
         if (picked.length < 1) throw new ErrorDiagnostic("E_EDIT_TUPLET_TARGETS", "@tuplet 至少需要选择一个音符", { start: 0, end: 0 });
-        const rangeSpan: SourceSpan = { start: picked[0].unitSpan.start, end: picked.at(-1)!.unitSpan.end };
-        const replacement = `@tuplet({${source.slice(rangeSpan.start, rangeSpan.end)}}, ${spec.normal ?? 2})`;
-        return {
-            edits: [{ span: rangeSpan, text: replacement }],
-            nextMode: "select",
-            nextSpan: { start: rangeSpan.start, end: rangeSpan.start + replacement.length },
-        };
+        const { maskedSource } = preprocessSource(source);
+        const start = picked[0].unitSpan.start;
+        let end = picked.at(-1)!.unitSpan.end, depth = 0, brace = 0;
+        for (let i = start; i < end; i++) {
+            const ch = maskedSource[i];
+            if (ch === "{") brace++; else if (ch === "}" && brace > 0) brace--;
+            else if (brace === 0 && ch === "(") depth++; else if (brace === 0 && ch === ")") depth--;
+        }
+        for (let p = end; depth > 0;) {
+            while (p < maskedSource.length && /\s/.test(maskedSource[p])) p++;
+            if (maskedSource[p] !== ")") break;
+            end = ++p;
+            depth--;
+        }
+        const replacement = `@tuplet({${source.slice(start, end)}}, ${spec.normal ?? 2})`;
+        const edits: SourceEdit[] = [{ span: { start, end }, text: replacement }];
+        const argSpan = depth !== 0 ? bareCallArgAt(source, maskedSource, start, analyzeScoreSyntax(source).syntax) : null;
+        if (argSpan) {
+            edits.unshift({ span: { start: argSpan.start, end: argSpan.start }, text: "{" });
+            edits.push({ span: { start: argSpan.end, end: argSpan.end }, text: "}" });
+        }
+        const guarded = guardSymbolBoundaries(source, edits);
+        const repStart = start + (argSpan ? 1 : 0);
+        return { edits: guarded, nextMode: "select", nextSpan: { start: repStart, end: repStart + replacement.length } };
     }
 
     if (picked.length < 2) throw new ErrorDiagnostic("E_EDIT_RELATION_TARGETS", "@{fn} 至少需要选择两个端点", { start: 0, end: 0 }, { fn: spec.kind });
@@ -821,7 +933,7 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
     const callText = `@${spec.kind}(${labels.join(", ")}${extraArg})`;
 
     const lastEndpoint = endpoints.at(-1)!;
-    const insertAt = lastEndpoint.unitSpan.end;
+    const insertAt = lastEndpoint.postGroupInsertEnd;
     const prevEdit = edits.at(-1);
     if (prevEdit && prevEdit.span.start === insertAt && prevEdit.span.end === insertAt) {
         prevEdit.text = `${prevEdit.text.trimEnd()} ${callText}${trailingSpace(source, insertAt, syntax)}`;
@@ -829,5 +941,6 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
         edits.push({ span: { start: insertAt, end: insertAt }, text: wrapInsertionText(source, insertAt, callText, syntax).fullText });
     }
 
-    return { edits, nextMode: "select", nextSpan: mapSpanThroughEdits(lastEndpoint.span, edits) };
+    const guarded = guardSymbolBoundaries(source, edits);
+    return { edits: guarded, nextMode: "select", nextSpan: mapSpanThroughEdits(lastEndpoint.span, guarded) };
 }

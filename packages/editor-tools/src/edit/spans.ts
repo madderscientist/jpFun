@@ -69,10 +69,48 @@ export function isInCallArg(source: string, pos: number, syntax?: SyntaxAnalysis
     return delimiterStackAt(source, pos, syntax).at(-1) === "(";
 }
 
+/** 匹配词法末端未结束的 `$symbol` 词元（`$symbol` 吞到空白或 `}` 为止） */
+export const SYMBOL_TOKEN_END_RE = /\$[^\s{}]+$/;
+
+function tokenTail(str: string, from: number, to: number): string {
+    let i = to;
+    while (i > from && !/[\s{}]/.test(str[i - 1])) i--;
+    return str.slice(i, to);
+}
+
+/** 保护编辑补丁产生的 `$symbol` 右边界，避免紧邻 `)` 等字符被 `$symbol` 词法器吞并 */
+export function guardSymbolBoundaries(source: string, edits: readonly SourceEdit[]): SourceEdit[] {
+    if (edits.length === 0) return [];
+    const sorted = [...edits].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
+    let tail = "", cursor = 0;
+    return sorted.map((e, i) => {
+        const gap = tokenTail(source, cursor, e.span.start);
+        tail = gap.length < e.span.start - cursor ? gap : tail + gap;
+        const add = tokenTail(e.text, 0, e.text.length);
+        tail = add.length < e.text.length ? add : tail + add;
+        cursor = e.span.end;
+        let text = e.text;
+        if (SYMBOL_TOKEN_END_RE.test(tail)) {
+            let pos = e.span.end, next = "";
+            for (let j = i + 1; j < sorted.length && !next; j++) {
+                if (sorted[j].span.start > pos) next = source[pos] ?? "";
+                else if (sorted[j].text) next = sorted[j].text[0];
+                else pos = Math.max(pos, sorted[j].span.end);
+            }
+            next ||= source[pos] ?? "";
+            if (next && !/[\s}]/.test(next) && !(next === ")" && SYMBOL_TOKEN_END_RE.test(tokenTail(source, 0, pos)))) {
+                text += " ";
+                tail = "";
+            }
+        }
+        return { span: e.span, text };
+    });
+}
+
 /** 判断在 `pos` 处插入/追加词元后是否需要补尾随空格（仅函数实参顶层免除逗号前空格） */
 export function trailingSpace(source: string, pos: number, syntax?: SyntaxAnalysis): string {
     const next = source[pos] ?? "";
-    return next && !/[\s)}\]]/.test(next) && !(next === "," && isInCallArg(source, pos, syntax)) ? " " : "";
+    return next && !/[\s)}]/.test(next) && !(next === "," && isInCallArg(source, pos, syntax)) ? " " : "";
 }
 
 /**
@@ -88,7 +126,7 @@ export function wrapInsertionText(
     syntax?: SyntaxAnalysis,
 ): { fullText: string; innerStart: number; innerEnd: number } {
     const onBareHeaderLine = pos > 0 && /(?:^|\r?\n)\s*H\.[a-z]+:[^\r\n]*$/.test(source.slice(0, pos));
-    const lead = onBareHeaderLine ? "\n" : (pos > 0 && !/[\s({[]/.test(source[pos - 1]) ? " " : "");
+    const lead = onBareHeaderLine ? "\n" : (pos > 0 && !/[\s({]/.test(source[pos - 1]) ? " " : "");
     const trail = trailingSpace(source, pos, syntax);
     return {
         fullText: `${lead}${text}${trail}`,
