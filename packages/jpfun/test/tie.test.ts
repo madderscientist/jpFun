@@ -296,6 +296,52 @@ test("跨越空谱面行的连音线只占自己的带宽", () => {
     assert(band.y + band.h <= note.box.y + 1e-6, "the continuation must hang above the middle system's content");
 });
 
+test("跨行连音线经过无自身主体的多声部或叠排中间行时贴在子树顶部，不撑出空槽也不互相堆高", () => {
+    const tieOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
+        layout.attachments.find(a => a.kind === "tie")!.regions.find(r => r.line === line)!;
+    const notesOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
+        layout.hosts.filter(host => layout.lineOf(host.node) === line && !host.node.T.isZero());
+
+    // 多声部中间行与单声部间距一致；空宿主 @stack 避让子轨；嵌套无名占位不算自身主体
+    const gap = (source: string) => {
+        const layout = layoutOf(source);
+        return Math.min(...notesOn(layout).map(h => h.box.y)) - (tieOn(layout).y + tieOn(layout).h);
+    };
+    assert(nearly(gap(`N: 1 2 3@a\n\nN: 4\nN: 5\n\nN: 4@b @tie(a,b)`), gap(`N: 1 2 3@a\n\nN: 4\n\nN: 4@b @tie(a,b)`)), "多声部中间行间距应与单声部一致");
+    assert(gap(`1@a @br() @stack({},4) @br() 7@b @tie(a,b)`) > 1e-6, "空宿主 @stack 应避让子轨");
+
+    const relAxes = (source: string, line: number) => {
+        const ys = notesOn(layoutOf(source), line).map(h => h.box.y + h.box.visualAxis);
+        return ys.map(y => y - ys[0]);
+    };
+    const nestedPlain = relAxes(`@voices(@voice(@voices(@voice(4),@voice(5))),@voice(3))`, 0);
+    const nestedTied = relAxes(`@voices(@voice(1@a),@voice(2)) @br() @voices(@voice(@voices(@voice(4),@voice(5))),@voice(3)) @br() @voices(@voice(6@b),@voice(7)) @tie(a,b)`, 1);
+    assert(nestedPlain.length === nestedTied.length && nestedPlain.every((y, i) => nearly(y, nestedTied[i])), "嵌套无名占位不应推离声部轴");
+
+    // 多条跨行连音线共用基线；纯前缀行不压连谱号；兄弟声部组连谱号与极矮弧高 / 八度号均不穿线
+    for (const source of [
+        `@page(width=250px,height=110px,top=10px,bottom=10px,left=10px,right=10px)\n1@a 2@c @br() @br() 3@d 4@b @tie(a,b) @tie(c,d)`,
+        `1@a 2@c @br() @voices(@voice(4),@voice(5)) @br() 3@d 4@b @tie(a,b) @tie(c,d)`,
+    ]) {
+        const layout = layoutOf(source);
+        const [t1, t2] = layout.attachments.filter(a => a.kind === "tie").map(a => a.regions.find(r => r.line === 1)!);
+        assert(layout.pages.length === 1 && nearly(t1.y, t2.y), "同行多条连音线应共用基线且不额外分页");
+    }
+    const prefixOnly = layoutOf(`1@a @br() @voices(@voice({}),@voice({})) @br() 2@b @tie(a,b)`);
+    const prefixTie = tieOn(prefixOnly), brace = prefixOnly.attachments.find(a => a.kind === "voices")!.regions.find(r => r.line === 1)!;
+    assert(nearly(prefixTie.w, 0) && prefixTie.x >= brace.x + brace.w - 1e-6, "纯前缀行不得压在连谱号上");
+    for (const [kind, source] of [
+        ["tie", `1@a @br() @voices(@voice(@box(4)),@voice(5)) @voices(@voice({}),@voice(6),@voice(7)) @br() 2@b @tie(a,b,height=1px)`],
+        ["ottava", `1@a @br() @voices(@voice(4),@voice(5)) @voices(@voice({}),@voice(6),@voice(7)) @br() 2@b @ottava(a,b,1)`],
+    ] as const) {
+        const layout = layoutOf(source);
+        const span = layout.attachments.find(a => a.kind === kind)!.regions.find(r => r.line === 1)!;
+        const obstacles = layout.attachments.filter(a => a.kind === "voices" || a.kind === "box")
+            .flatMap(a => a.regions.filter(r => r.line === 1 && r.x < span.x + span.w && span.x < r.x + r.w));
+        assert(obstacles.length > 0 && obstacles.every(r => span.y + span.h <= r.y + 1e-6), kind);
+    }
+});
+
 test("跨页连音线每个逻辑系统一段，几何保持有限", () => {
     const layout = layoutOf(`
 @page(width=200px, height=80px, top=10px, bottom=10px, left=20px, right=20px) @set(br.gap=5px)

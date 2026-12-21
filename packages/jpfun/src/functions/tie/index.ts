@@ -22,8 +22,8 @@ import type {
 } from "../../playback/types.js";
 import type { Track } from "../../lowering/track.js";
 
-/** 轨所在的行在本行的主体上沿，没有主体时为 undefined：连音线只避让主体，彼此之间允许重叠 */
-function hostsTop(context: AttachmentLayoutContext, track: Track) {
+/** 轨所在的行在本行延续段的基线上沿：有实高自身主体时只避让主体（同层连音线允许重叠），否则缓存子树/空行相对行轴的上沿 */
+function hostsTop(context: AttachmentLayoutContext, track: Track, span: { readonly left: number; readonly right: number }) {
     const view = context.lines[context.line];
     // 相对行轴的上沿不随放置与平移变化，本轮各行各算一次
     const known = context.scratch(hostsTop, () => new Map<LineView, Map<Track, number>>());
@@ -33,12 +33,22 @@ function hostsTop(context: AttachmentLayoutContext, track: Track) {
         for (const [lane, run] of view.trackRuns) {
             const key = context.rowOf(lane);
             let top = tops.get(key) ?? Infinity;
-            for (const host of run) top = Math.min(top, getLayoutBounds(host).y - host.box.y - host.box.visualAxis);
-            tops.set(key, top);
+            for (const host of run) {
+                const bounds = getLayoutBounds(host);
+                if (bounds.h <= 0) continue;
+                top = Math.min(top, bounds.y - host.box.y - host.box.visualAxis);
+            }
+            if (top < Infinity) tops.set(key, top);
         }
     }
-    const top = tops.get(context.rowOf(track));
-    return top === undefined ? undefined : context.getVisualAxis(track) + top;
+    const key = context.rowOf(track);
+    const axis = context.getVisualAxis(track);
+    let top = tops.get(key);
+    if (top === undefined) {
+        const extent = context.getRangeExtents(span, track)?.top;
+        tops.set(key, top = extent === undefined ? 0 : extent - axis);
+    }
+    return axis + top;
 }
 
 /** lowering 时标记连音线端点，播放只索引它们 */
@@ -324,10 +334,10 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
                 // 跳过声部名、大括号等位于端点列之前的系统前缀，再落弧到终点
                 segments.push(this.closingSegment(context.lineSpan(line, endNode.track).left, ports[b], height));
             } else {
-                // 中间行可能没有任何可见对象，仍然在起点轨的行上补一段水平线
+                // 中间行可能没有任何可见对象，仍然在起点轨的行上补一段水平线；极矮高度也不让带身扎进下方内容
                 const track = startNode.track;
                 const span = context.lineSpan(line, track);
-                segments.push(this.horizontalSegment(span.left, span.right, this.hostTop(context, track) - height));
+                segments.push(this.horizontalSegment(span.left, span.right, hostsTop(context, track, span) - Math.max(height, this.thickness)));
             }
         }
         return segments;
@@ -336,10 +346,6 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private resolveHeight(span: number) {
         if (this.height > 0) return this.height;
         return autoTieHeight(span, this.size);
-    }
-
-    private hostTop(context: AttachmentLayoutContext, track: Track) {
-        return hostsTop(context, track) ?? context.getVisualAxis(track);
     }
 
     /** 一条三次贝塞尔的外缘配上反向内缘，得到两端收尖、中部最厚的乐谱弧线；弧高从较高端点量起 */

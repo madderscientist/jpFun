@@ -47,7 +47,8 @@ interface Domain {
     measure(fragment: Fragment, shift?: LayoutPoint): AttachmentGeometry;
 }
 
-type Edge = Extract<AttachmentRead, { readonly line: number }>;
+const CONTINUATION = Symbol("continuation");
+type Edge = Extract<AttachmentRead, { readonly line: number }> & { readonly [CONTINUATION]?: true };
 
 /** 本轮登记的一个附件：横向约束归包含全部端点的最内层域，几何归读到的一切都在其中的最内层域 */
 interface Binding {
@@ -213,6 +214,22 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
         // 各谱面行按行索引的主体，定尺寸时（后置平移之前）建立，本轮不再变；各行各轨的框架，段按登记顺序归入
         const lineHosts: ReadonlyMap<Track, RowHosts>[] = [];
         const hostsOf = (line: number) => lineHosts[line] ??= indexHosts(views[line].columns, track => rowOn(line, track));
+        /** 跨行中间延续落到无自身主体的容器行时，记录被升入分组框架的段及其可查子树的容器行（懒建，无跨行容器延续时零分配） */
+        let promoted: Map<Fragment, Set<Track>> | undefined;
+        /** 各谱面行上存在实高自身主体的视觉行（零高占位如无名连谱号空格不算） */
+        let ownRows: Set<Track>[] | undefined;
+        const hasOwnRow = (line: number, row: Track) => {
+            if (frames[line]?.get(row)?.through) return true;
+            const cache = ownRows ??= [];
+            let set = cache[line];
+            if (!set) {
+                cache[line] = set = new Set();
+                for (const [track, run] of views[line].trackRuns) {
+                    if (run.some(host => localBounds(host).h > 0)) set.add(rowOn(line, track));
+                }
+            }
+            return set.has(row);
+        };
         const frames: Map<Track, Frame>[] = [];
         const frameOf = (line: number, track: Track) => {
             const map = frames[line] ??= new Map();
@@ -242,12 +259,13 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
             const reader = current!;
             const { line } = reader;
             const view = views[line];
-            // 行级附件只看得见自己的轨，按轨直接查
-            const target = track ? check(track) : reader.tier === ROW ? reader.track : undefined;
+            // 行级附件与显式按轨查询只看单行；跨行延续升到分组框架的容器行按其子树查
+            const scope = track ? check(track) : reader.track;
+            const exact = (track ? !promoted?.get(reader)?.has(scope) : reader.tier === ROW) ? scope : undefined;
             const shift = (lift?.x ?? 0) + left();
             const horizontal = range && "left" in range ? { left: range.left - shift, right: range.right - shift } : undefined;
             if (horizontal && horizontal.left >= horizontal.right) return undefined;
-            const shown = (row: Track) => target ? row === target : visible(row);
+            const shown = (row: Track) => exact ? row === exact : row.within(scope);
             const columns = range && !horizontal ? resolveRange(view, lineOf, range as LayoutRange) : undefined;
             let first = horizontal?.left ?? (columns ? Infinity : -Infinity);
             let last = horizontal?.right ?? (columns ? -Infinity : Infinity);
@@ -281,9 +299,9 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 }
             };
             const rows = hostsOf(line);
-            if (target && !columns) {
-                const hosts = rows.get(target);
-                if (hosts) scan(target, hosts);
+            if (exact && !columns) {
+                const hosts = rows.get(exact);
+                if (hosts) scan(exact, hosts);
             } else for (const [row, hosts] of rows) scan(row, hosts);
             // 附件的占用：自己的框架里只看先测的，内层框架此时都已测完
             const occupy = (frame: Frame, row: Track) => {
@@ -297,9 +315,9 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                     extent = includeExtent(extent, axis + region.y, axis + region.y + region.h);
                 }
             };
-            const own = target && frames[line]?.get(target);
-            if (own) occupy(own, target);
-            else if (!target) frames[line]?.forEach(occupy);
+            const own = exact && frames[line]?.get(exact);
+            if (own) occupy(own, exact);
+            else if (!exact) frames[line]?.forEach(occupy);
             return extent && lift?.y ? { top: extent.top + lift.y, bottom: extent.bottom + lift.y } : extent;
         }
 
@@ -323,8 +341,9 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
             getRangeExtents,
             lineSpan(line, track) {
                 const page = context.pageOfLine(line);
-                const rows = hostsOf(line);
                 const row = rowOn(line, track);
+                const rows = hostsOf(line);
+                if (!rows.size) return { left: page.marginLeft, right: page.width - page.marginRight };
                 const own = rows.get(row);
                 // 行自己没有主体时是空槽，从它所在的分组开始；只有声部名等前缀时在前缀之后
                 const group = !own && row.parent?.groups.find(group => group.members.includes(row));
@@ -337,12 +356,9 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                         prefix = Math.max(prefix, hosts.end);
                     }
                 }
-                const x = own ? own.start ?? own.end : slot < Infinity ? slot : prefix > -Infinity ? prefix : first;
+                const x = own ? own.start ?? own.end : slot < Infinity ? slot : prefix > -Infinity ? prefix : first < Infinity ? first : right;
                 const origin = left();
-                return {
-                    left: x < Infinity ? origin + x : page.marginLeft,
-                    right: right > -Infinity ? Math.max(page.marginLeft, origin + right) : page.width - page.marginRight,
-                };
+                return { left: origin + x, right: Math.max(page.marginLeft, origin + right) };
             },
             regionsOf(dependency) {
                 const reader = current!;
@@ -443,8 +459,11 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
 
             for (const { binding, edges } of order) {
                 binding.plan = { domain, fragments: new Map() };
-                // 被贯穿的轨在这一行在场：先于任何按行查询标出
-                for (const { line, track, through } of edges) if (through && views[line]) mark(rowsOf(line), track);
+                // 被贯穿的轨在这一行在场：先于任何按行查询标出，并落账到它所在的行以便投影时判别容器行
+                for (const { line, track, through } of edges) if (through && views[line]) {
+                    mark(rowsOf(line), track);
+                    frameOf(line, rowOn(line, track)).through = true;
+                }
             }
             for (const reads of order) project(reads);
             // 同一框架按依赖在前的登记顺序，读整行的在整棵树里最后测量，看得见这一行的一切
@@ -503,13 +522,18 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 if (dependency!.fragments.has(line)) at(line, rowOn(line, claimer.track));
             }
             for (const line of lines) at(line, root, LINE);
-            for (const { line, track, through } of edges) {
+            for (const edge of edges) {
+                const { line, track, through } = edge;
                 if (!views[line]) continue;
                 const row = rowOn(line, track);
-                const fragment = at(line, row);
+                const promote = !!edge[CONTINUATION] && !hasOwnRow(line, row);
+                const fragment = at(line, row, promote ? TREE : ROW);
+                if (promote) {
+                    const set = (promoted ??= new Map()).get(fragment);
+                    if (set) set.add(row);
+                    else promoted.set(fragment, new Set([row]));
+                }
                 if (moving) accept(fragment, 0, through ? 0 : undefined);
-                // 贯穿的是这一行本身，段的框架上提时它照样被贯穿
-                if (through) frameOf(line, row).through = true;
             }
         }
 
@@ -621,15 +645,19 @@ function decode(binding: Binding, items: readonly AttachmentRead[], views: reado
 }
 
 /** 缺省读集是端点；相邻两个端点跨行时再读所跨各行的行结构，较晚一行在较晚端点的轨上，其余在较早端点的轨上 */
-function endPointsOf({ endPoints = [] }: LayoutAttachment, lineOf: (node: TemporalNodeBase) => number): readonly AttachmentRead[] {
-    let reads: AttachmentRead[] | undefined;
+function endPointsOf({ endPoints = [] }: LayoutAttachment, lineOf: (node: TemporalNodeBase) => number): readonly (AttachmentRead | Edge)[] {
+    let reads: (AttachmentRead | Edge)[] | undefined;
     for (let i = 1; i < endPoints.length; i++) {
         let [early, late] = [endPoints[i - 1], endPoints[i]];
         let [first, last] = [lineOf(early), lineOf(late)];
         if (first === last) continue;
         if (first > last) [early, late, first, last] = [late, early, last, first];
         reads ??= [...endPoints];
-        for (let line = first; line <= last; line++) reads.push({ line, track: (line === last ? late : early).track });
+        for (let line = first; line <= last; line++) {
+            reads.push(line > first && line < last
+                ? { line, track: early.track, [CONTINUATION]: true }
+                : { line, track: (line === last ? late : early).track });
+        }
     }
     return reads ?? endPoints;
 }

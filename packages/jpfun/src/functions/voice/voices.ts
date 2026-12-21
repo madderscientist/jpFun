@@ -484,10 +484,8 @@ class VoicesBraceAttachment implements LayoutAttachment {
         }
         bars.push(line);
         regions.push(...labels);
-        // 系统起始处的连接线只是墨迹，不撑开行高
         return {
             regions,
-            occupancy: [],
             paint(painter: Painter) {
                 for (const bar of bars) {
                     painter.drawRect(bar.x, bar.y, bar.w, bar.h, { fill: "#000" });

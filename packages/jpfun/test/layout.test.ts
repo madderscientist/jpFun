@@ -1219,3 +1219,27 @@ test("跨槽词与双音震音按整列的实际间距让位：别的声部已�
     const alone = anchors("@tremolo({1 2})"), stacked = anchors("@stack(@tremolo({1 2}),{1 #2})");
     assert(nearly(stacked[1] - stacked[0], alone[1] - alone[0]), `${stacked} ${alone}`);
 });
+
+test("仅跨行默认延续边升入子树框架：显式按行读取与整行按轨查询保持原语义", () => {
+    const source = "@voices(@voice(4),@voice(5),@voice(6))";
+    let threwChild = false, lineExtent: unknown = "unset";
+    const run = (make: (lowering: ReturnType<typeof compileScore>["lowering"]) => LayoutAttachment) =>
+        compileScore(source, { notation: lowering => ({ attachments: [make(lowering)] }) }).layout;
+    const layout = run(lowering => ({
+        kind: "marker", layer: "foreground", reads: () => [{ line: 0, track: lowering.rootTrack }],
+        createGeometry: context => {
+            try { context.getVisualAxis(lowering.rootTrack.groups[0].members[1]); } catch { threwChild = true; }
+            return { regions: [{ x: 60, y: context.getVisualAxis(lowering.rootTrack) - 1, w: 30, h: 2 }], paint() {} };
+        },
+    }));
+    run(lowering => ({
+        layer: "foreground", reads: lines => [lines[0]],
+        createGeometry: context => {
+            const note = lowering.columns.flat().find(node => node.ast instanceof NoteNode)!;
+            return (lineExtent = context.getRangeExtents([note, note], lowering.rootTrack), { regions: [], paint() {} });
+        },
+    }));
+    const marker = layout.attachments.find(item => item.kind === "marker")!.regions[0];
+    const five = layout.hosts.find(host => host.node.ast instanceof NoteNode && source[host.node.ast.sourceSpan.start] === "5")!;
+    assert(threwChild && lineExtent === undefined && (marker.y + marker.h <= five.box.y + 1e-6 || five.box.y + five.box.h <= marker.y + 1e-6), "显式读容器行与整行按轨查询应保持原语义");
+});

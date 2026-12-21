@@ -602,3 +602,11 @@ test("简线谱对照：有五线谱的主轨声部名上移到五线谱垂直�
     const [moved] = shifted.byKind("voice"), [line] = shifted.byKind("staff");
     ok(plain.texts.filter(c => c.text === "S").length === 1 && near(moved.x, plain.byKind("voice")[0].x + 20) && near(moved.y + moved.h / 2, line.y + line.h / 2));
 });
+
+test("简线谱对照：跨行连音线经过多声部中间行时悬在上方谱表之上，不穿谱线", () => {
+    const { layout } = compileScore(`N: 1 2 3@a\n\nN: 4\nN: 5\n\nN: 4@b @tie(a,b)`, { notation: staffOverJianpu });
+    const tie = layout.attachments.find(item => item.kind === "tie")!.regions.find(r => r.line === 1)!;
+    const staves = layout.attachments.filter(item => item.kind === "staff")
+        .flatMap(item => item.regions.filter(r => r.line === 1 && r.x < tie.x + tie.w && tie.x < r.x + r.w));
+    ok(staves.length > 0 && staves.every(r => tie.y + tie.h <= r.y + 1e-6));
+});

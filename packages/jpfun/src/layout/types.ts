@@ -182,7 +182,7 @@ export interface AttachmentLayoutContext extends LayoutContext {
     /** 声部的谱身上下沿，见 Notation.staffExtent；undefined 时调用方按简谱的单行字身估计。谱身可能由记谱法附件画出，要在任何记谱法下读它，reads 须跨出那个附件的框架（如连谱号读各分部，小节号读整行） */
     staffExtent(track: Track): Readonly<Extent> | undefined;
     /**
-     * 范围内已定占用的上下沿，什么也没有时为 undefined；给出 track 时只看它所在的行。避让型附件用它排到已有内容之外
+     * 范围内已定占用的上下沿，什么也没有时为 undefined；给出 track 时只看它所在的行（缺省 endPoints 跨行延续落到无自身主体的容器行时按其子树查）。避让型附件用它排到已有内容之外
      *
      * 范围是两端点之间的闭区间列（端点沿 foldedInto 上溯到本域的列，跨行时截取本行部分；记谱法不给主体的端点没有列，范围为空），或与全局 x 区间 { left, right } 相交；省略表示整行。
      * 附件只看得见此前测量的：内层框架的与同一框架里先登记的
@@ -192,7 +192,7 @@ export interface AttachmentLayoutContext extends LayoutContext {
     regionsOf(attachment: LayoutAttachment): readonly LayoutRegion[] | undefined;
     /**
      * 谱面行 line 的横向结构，取后置平移之前的位置：left 是 track 所在行首个占时值主体的左边界（跳过声部名等前缀，空槽取所在分组的，
-     * 再没有取全行最早的或版心左沿），right 是全行主体的最大右边界（空行取版心右沿）
+     * 再没有取全行最早的、末个主体右边界或版心左沿），right 是全行主体的最大右边界（空行取版心右沿）
      */
     lineSpan(line: number, track: Track): { left: number; right: number };
 }
@@ -354,7 +354,7 @@ export interface LayoutAttachment extends LoweringAttachment {
     /** 横向求解前调用一次，登记横向约束、检查依赖行划分的限制；lines 同 AttachmentLayoutContext.lines */
     prepareHorizontal?(lines: readonly LineView[], context: LayoutContext): void;
     /**
-     * 几何读到的一切（见 AttachmentRead），缺省为 endPoints 加上相邻端点所跨各行的行结构；横向准备之前由每个尝试认领它的域按本域的 lines 各调用一次，不读位置，结果不跨调用复用。
+     * 几何读到的一切（见 AttachmentRead），缺省为 endPoints 加上相邻端点所跨各行的行结构（中间行落到无自身实高主体且未被贯穿的容器行时升入其分组框架，使避让型延续能看见子树）；横向准备之前由每个尝试认领它的域按本域的 lines 各调用一次，不读位置，结果不跨调用复用。
      * 附件在读到的每个谱面行上各测一段，框架是这一行读到的最近公共行（跨行时连同其分组），内部相对位置已定，占用只撑开框架，
      * 因此附件推不动它读到的行；子域据此认领附件。什么也不读的附件不画
      */

@@ -167,12 +167,17 @@ test("歌词标点附着、首尾悬挂、分组内部标点与多行/长词避�
 });
 
 test("歌词只跟随目标音符平移，同轨非目标与未画行名的声部名不牵连它", () => {
-    const wordY = (source: string) => layoutOf(source).attachments.find(item => item.kind === "lyrics")!.regions[0].y;
-    const alone = wordY(`@voice({@adjust(1,dy=14px)},,"A") |`);
-    ok(nearly(wordY(`@voice({@adjust(1,dy=14px) |},,"A")`), alone) && alone > wordY(`@voice({1 |},,"A")`), `${alone}`);
-    for (const source of [`@voice(@adjust(1,dy=14px),S,"A")`, `@voices(@voice(@adjust(1,dy=14px),,"A"),@voice(2))`]) {
-        ok(nearly(wordY(source), wordY(`@voice(@adjust(1,dy=14px),,"A")`)), source);
-    }
+    const gap = (source: string) => {
+        const { attachments, hosts } = layoutOf(source);
+        return attachments.find(item => item.kind === "lyrics")!.regions[0].y - hosts.find(host => !host.node.T.isZero())!.box.y;
+    };
+    const base = gap(`@voice({1 |},,"A")`);
+    for (const source of [
+        `@voice({@adjust(1,dy=14px)},,"A") |`,
+        `@voice({@adjust(1,dy=14px) |},,"A")`,
+        `@voice(@adjust(1,dy=14px),S,"A")`,
+        `@voices(@voice(@adjust(1,dy=14px),,"A"),@voice(2))`,
+    ]) ok(nearly(gap(source), base), source);
 });
 
 test("一词多音 {a@@} 解析序列化、左对齐首音符并按比例撑开覆盖的音符与增时线", () => {
