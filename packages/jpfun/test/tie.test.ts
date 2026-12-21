@@ -475,13 +475,18 @@ test("括号连音线：诊断、strict 快照与隔离域收尾顺序", () => {
     }
     expectLoweringError("@set(strict=true) (1 2 @set(strict=false)", "E_TIE_UNCLOSED");
 
-    // 折叠隔离域内未闭合不污染外层，兄弟隔离域不共享状态
+    // 折叠隔离域内未闭合不污染外层，兄弟隔离域及同一和弦的各成员之间互不共享状态
     const innerUnclosed = tiePairs("(1 @up({(2}, 3) 4)");
     deepStrictEqual(innerUnclosed.pairs, [["note:1", "note:4"]]);
     deepStrictEqual(innerUnclosed.codes, ["W_TIE_UNCLOSED"]);
     const siblingFolds = tiePairs("@up({(1},2) @up({3)},4)");
     deepStrictEqual(siblingFolds.pairs, []);
     deepStrictEqual(siblingFolds.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"]);
+    for (const source of ["{(1} ^ {2)}", "1 _ {2)} ^ {(3}"]) {
+        const crossMember = tiePairs(source);
+        deepStrictEqual(crossMember.pairs, [], source);
+        deepStrictEqual(crossMember.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"], source);
+    }
 
     // 保留单 finalizer 诊断收集顺序与严格模式优先级
     deepStrictEqual(
@@ -498,6 +503,10 @@ test("括号连音线：宏展开、容器认领与重复 lowering 无污染", (
     deepStrictEqual(tiePairs("@set(m={(1 2)}) (3 @m() 4)").pairs, [["note:1", "note:2"], ["note:3", "note:4"]]);
     deepStrictEqual(tiePairs("@set(o={(}) @o() 1 2)").pairs, [["note:1", "note:2"]]);
     deepStrictEqual(tiePairs("@set(swap = @fun({ @b() @a() }, a, b)) @swap({(3 4)}, {(1 2)})").pairs, [["note:1", "note:2"], ["note:3", "note:4"]]);
+    // 紧邻逆序宏（`)` 与 `(` 紧贴且二次展开跨次配对）时 pairSpan 回退为 `(` 区间，不产出零长度 span
+    const revMacro = "@set(m={)(1 2}) @m() @m()";
+    const revTie = tiePairs(revMacro).ties[0];
+    strictEqual(revMacro.slice(revTie.sourceSpan!.start, revTie.sourceSpan!.end), "(");
 
     // 实时原位提交：括号连音线排在后续 @dyn 之前，布局互不重叠
     const dynRes = compileScore("@set(tie.height=30px) (1@a 2@b) @dyn(a, b, 24)");

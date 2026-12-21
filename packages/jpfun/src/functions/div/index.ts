@@ -2,6 +2,7 @@ import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContex
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { LoweringGroup } from "../../lowering/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { registerAutomaticBeams } from "../beam/auto.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
@@ -207,7 +208,7 @@ export class DivNode extends ASTFunctionNode {
         return [];
     }
     override loweringExit(ctx: LoweringContext) {
-        if (this.n > 0 && !(ctx.endLoweringGroup(this) as { hasTarget?: boolean }).hasTarget) {
+        if (this.n > 0 && !ctx.endLoweringGroup<LoweringGroup & { hasTarget: boolean }>(this).hasTarget) {
             ctx.diagnostics.push(new WarningDiagnostic("W_DIV_NO_TARGET", "@div 中没有可减时的可见对象", this.sourceSpan));
         }
         return [];

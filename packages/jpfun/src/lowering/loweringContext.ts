@@ -15,7 +15,6 @@ import type {
     LoweringGroup,
     LoweringAttachment,
     LoweringResult,
-    TemporalObserver,
 } from "./types.js";
 import { Track } from "./track.js";
 import { AccidentalMemory } from "./accidentalMemory.js";
@@ -36,6 +35,9 @@ import { AccidentalMemory } from "./accidentalMemory.js";
  * - [config] timeFlowModel：声明子节点按 sequence 或 parallel 推进时间；parallel 还要声明音轨复用键与纵向排列策略
  * - [hook] Temporal.onTimeState：锚点归并后固化调性、速度等状态
  */
+/** 文档级时间事件观察者（复用于 LoweringContext 内部登记，不额外暴露公开接口） */
+type TemporalObserver = Required<Pick<LoweringGroup, "onTemporal">>;
+
 export class LoweringContext {
     private activeFinalizers = new Map<LoweringFinalizer, number>();
     private cnt = 0;  // 生成唯一id的计数器

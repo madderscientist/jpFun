@@ -1,4 +1,4 @@
-import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue, argValues } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { deSugarTieAtom } from "./sugar.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -118,7 +118,7 @@ export class TieNode extends ASTFunctionNode {
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         // 命名选项统一解析默认值，位置参数仍全部作为端点
-        [this.height, this.level] = (this.getArgValue(args, ctx) as LengthValue[]).map(length => Math.max(0, ctx.length2px(length)));
+        [this.height, this.level] = resolveTieOptions(args, ctx, sourceSpan);
         for (const [key, value] of args) {
             if (typeof key === "number") this.endPoints.push(value as ASTFunctionNode);
         }
@@ -157,6 +157,11 @@ export class TieNode extends ASTFunctionNode {
 }
 
 TieNode satisfies ASTFunctionClass;
+
+export function resolveTieOptions(args: FunctionArgs, ctx: ParserContext, span: SourceSpan): [number, number] {
+    return (argValues(TieNode.def, args, ctx, "tie", span) as LengthValue[])
+        .map(length => Math.max(0, ctx.length2px(length))) as [number, number];
+}
 
 interface TieSegment extends Rect {
     commands: PathCommand[];

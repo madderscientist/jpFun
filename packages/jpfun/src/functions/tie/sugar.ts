@@ -1,10 +1,10 @@
-import { ASTFunctionNode, ASTNodeBase, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
+import { ASTFunctionNode, ASTNodeBase, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
 import type { TemporalNodeBase } from "../temporal.js";
-import { TieLayoutAttachment, TieNode } from "./index.js";
+import { resolveTieOptions, TieLayoutAttachment } from "./index.js";
 
 interface OpenTie {
     readonly open: TieMarkNode;
@@ -17,7 +17,7 @@ interface TieDomain {
 }
 
 const pairSpan = (open: SourceSpan, close: SourceSpan): SourceSpan =>
-    open.start <= close.end ? { start: open.start, end: close.end } : open;
+    open.end <= close.start ? { start: open.start, end: close.end } : open;
 
 function createTieObserver(ctx: LoweringContext) {
     const domains = new Map<Track, Map<symbol, TieDomain>>();
@@ -135,9 +135,7 @@ export class TieMarkNode extends ASTNodeBase {
 function deSugarTieRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
     const sugar = nodes[at] as GrammarSugarNode;
     const kind = sugar.data as "open" | "close";
-    const [height, level] = kind === "open"
-        ? TieNode.def.args!.map(def => Math.max(0, ctx.length2px((ctx.variables[`tie.${def.name}`] ?? def.default) as LengthValue)))
-        : [0, 0];
+    const [height, level] = kind === "open" ? resolveTieOptions(new Map(), ctx, sugar.span) : [0, 0];
     ctx.pushNode(new TieMarkNode(sugar.span, kind, ctx, height, level));
     return at + 1;
 }
