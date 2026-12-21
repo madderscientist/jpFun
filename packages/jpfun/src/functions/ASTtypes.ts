@@ -193,18 +193,21 @@ export function resolveSetting(functions: Map<string, BuiltinFunction>, name: st
  * 节点函数的 getArgValue 与用户函数的调用共用；fn 是设置的前缀，也用于报错
  */
 export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): (paramValue | undefined)[] {
-    let position = 0;
-    return def.args.map(argDef => {
+    const out: (paramValue | undefined)[] = new Array(def.args.length);
+    let prefix: string | undefined;
+    for (let i = 0, position = 0, left = args.size; i < def.args.length; i++) {
+        const argDef = def.args[i];
         const index = argDef.namedOnly ? undefined : position++;
         const name = argDef.name?.toLowerCase();
-        const supplied = name && args.has(name) ? args.get(name)
-            : index !== undefined && args.has(index) ? args.get(index)
-            : name && isSettableArg(argDef) ? ctx.variables[`${fn}.${name}`.toLowerCase()]
-            : undefined;
+        let supplied: paramValue | undefined;
+        if (left > 0 && name && args.has(name)) { supplied = args.get(name); left--; }
+        else if (left > 0 && index !== undefined && args.has(index)) { supplied = args.get(index); left--; }
+        else if (name && isSettableArg(argDef)) supplied = ctx.variables[(prefix ??= `${fn.toLowerCase()}.`) + name];
         const value = supplied ?? argDef.default;
         if (value === null) throw Diagnostic.error.MissingArg(fn, index ?? argDef.name!, span, argDef.name);  // 仅命名参数必有名字
-        return value as paramValue | undefined;
-    });
+        out[i] = value as paramValue | undefined;
+    }
+    return out;
 }
 
 // 节点函数构造器收到的实参表：raw 参数保留 CallArgumentInfo，content 参数已展开为 ASTNodeBase（语法糖直构造亦然）；具名空值记为 undefined 表示恢复内置默认
