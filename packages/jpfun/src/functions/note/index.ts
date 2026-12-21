@@ -1,7 +1,7 @@
-import { type ASTNodeBase, ASTTextNode, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "./noteName.js";
-import type { GrammarCallNodeTyped, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type { LayoutDecoration, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "./accidentals.js";
@@ -91,8 +91,6 @@ function pinnedSemitone(source: string, notes: readonly NoteTemporalNode[], oper
     return fail();
 }
 
-const JE_OCTAVE_OFFSET = "note.jeOctaveOffset";
-
 export class NoteNode extends ASTFunctionNode {
     static override def: FunctionDef = {
         name: ["note", "n"],
@@ -150,28 +148,6 @@ export class NoteNode extends ASTFunctionNode {
     };
 
     static override deSugarAtom(source: string, start: number, end: number) {
-        // JE 谱兼容
-        let jeOffset = 0;
-        switch (source[start]) {
-            case "(":
-            case "]":
-                jeOffset = -1;
-                break;
-            case "[":
-            case ")":
-                jeOffset = 1;
-                break;
-        }
-        if (jeOffset) return {
-            next: start + 1,
-            node: {
-                kind: "sugar" as const,
-                data: jeOffset,
-                span: { start, end: start + 1 },
-                syntaxKind: "punctuation" as const,
-                relation: NoteNode.deSugarRelation,
-            },
-        };
         // 解析音符名
         const parseResult = parseNoteName(source, start, end, false);
         if (!parseResult) return null;
@@ -194,14 +170,6 @@ export class NoteNode extends ASTFunctionNode {
         return { next, node };
     }
 
-    private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
-        const node = nodes[at] as GrammarSugarNode;
-        ctx.variables[JE_OCTAVE_OFFSET] = (ctx.variables[JE_OCTAVE_OFFSET] ?? 0) + node.data;
-        // JE 谱兼容：保留括号源码，并让关系语法糖像跳过普通文本一样跳过它。
-        ctx.nodes.push(new ASTTextNode(node.span));
-        return at + 1;
-    }
-
     override labelable() { return this; }
     override loweringEnter() {
         return [new NoteTemporalNode(this)];
@@ -218,8 +186,6 @@ export class NoteNode extends ASTFunctionNode {
     readonly font: string;
     readonly weight: number;
 
-    // JE 八度偏移量
-    jeOctaveOffset: number;
     // 源码改写时判断是否需要覆盖默认升降号
     readonly hasDefaultAcc: boolean;
     // 去糖时判断是否需要写明 carry、force
@@ -274,7 +240,6 @@ export class NoteNode extends ASTFunctionNode {
             if (parseResult.octave !== null) this.octave = parseResult.octave;
             else if (!parseResult.absOctave) this.octave = 0;
         }
-        this.jeOctaveOffset = ctx.variables[JE_OCTAVE_OFFSET] ?? 0;
         // 补充acc
         if (parseResult.acc !== null) this.acc = parseResult.acc + this.acc;
     }
@@ -334,7 +299,7 @@ class NoteTemporalNode extends TemporalNodeBase {
         this.mergeKey = MERGE_KEY_DEFAULT;
         this.name = ast.name;
         this.acc = ast.acc;
-        this.octave = ast.octave + ast.jeOctaveOffset;
+        this.octave = ast.octave;
         this.numberStyle = Object.freeze({
             fontSize: ast.size,
             fontFamily: ast.font,

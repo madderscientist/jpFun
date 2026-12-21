@@ -35,10 +35,16 @@ import { AccidentalMemory } from "./accidentalMemory.js";
  * - [config] timeFlowModel：声明子节点按 sequence 或 parallel 推进时间；parallel 还要声明音轨复用键与纵向排列策略
  * - [hook] Temporal.onTimeState：锚点归并后固化调性、速度等状态
  */
+/** 文档级时间事件观察者（复用于 LoweringContext 内部登记，不额外暴露公开接口） */
+type TemporalObserver = Required<Pick<LoweringGroup, "onTemporal">>;
+
 export class LoweringContext {
     private activeFinalizers = new Map<LoweringFinalizer, number>();
     private cnt = 0;  // 生成唯一id的计数器
     private usedTracks = new Set<Track>();
+    private temporalObservers?: Map<Function, TemporalObserver>;
+    /** 折叠隔离域身份（每次进入 isolateFromLoweringGroups 生成独立 symbol） */
+    private currentScope = Symbol();
 
     /** 不推进时间的附属对象 */
     private attachments: LoweringAttachment[] = [];
@@ -70,6 +76,8 @@ export class LoweringContext {
         this.cnt = 0;
         this.usedTracks.clear();
         this.activeFinalizers.clear();
+        this.temporalObservers = undefined;
+        this.currentScope = Symbol();
         this.attachments = [];
         this.astToTemporal = new Map();
         this.activeLoweringGroups = [];
@@ -186,6 +194,19 @@ export class LoweringContext {
         }
     }
 
+    /** 当前隔离域身份；与 track 组合即可把折叠内部事件与外层同轨隔离 */
+    get scope(): symbol { return this.currentScope; }
+
+    /** 按 factory 获取或懒创建本轮文档级时间事件观察者，随每次 lowerDocument 重置 */
+    useTemporalObserver<T extends TemporalObserver>(factory: (ctx: LoweringContext) => T): T {
+        const map = this.temporalObservers ??= new Map();
+        const existing = map.get(factory);
+        if (existing) return existing as T;
+        const observer = factory(this);
+        map.set(factory, observer);
+        return observer;
+    }
+
     /**
      * 注册不推进时间的排版对象
      * 被 tie、beam、box 等函数使用
@@ -212,11 +233,14 @@ export class LoweringContext {
      */
     isolateFromLoweringGroups<T>(run: () => T): T {
         const outer = this.activeLoweringGroups;
+        const outerScope = this.currentScope;
         this.activeLoweringGroups = [];
+        this.currentScope = Symbol();
         try {
             return run();
         } finally {
             this.activeLoweringGroups = outer;
+            this.currentScope = outerScope;
         }
     }
 
@@ -308,6 +332,9 @@ export class LoweringContext {
             const indexed = this.astToTemporal.get(event.ast);
             if (indexed) indexed.push(event);
             else this.astToTemporal.set(event.ast, [event]);
+            if (this.temporalObservers) {
+                for (const observer of this.temporalObservers.values()) observer.onTemporal(event);
+            }
             for (let i = this.activeLoweringGroups.length - 1; i >= 0; i--) {
                 this.activeLoweringGroups[i].group.onTemporal?.(event);
             }

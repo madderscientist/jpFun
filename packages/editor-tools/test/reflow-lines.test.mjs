@@ -39,6 +39,8 @@ function playbackSignature(lowering) {
 test("unlabeled @tie and bare @ placeholders receive fresh labels and become explicit calls", () => {
     const { next } = runReflow("1@ 2@ @tie() 3 4 | 5 5 ^ $tr @tie(height=0.8em) 6 7 |", { barsPerLine: 1 });
     assert.equal(next, "1@t1 2@t2 3 4 | @tie(t1, t2)\n\n5@t3 5@t4 ^ $tr 6 7 | @tie(t3, t4, height=0.8em)");
+    assert.equal(runReflow("{1@ 2@}/ @tie() 3 4 | 5 6 |", { barsPerLine: 1 }).next, "{1@t1 2@t2}/ 3 4 | @tie(t1, t2)\n\n5 6 |");
+    assert.equal(runReflow("1 text 2 | 3 4 |", { barsPerLine: 1 }).next, "1 text 2 |\n\n3 4 |");
     assert.ok(runReflow("@set(tie.height=20px) 1 2 @tie(height=) 3 4 | 5 6 7 1 |", { barsPerLine: 1 }).next.includes("height="));
     const volta = runReflow("1@v 2 | 3@a 4@b | 5 6@v @volta(a, , 1, to=b, open=a, open=v) |", { barsPerLine: 1 });
     assert.deepEqual(volta.nextCompiled.diagnostics, []);
@@ -258,7 +260,7 @@ test("lyric escapes, backslashes, multiline strings, quotes, % headers, @ inside
     }
 });
 
-test("distinct named sections, silent named lyric rows, custom gap, local @set, JE octave scopes, and leading |: stay intact", () => {
+test("distinct named sections, silent named lyric rows, custom gap, local @set, and leading |: stay intact", () => {
     // 1. Sequential named @voice sections never lose section B's name on repeated reflow
     const twoVoices = '@page(width=300px, left=20px, right=20px)\n@voice({1 2 | 3 4 |}, A)\n@voice({1 2 | 3 4 |}, B, "{aaaaaaaaaaaaaaaaaaaaaaaaaaaa} @ {bbbbbbbbbbbbbbbbbbbbbbbbbbbb} @")';
     const pass1 = runReflow(twoVoices);
@@ -276,32 +278,16 @@ test("distinct named sections, silent named lyric rows, custom gap, local @set, 
         "@voice({@set(tie.height=2em) 1@a 2@b @tie(a, b) | 3 4 |})",
     ]) assert.deepEqual(runReflow(src, { barsPerLine: 1 }).edits, []);
 
-    // 4. JE octave scopes across barlines auto-close and reopen instead of blocking line breaks or merges
-    // Unclosed JE bracket at end of N: auto-closes when concatenated with a following N:
-    // Nested multi-octave JE brackets (e.g. [[ ... ]]) split and merge losslessly
-    for (const [src, barsPerLine, expected] of [
-        ["N: 1 ^ [2 3 4 | 5 6 7 1] |", 1, "N: 1 ^ [2 3 4 | ]\n\nN: [ 5 6 7 1 ] |"],
-        ["N: ( 1 2 3 4 |\n\nN: 5 6 7 1 |", 2, "N: ( 1 2 3 4 | ) 5 6 7 1 |"],
-        ["N: [[ 1 2 | 3 4 ]] |", 1, "N: [[ 1 2 | ]]\n\nN: [[ 3 4 ]] |"],
-    ]) {
-        const { next } = runReflow(src, { barsPerLine });
-        assert.equal(next, expected);
-        assert.deepEqual(runReflow(next, { barsPerLine }).edits, []);
-    }
-
-    const jeMultiline = runReflow("@voice({ 1 ^ (\n3) 2 | 4 5 | }, S)", { barsPerLine: 1 });
-    assert.equal(jeMultiline.nextCompiled.layout.lineCount, 2);
-
-    // 5. Leading @key/@meter before |: at t=0 does not create a musicless line or off-by-one bar count
+    // 4. Leading @key/@meter before |: at t=0 does not create a musicless line or off-by-one bar count
     const leadingRepeat = runReflow("@1(C) @meter(4, 4) |: 1 2 3 4 | 5 6 7 1' :|", { barsPerLine: 2 });
     assert.equal(leadingRepeat.nextCompiled.layout.lineCount, 1);
 
-    // 6. Strict-mode sequential @voice blocks with different meters stay sequential in draft measurement
-    // 7. Trailing comment after N: before sequential @voice does not merge @voice into parallel track
+    // 5. Strict-mode sequential @voice blocks with different meters stay sequential in draft measurement
+    // 6. Trailing comment after N: before sequential @voice does not merge @voice into parallel track
     runReflow("@set(strict=true)\n@voice({@meter(4, 4) 1 2 3 4 | 5 6 7 1' |}, A)\n@voice({@meter(3, 4) 1 2 3 | 4 5 6 |}, B)");
     runReflow("N(A): 1 2 % c1\nN(A2): 3 4 % c2\n@voice({5 6 |}, B)");
 
-    // 8. Partial selection on a multi-bar system still normalizes unlabeled @tie() in the rest of that system
+    // 7. Partial selection on a multi-bar system still normalizes unlabeled @tie() in the rest of that system
     const partialSelSource = "1 2 3 4 | 5 5 @tie() 6 7 |";
     const partialSel = runReflow(partialSelSource, { barsPerLine: 1, ranges: [{ start: 0, end: 5 }] });
     assert.deepEqual(playbackSignature(partialSel.nextCompiled.lowering), playbackSignature(partialSel.compiled.lowering));
@@ -329,4 +315,33 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
     assert.deepEqual(runReflow(excess.next, { barsPerLine: 1 }).edits, []);
     assert.equal(runReflow(excess.next, { barsPerLine: 2 }).next, "N: 1 | 2 & 3 |\nL: a b c");
     assert.deepEqual(runReflow("N: 1 & 2 |\nL: a b\n\nN: 3 |\nL: c", { barsPerLine: 2 }).edits, []);
+});
+
+test("reflow splits and merges bracket ties across N: systems without losing pairing", () => {
+    const split = runReflow("N: 1 (2 | 2) 3 |", { barsPerLine: 1 });
+    assert.equal(split.next, "N: 1 (2 |\n\nN: 2) 3 |");
+    assert.equal(split.nextCompiled.layout.lineCount, 2);
+    assert.equal(split.nextCompiled.lowering.attachments.filter(a => a.kind === "tie").length, 1);
+    assert.deepEqual(runReflow(split.next, { barsPerLine: 1 }).edits, []);
+    assert.equal(runReflow(split.next, { barsPerLine: 2 }).next, "N: 1 (2 | 2) 3 |");
+
+    assert.equal(runReflow("(1 2) (3 4) | 5 6 7 1' |", { barsPerLine: 1 }).next, "(1 2) (3 4) |\n\n5 6 7 1' |");
+    assert.equal(runReflow("(1 (2) 3 4) | 5 6 |", { barsPerLine: 1 }).next, "(1 (2) 3 4) |\n\n5 6 |");
+    assert.equal(
+        runReflow("N: 1 2 3 (4 | 5) 6 7 8 |\nN: 1 2 3 4 | 5 6 7 8 |", { barsPerLine: 1 }).next,
+        "N: 1 2 3 (4 |\nN: 1 2 3 4 |\n\nN: 5) 6 7 8 |\nN: 5 6 7 8 |",
+    );
+
+    // 紧邻括号的无标签 @tie() 改写补丁不得向相邻括号重复注入 `{` 或 `@tN`；`)` 前与多子花括号内的 `$symbol` 必须安全隔离
+    for (const src of [
+        "(1 2) 3 @tie() | 4 5 |",
+        "(1^$tr 2) 3 @tie() | 4 5 |",
+        "(1 2 ^ $tr ) | 3 4 |",
+        "{(1 2^$tr ) 3}/ @tie() | 4 5 |",
+    ]) {
+        const res = runReflow(src, { barsPerLine: 1 });
+        assert.deepEqual(res.nextCompiled.diagnostics, [], src);
+        assert.deepEqual(runReflow(res.next, { barsPerLine: 1 }).edits, [], src);
+    }
+    assert.equal(runReflow("(1 2 ^ $tr ) | 3 4 |", { barsPerLine: 1 }).next, "(1 2 ^ $tr ) |\n\n3 4 |");
 });

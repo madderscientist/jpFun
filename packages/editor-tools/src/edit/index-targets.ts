@@ -22,6 +22,7 @@ import {
     SymbolNode,
     TempoNode,
     getLayoutBounds,
+    isLayoutAttachment,
     isPageStart,
     DEFAULT_PAGE_CONFIG,
     readCall,
@@ -30,7 +31,7 @@ import {
     type SourceSpan,
     type TemporalNodeBase,
 } from "jpfun";
-import { collectVisibleTemporalNodes, previewHitAt, type PreviewNavigationMap } from "../navigation.js";
+import { collectVisibleTemporalNodes, parenTieSpans, previewHitAt, type PreviewNavigationMap } from "../navigation.js";
 import { unionRects } from "./spans.js";
 import {
     isRelationKind,
@@ -138,7 +139,7 @@ function collectLabelNodes(root: ASTNodeBase, map = new Map<ASTNodeBase, ASTLabe
     return map;
 }
 
-function isDescendantOrSelf(node: ASTNodeBase, ancestor: ASTNodeBase): boolean {
+export function isDescendantOrSelf(node: ASTNodeBase, ancestor: ASTNodeBase): boolean {
     for (let cur: ASTNodeBase | null = node; cur; cur = cur.parent) if (cur === ancestor) return true;
     return false;
 }
@@ -229,27 +230,61 @@ function resolveNoteAst(
     };
 }
 
+export interface ParenTieEntry { open: SourceSpan; close: SourceSpan; first: TemporalNodeBase; last: TemporalNodeBase }
+
+/** 扫描 lowering 附件，提取成对 `()` 连音线的起止括号与端点 */
+export function collectParenTieAttachments(compiled: CompileScoreResult): ParenTieEntry[] {
+    const ties: ParenTieEntry[] = [];
+    for (const att of compiled.lowering.attachments) {
+        if (!isLayoutAttachment(att) || !att.endPoints || att.endPoints.length < 2) continue;
+        const spans = parenTieSpans(att, compiled.maskedSource);
+        if (spans) ties.push({ open: spans[0], close: spans[1], first: att.endPoints[0], last: att.endPoints.at(-1)! });
+    }
+    return ties;
+}
+
 /**
- * 若当前流元素是外层分组（如 `@tuplet`、`@div`、`@grace`）中的最后一个元素，将后续插入点推进到分组右括号之外
- * @param spans 按 `start` 升序排列的流元素区间
+ * 若当前流元素是外层分组（`@tuplet`/`@div`/`@grace`/嵌套 `{...}`）或配对 `()` 的末尾元素，
+ * 将后续插入点推进到分组、右括号及紧随其后的自身标签之外
  */
-function resolvePostGroupInsertOffset(ast: ASTNodeBase, fallbackEnd: number, spans: readonly SourceSpan[]): number {
-    let end = fallbackEnd, from = 0;
+function resolvePostGroupInsertOffset(
+    ast: ASTNodeBase,
+    fallbackEnd: number,
+    spans: readonly SourceSpan[],
+    maskedSource: string,
+    parenTies: readonly ParenTieEntry[],
+    labelSpan?: SourceSpan,
+): number {
+    let from = 0;
     for (let hi = spans.length; from < hi;) {
         const mid = (from + hi) >>> 1;
         if (spans[mid].start < fallbackEnd) from = mid + 1; else hi = mid;
     }
+    const noSiblingBefore = (limit: number) => {
+        for (let i = from; i < spans.length && spans[i].start <= limit; i++) if (spans[i].end <= limit) return false;
+        return true;
+    };
+    const skipParens = (pos: number) => {
+        let end = pos;
+        for (let changed = true; changed;) {
+            changed = false;
+            for (const { open, close } of parenTies) {
+                if (open.start <= ast.sourceSpan.start && close.start >= end && close.end > end && noSiblingBefore(close.start)) {
+                    end = close.end;
+                    changed = true;
+                }
+            }
+        }
+        return end;
+    };
+    let end = skipParens(fallbackEnd);
     for (let cur: ASTNodeBase | null = ast.parent; cur; cur = cur.parent) {
         if (cur instanceof ASTFunctionNode && (cur.callName === "voice" || cur.callName === "voices")) break;
-        if (cur instanceof ASTFunctionNode && GROUP_WRAPPERS.has(cur.callName)) {
-            // 起点超过分组右界的区间不可能落在分组内
-            const groupEnd = cur.sourceSpan.end;
-            let hasLaterSibling = false;
-            for (let i = from; !hasLaterSibling && i < spans.length && spans[i].start <= groupEnd; i++) hasLaterSibling = spans[i].end <= groupEnd;
-            if (!hasLaterSibling) end = Math.max(end, groupEnd);
-        }
+        const isGroup = (cur instanceof ASTFunctionNode && GROUP_WRAPPERS.has(cur.callName))
+            || (cur instanceof ASTBraceNode && cur.parent instanceof ASTBraceNode && maskedSource[cur.sourceSpan.start] === "{");
+        if (isGroup && noSiblingBefore(cur.sourceSpan.end)) end = skipParens(Math.max(end, cur.sourceSpan.end));
     }
-    return end;
+    return labelSpan && labelSpan.end > end && noSiblingBefore(labelSpan.start) ? skipParens(labelSpan.end) : end;
 }
 
 /** 页首抛弃之前累计的行距；同一时间列里的边界只算一次。 */
@@ -356,7 +391,11 @@ export function insertSlotAfter(
         || (t.span.start <= afterSpan.start && t.unitSpan.end >= afterSpan.end)
     );
     if (!matched) {
-        const clamped = Math.min(source.length, Math.max(0, afterSpan.end));
+        const rel = index.targets.find((t): t is RelationEditTarget =>
+            t.kind === "relation"
+            && ((t.span.start === afterSpan.start && t.span.end === afterSpan.end)
+                || Boolean(t.sourceSpans?.some(s => s.start === afterSpan.start && s.end === afterSpan.end))));
+        const clamped = rel ? rel.postGroupInsertEnd : Math.min(source.length, Math.max(0, afterSpan.end));
         const prev = [...index.streamTargets].reverse().find(t =>
             !((t.kind === "meter" || t.kind === "key" || t.kind === "tempo") && t.inHeader)
             && !(t.kind === "note" && t.graceBranchParent)
@@ -403,6 +442,15 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         .map(v => v.ast.sourceSpan);
 
     const labelNodesByTarget = collectLabelNodes(compiled.ast);
+    const endPointsBySpan = new Map<string, readonly TemporalNodeBase[]>();
+    const parenTies: ParenTieEntry[] = [];
+    for (const att of compiled.lowering.attachments) {
+        if (!isLayoutAttachment(att) || !att.sourceSpan || !att.endPoints?.length) continue;
+        const key = `${att.sourceSpan.start}:${att.sourceSpan.end}`;
+        if (!endPointsBySpan.has(key)) endPointsBySpan.set(key, att.endPoints);
+        const spans = att.endPoints.length >= 2 ? parenTieSpans(att, compiled.maskedSource) : null;
+        if (spans) parenTies.push({ open: spans[0], close: spans[1], first: att.endPoints[0], last: att.endPoints.at(-1)! });
+    }
     const streamTargets: ScoreStreamTarget[] = [];
     const seenAst = new Set<ASTNodeBase>();
 
@@ -418,7 +466,10 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             unitSpan: { ...ast.sourceSpan },
             postGroupInsertEnd: anc.inHeader || anc.graceBranchParent
                 ? ast.sourceSpan.end
-                : resolvePostGroupInsertOffset(ast, ast.sourceSpan.end, rawNonHeaderSpans),
+                : resolvePostGroupInsertOffset(
+                    ast, ast.sourceSpan.end, rawNonHeaderSpans, compiled.maskedSource, parenTies,
+                    labelNodesByTarget.get(ast)?.sourceSpan,
+                ),
             region: getLayoutBounds(compiled.layout.hostOf(temporal)!, true),
             compiledDuration: temporal.rootHost.T.clone(),
             enclosingTupletSpan: anc.enclosingTupletSpan,
@@ -431,7 +482,10 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             const resolved = resolveNoteAst(source, temporal, isGrace, labelNodesByTarget);
             const postGroupInsertEnd = isGrace
                 ? resolved.unitSpan.end
-                : resolvePostGroupInsertOffset(ast, resolved.unitSpan.end, rawNonHeaderSpans);
+                : resolvePostGroupInsertOffset(
+                    ast, resolved.unitSpan.end, rawNonHeaderSpans, compiled.maskedSource, parenTies,
+                    resolved.labelNode?.sourceSpan,
+                );
             const common = {
                 ...base,
                 span: { ...resolved.stemAst.sourceSpan },
@@ -474,18 +528,32 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
     const relationTargets: RelationEditTarget[] = [];
     for (const attachment of compiled.layout.attachments) {
         if (!attachment.sourceSpan || attachment.regions.length === 0) continue;
-        const rawName = readCall(compiled.maskedSource, attachment.sourceSpan.start, attachment.sourceSpan.end)?.name.toLowerCase() ?? "";
+        const parenSpans = parenTieSpans(attachment, compiled.maskedSource);
+        const rawName = parenSpans
+            ? "tie"
+            : (readCall(compiled.maskedSource, attachment.sourceSpan.start, attachment.sourceSpan.end)?.name.toLowerCase() ?? "");
         if (!isRelationKind(rawName)) continue;
+        const eps = endPointsBySpan.get(`${attachment.sourceSpan.start}:${attachment.sourceSpan.end}`);
+        const lastEp = eps?.at(-1);
+        let postGroupInsertEnd = attachment.sourceSpan.end;
+        if (parenSpans && lastEp) {
+            const epSpan = lastEp.ast.sourceSpan;
+            const endTarget = [...streamTargets].reverse().find(t =>
+                t.ast === lastEp.ast || (t.span.start >= epSpan.start && t.span.end <= epSpan.end)
+            );
+            if (endTarget) postGroupInsertEnd = Math.max(postGroupInsertEnd, endTarget.postGroupInsertEnd);
+        }
         relationTargets.push({
             kind: "relation",
             relationKind: rawName,
             span: { ...attachment.sourceSpan },
             unitSpan: { ...attachment.sourceSpan },
-            postGroupInsertEnd: attachment.sourceSpan.end,
+            ...(parenSpans ? { sourceSpans: parenSpans } : {}),
+            postGroupInsertEnd,
             region: unionRects(attachment.regions),
             regions: attachment.regions,
             compiledDuration: new Fraction(0, 1),
-            trackIndex: 0,
+            trackIndex: eps?.[0] ? Math.max(0, compiled.lowering.tracks.indexOf(eps[0].rootHost.track)) : 0,
         });
     }
 
@@ -513,14 +581,17 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
     };
 }
 
+const targetSpans = (t: ScoreEditTarget): readonly SourceSpan[] =>
+    t.kind === "relation" && t.sourceSpans?.length ? t.sourceSpans : [t.span];
+
 export function editTargetAt(index: ScoreEditIndex, spanOrPos: SourceSpan | number): ScoreEditTarget | null {
     if (typeof spanOrPos === "number") {
         let best: ScoreEditTarget | null = null, bestLen = Infinity;
         for (const t of index.targets) {
-            const len = t.span.end - t.span.start;
-            if (spanOrPos >= t.span.start && spanOrPos < t.unitSpan.end && len < bestLen) {
-                best = t;
-                bestLen = len;
+            const unitEnd = t.kind === "relation" && t.sourceSpans?.length ? 0 : t.unitSpan.end;
+            for (const s of targetSpans(t)) {
+                const len = s.end - s.start;
+                if (spanOrPos >= s.start && spanOrPos < Math.max(s.end, unitEnd) && len < bestLen) { best = t; bestLen = len; }
             }
         }
         return best;
@@ -528,10 +599,12 @@ export function editTargetAt(index: ScoreEditIndex, spanOrPos: SourceSpan | numb
     for (const t of index.targets) {
         if ((t.span.start === spanOrPos.start && t.span.end === spanOrPos.end)
             || (t.kind === "note" && t.ast.sourceSpan.start === spanOrPos.start && t.ast.sourceSpan.end === spanOrPos.end)
-            || (t.unitSpan.start === spanOrPos.start && t.unitSpan.end === spanOrPos.end)) return t;
+            || (t.unitSpan.start === spanOrPos.start && t.unitSpan.end === spanOrPos.end)
+            || (t.kind === "relation" && t.sourceSpans?.some(s => s.start === spanOrPos.start && s.end === spanOrPos.end))) return t;
     }
     let best: ScoreEditTarget | null = null, bestDiff = Infinity;
     for (const t of index.targets) {
+        if (t.kind === "relation" && t.sourceSpans?.length) continue;
         if (Math.max(t.unitSpan.start, spanOrPos.start) >= Math.min(t.unitSpan.end, spanOrPos.end)) continue;
         const diff = Math.abs(t.span.start - spanOrPos.start) + Math.abs(t.span.end - spanOrPos.end);
         if (diff < bestDiff) { best = t; bestDiff = diff; }
@@ -555,6 +628,14 @@ export function editHitAt(
 ): { kind: "target"; target: ScoreEditTarget } | { kind: "insert"; slot: ScoreInsertSlot } | null {
     const navHit = previewHitAt(navigation, x, y, tolerance);
     if (navHit) {
+        if (navHit.target.kind === "attachment") {
+            const matched = index.targets.find(t =>
+                t.kind === "relation"
+                && t.span.start === navHit.target.span.start
+                && t.span.end === navHit.target.span.end
+            );
+            return matched ? { kind: "target", target: matched } : null;
+        }
         const matched = editTargetAt(index, navHit.target.span);
         if (matched) return { kind: "target", target: matched };
     }

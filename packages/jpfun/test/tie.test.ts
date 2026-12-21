@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
+import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
 import { sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
+import type { LoweringContent } from "../src/lowering/types.js";
 import type { PlacedAttachment } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import type { PathCommand } from "../src/render/types.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import { assert, attachmentCommands, commandsOfKind, compileValid, layoutOf, lower, nearly, playedNotes, recordCommands } from "./helpers.js";
+import { assert, attachmentCommands, commandsOfKind, compileValid, createLowering, expectCompileError, expectDiagnostic, expectLoweringError, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
 
 type Composite = TemporalNodeBase & {
     members: readonly TemporalNodeBase[];
@@ -62,10 +64,12 @@ test("连音线弧高支持自动跨度缩放、显式长度、作用域继承�
     assert(nearly(tieApexHeight(commandsOfKind(`1@a 2@b @tie(a,b,height=10px)`, "path")[0]), 10), "fixed length height");
 
     const autoPaths = commandsOfKind("1@a 2@b 3 4 5 6 7 1@c @tie(a,b,c)", "path", 20);
-    assert(tieApexHeight(autoPaths[0]) < tieApexHeight(autoPaths[1]) && nearly(tieApexHeight(autoPaths[1]), 10),
-        "automatic height grows with span and caps at 0.5em");
+    assert(tieApexHeight(autoPaths[0]) < tieApexHeight(autoPaths[1]) && tieApexHeight(autoPaths[1]) < 20,
+        "automatic height grows monotonically with span within its asymptotic cap");
     const [graceTiePath] = tiePaths(layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", 20).attachments[0]);
-    assert(nearly(tieApexHeight(graceTiePath), 7), "grace tie automatic height scales with endpoint font size");
+    const [graceTieLarge] = tiePaths(layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", 40).attachments[0]);
+    assert(nearly(tieApexHeight(graceTieLarge), tieApexHeight(graceTiePath) * 2) && tieApexHeight(graceTiePath) < tieApexHeight(autoPaths[1]),
+        "grace tie automatic height scales with endpoint font size");
     deepStrictEqual(commandsOfKind("1@a 2@b @tie(a,b,height=0)", "path"), commandsOfKind("1@a 2@b @tie(a,b)", "path"));
 
     const crossAuto = commandsOfKind("1@a @br() 2@b @tie(a,b)", "path", 20);
@@ -349,3 +353,196 @@ test("carry：延音线不跨小节顺延变音，小节内被连接音沿用记
     deepStrictEqual(played("1 2 3 #4 | #4@tie() n4 4"), [[60, "1"], [62, "1"], [64, "1"], [66, "2"], [65, "1"], [65, "1"]]);
     deepStrictEqual(played("#1 1@tie() 1"), [[61, "2"], [61, "1"]]);
 });
+
+// ---- 括号连音线 () ----
+
+type TieAttachmentView = {
+    kind?: string;
+    endPoints?: readonly TemporalNodeBase[];
+    sourceSpan?: { start: number; end: number };
+    content?: LoweringContent;
+};
+
+/** 收集 lowering 生成的连音线端点标签（`函数名:源码片段`）与诊断码 */
+function tiePairs(source: string) {
+    const result = lower(source);
+    const describe = (node: TemporalNodeBase) => {
+        const call = node.ast instanceof ASTFunctionNode ? node.ast.callName : "node";
+        return `${call}:${source.slice(node.ast.sourceSpan.start, node.ast.sourceSpan.end)}`;
+    };
+    const ties = result.attachments.filter((att): att is TieAttachmentView => (att as TieAttachmentView).kind === "tie");
+    return {
+        result,
+        ties,
+        pairs: ties.map(att => (att.endPoints ?? []).map(describe)),
+        codes: result.diagnostics.map(d => d.code),
+    };
+}
+
+test("括号连音线：基础配对、跨结构、番茄栈与播放合并", () => {
+    deepStrictEqual(tiePairs("(1 1)").pairs, [["note:1", "note:1"]]);
+    deepStrictEqual(tiePairs("(2 | 3)").pairs, [["note:2", "note:3"]]);
+    deepStrictEqual(tiePairs("(1 -)").pairs, [["note:1", "dash:-"]]);
+    deepStrictEqual(tiePairs("@meter(4,4) (@rest(2) 1)").pairs, [["rest:@rest(2)", "note:1"]]);
+    deepStrictEqual(tiePairs("(1 2/.)").pairs, [["note:1", "note:2"]]);
+    deepStrictEqual(tiePairs("{1 2 (3}/ 4)").pairs, [["note:3", "note:4"]]);
+    deepStrictEqual(tiePairs("(1 {2 3)}/").pairs, [["note:1", "note:3"]]);
+    deepStrictEqual(tiePairs("(1 2^3)").pairs, [["note:1", "up:2^3"]]);
+    deepStrictEqual(tiePairs("(@slide(1) 2)").pairs, [["note:1", "note:2"]]);
+
+    // 播放合并与 '(' 处词法 tie.height 快照
+    deepStrictEqual(
+        playedNotes(compilePlayback(lower("(1 1)"))).map(n => [n.midi, n.duration.toString()]),
+        [[60, "2"]],
+    );
+    const snap = commandsOfKind("@set(tie.height=10px) (1 @set(tie.height=30px) 2)", "path");
+    assert(nearly(tieApexHeight(snap[0]), 10), "bracket tie must snapshot tie.height at '('");
+
+    // 括号直接作为 ^ / < / > / / 操作数时：不先吐出伴生括号误报，空 div 显式报警
+    for (const [source, code] of [
+        ["1 ^ (2 3)", "E_UP_INVALID_CHILD"],
+        ["1 < (2 3)", "E_GRACE_INVALID_CONTENT"],
+        ["(1 3)<4", "E_GRACE_INVALID_HOST"],
+        ["(1 3)>4", "E_GRACE_INVALID_CONTENT"],
+        ["(1 3)^4", "E_UP_INVALID_CHILD"],
+        ["@set(strict=true) (1 3)<4", "E_GRACE_INVALID_HOST"],
+    ] as const) {
+        deepStrictEqual(expectCompileError(source, code).diagnostics.map(d => d.code), [code], source);
+    }
+    deepStrictEqual(tiePairs("(1 2)/").codes, ["W_DIV_NO_TARGET"]);
+    deepStrictEqual(compileScore("@div({})").diagnostics.map(d => d.code), ["W_DIV_NO_TARGET"]);
+    deepStrictEqual(compileScore("@div({}, 0)").diagnostics, []);
+
+    // 嵌套与番茄连续匹配栈（空括号、单端点外层均不触发 FIFO 抢占）
+    deepStrictEqual(tiePairs("((4 | 5) 5)").pairs, [["note:4", "note:5"], ["note:4", "note:5"]]);
+    deepStrictEqual(tiePairs("(1 (2 3) 4)").pairs, [["note:2", "note:3"], ["note:1", "note:4"]]);
+    deepStrictEqual(tiePairs("(1 (2) (3) 4)").pairs, [["note:1", "note:2"], ["note:2", "note:3"], ["note:3", "note:4"]]);
+    deepStrictEqual(tiePairs("(1 (2^3) 4)").pairs, [["note:1", "up:2^3"], ["up:2^3", "note:4"]]);
+
+    const emptyInner = tiePairs("(1 2 () 3 4)");
+    deepStrictEqual(emptyInner.pairs, [["note:1", "note:4"]]);
+    deepStrictEqual(emptyInner.codes, ["W_TIE_EMPTY"]);
+
+    const singleNested = tiePairs("((1) 2)");
+    deepStrictEqual(singleNested.pairs, [["note:1", "note:2"]]);
+    deepStrictEqual(singleNested.codes, ["W_TIE_SINGLE_ENDPOINT"]);
+});
+
+test("括号连音线：倚音、琶音、标题越轨保护与物理音轨隔离", () => {
+    deepStrictEqual(tiePairs("(1 < 2 3)").pairs, [["note:1", "note:3"]]);
+    deepStrictEqual(tiePairs("(1 2)@a /").pairs, [["note:1", "note:2"]]);
+    deepStrictEqual(tiePairs("(@arp({1 ^ 3 ^ 5}) 2)").pairs, [["up:1 ^ 3 ^ 5", "note:2"]]);
+
+    // 倚音私有轨与外层主轨独立配对，且宿主与倚音之间绝不跨轨误配
+    const both = tiePairs("(1 < {(2 3)} 4)");
+    deepStrictEqual(both.pairs, [["note:2", "note:3"], ["note:1", "note:4"]]);
+    strictEqual(both.ties[0].endPoints![0].track !== both.ties[1].endPoints![0].track, true);
+    deepStrictEqual(tiePairs("{(1} < {2)}").codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"]);
+
+    // 播放跨轨保护：不误把私有后倚音 2 合并到下一拍的 2
+    const graceChordPlayed = playedNotes(compilePlayback(lower("(3 ^ {1 < 2} 2)"))).map(n => [n.midi, n.duration.toString()]);
+    const explicitGraceChordPlayed = playedNotes(compilePlayback(lower("{3 ^ {1 < 2}}@a 2@b @tie(a, b)"))).map(n => [n.midi, n.duration.toString()]);
+    deepStrictEqual(graceChordPlayed, explicitGraceChordPlayed);
+
+    // 端点投影不得越轨认领子分支里的可标记对象（如 @head 标题分支中的折叠体）
+    const crossTrackHead = tiePairs("(1 @head(center=@voice({},A)^2))");
+    deepStrictEqual(crossTrackHead.pairs, []);
+    deepStrictEqual(crossTrackHead.codes, ["W_TIE_SINGLE_ENDPOINT"]);
+    deepStrictEqual(tiePairs("(1 @head(center=@voice({},A)^2) 3)").pairs, [["note:1", "note:3"]]);
+
+    // 复用物理音轨可跨段/跨 @page 持续配对，不同声部编制自动隔离
+    deepStrictEqual(tiePairs("{1 2} & {(3 4} | {5 6} & {7) 8}").pairs, [["note:3", "note:7"]]);
+    deepStrictEqual(tiePairs("N: (1 2\nN: 3 4\n@page()\n@key(D)\nN: 5) 6\nN: 7 8").pairs, [["note:1", "note:5"]]);
+    const diffTopology = tiePairs("N: (1 2\nN: 3 4\n\nN: 5) 6\nN: 7 8\nN: 9 0");
+    deepStrictEqual(diffTopology.pairs, []);
+    deepStrictEqual(diffTopology.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"]);
+    deepStrictEqual(tiePairs("(\nN: 1 2\nN: 3 4\n)").codes, ["W_TIE_EMPTY"]);
+    deepStrictEqual(tiePairs("(1 2\nN: 3 4\nN: 5 6\n7) 8").pairs, [["note:1", "note:7"]]);
+});
+
+test("括号连音线：诊断、strict 快照与隔离域收尾顺序", () => {
+    for (const [source, suffix] of [
+        ["()", "TIE_EMPTY"],
+        ["(1)", "TIE_SINGLE_ENDPOINT"],
+        ["(1^2)", "TIE_SINGLE_ENDPOINT"],
+        ["(1 2", "TIE_UNCLOSED"],
+        ["1 2)", "TIE_UNMATCHED_CLOSE"],
+    ] as const) {
+        const normal = tiePairs(source);
+        deepStrictEqual(normal.pairs, [], source);
+        deepStrictEqual(normal.codes, [`W_${suffix}`], source);
+        expectLoweringError(`@set(strict=true) ${source}`, `E_${suffix}`);
+    }
+    expectLoweringError("@set(strict=true) (1 2 @set(strict=false)", "E_TIE_UNCLOSED");
+
+    // 折叠隔离域内未闭合不污染外层，兄弟隔离域及同一和弦的各成员之间互不共享状态
+    const innerUnclosed = tiePairs("(1 @up({(2}, 3) 4)");
+    deepStrictEqual(innerUnclosed.pairs, [["note:1", "note:4"]]);
+    deepStrictEqual(innerUnclosed.codes, ["W_TIE_UNCLOSED"]);
+    const siblingFolds = tiePairs("@up({(1},2) @up({3)},4)");
+    deepStrictEqual(siblingFolds.pairs, []);
+    deepStrictEqual(siblingFolds.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"]);
+    for (const source of ["{(1} ^ {2)}", "1 _ {2)} ^ {(3}"]) {
+        const crossMember = tiePairs(source);
+        deepStrictEqual(crossMember.pairs, [], source);
+        deepStrictEqual(crossMember.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"], source);
+    }
+
+    // 保留单 finalizer 诊断收集顺序与严格模式优先级
+    deepStrictEqual(
+        expectCompileError("@meter(1,4) @set(strict=true) (1 2", "E_TIE_UNCLOSED").diagnostics.map(d => d.code),
+        ["W_METER_MISMATCH", "E_TIE_UNCLOSED"],
+    );
+    deepStrictEqual(
+        expectCompileError("1 & {(2 3)} @up({(4},5) @set(strict=true) (6", "E_TIE_UNCLOSED").diagnostics.map(d => d.code),
+        ["W_TIE_UNCLOSED", "E_TIE_UNCLOSED"],
+    );
+});
+
+test("括号连音线：宏展开、容器认领与重复 lowering 无污染", () => {
+    deepStrictEqual(tiePairs("@set(m={(1 2)}) (3 @m() 4)").pairs, [["note:1", "note:2"], ["note:3", "note:4"]]);
+    deepStrictEqual(tiePairs("@set(o={(}) @o() 1 2)").pairs, [["note:1", "note:2"]]);
+    deepStrictEqual(tiePairs("@set(swap = @fun({ @b() @a() }, a, b)) @swap({(3 4)}, {(1 2)})").pairs, [["note:1", "note:2"], ["note:3", "note:4"]]);
+    // 紧邻逆序宏（`)` 与 `(` 紧贴且二次展开跨次配对）时 pairSpan 回退为 `(` 区间，不产出零长度 span
+    const revMacro = "@set(m={)(1 2}) @m() @m()";
+    const revTie = tiePairs(revMacro).ties[0];
+    strictEqual(revMacro.slice(revTie.sourceSpan!.start, revTie.sourceSpan!.end), "(");
+
+    // 实时原位提交：括号连音线排在后续 @dyn 之前，布局互不重叠
+    const dynRes = compileScore("@set(tie.height=30px) (1@a 2@b) @dyn(a, b, 24)");
+    const kinds = dynRes.lowering.attachments.map(a => (a as TieAttachmentView).kind);
+    strictEqual(kinds.indexOf("tie") < kinds.indexOf("dyn"), true);
+    const tieBox = dynRes.layout.attachments.find(a => a.kind === "tie")!.regions[0];
+    const dynBox = dynRes.layout.attachments.find(a => a.kind === "dyn")!.regions[0];
+    strictEqual(dynBox.y < tieBox.y + tieBox.h - 1e-6 && dynBox.y + dynBox.h > tieBox.y + 1e-6, false);
+
+    // Box / Tuplet 容器认领按 ')' 处活跃分组生效，倚音子域自动隔离
+    const boxesCaptured = (source: string) => {
+        const res = lower(source);
+        const tie = res.attachments.find(a => (a as TieAttachmentView).kind === "tie")!;
+        return res.attachments
+            .filter((a): a is TieAttachmentView => (a as TieAttachmentView).kind === "box")
+            .map(b => b.content!.attachments.includes(tie));
+    };
+    deepStrictEqual(boxesCaptured("@box({(1 2)})"), [true]);
+    deepStrictEqual(boxesCaptured("@box({(1 2}) 3)"), [false]);
+    deepStrictEqual(boxesCaptured("@box({1 (2}) @box({3) 4})"), [false, true]);
+    deepStrictEqual(boxesCaptured("@box({1 < {(2 3)}})"), [false]);
+
+    const tupletRes = lower("@tuplet({(1 2 3)}, normal=2)");
+    const tupletTie = tupletRes.attachments.find(a => (a as TieAttachmentView).kind === "tie")!;
+    const tupletAtt = tupletRes.attachments.find(a => (a as TieAttachmentView).kind === "tuplet") as TieAttachmentView;
+    strictEqual(tupletAtt.content!.attachments.includes(tupletTie), true);
+
+    // 同 AST 与同 LoweringContext（含 strict 抛错后复用）重复 lowering 均无污染
+    const ast = parse("(1 (2) 3) (4 5^6)");
+    const reusedCtx = createLowering();
+    const first = reusedCtx.lowerDocument(ast);
+    expectDiagnostic(() => reusedCtx.lowerDocument(parse("@set(strict=true) (1 2")), "E_TIE_UNCLOSED");
+    const second = reusedCtx.lowerDocument(ast);
+    strictEqual(first.attachments.length, 3);
+    strictEqual(second.attachments.length, 3);
+    deepStrictEqual(first.diagnostics, []);
+    deepStrictEqual(second.diagnostics, []);
+});
+

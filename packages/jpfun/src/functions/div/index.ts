@@ -2,6 +2,7 @@ import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContex
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { LoweringGroup } from "../../lowering/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { registerAutomaticBeams } from "../beam/auto.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
@@ -193,18 +194,23 @@ export class DivNode extends ASTFunctionNode {
         if (count === 0) return [];
         const self = this;
         ctx.deferFinalize(registerAutomaticBeams, -5);
-        ctx.beginLoweringGroup(this, {
-            onTemporal(node) {
+        const group = {
+            hasTarget: false,
+            onTemporal(node: TemporalNodeBase) {
+                if (node.visual) group.hasTarget = true;
                 const addon = (node.addon ??= {}) as typeof node.addon & { [DIV_OWNER_KEY]?: DivNode };
                 addon[DIV_ADDON_KEY] = (Number(addon[DIV_ADDON_KEY]) || 0) + count;
                 addon[DIV_OWNER_KEY] = self;
                 node.T.divPow2(count);
             },
-        });
+        };
+        ctx.beginLoweringGroup(this, group);
         return [];
     }
     override loweringExit(ctx: LoweringContext) {
-        if (this.n > 0) ctx.endLoweringGroup(this);
+        if (this.n > 0 && !ctx.endLoweringGroup<LoweringGroup & { hasTarget: boolean }>(this).hasTarget) {
+            ctx.diagnostics.push(new WarningDiagnostic("W_DIV_NO_TARGET", "@div 中没有可减时的可见对象", this.sourceSpan));
+        }
         return [];
     }
 

@@ -57,7 +57,9 @@ export const insertFormattedNewline: StateCommand = ({ state, dispatch }) => ins
             const left = tokens[index - 1];
             if (!left || left.span.start < line.from || left.span.end !== right.span.start) continue;
             if (![left.kind, right.kind].every(kind => kind === "atom" || kind === "operator")) continue;
-            if (/^[/.]+$/.test(next.sliceDoc(right.span.start, right.span.end))) continue;
+            const leftText = next.sliceDoc(left.span.start, left.span.end);
+            const rightText = next.sliceDoc(right.span.start, right.span.end);
+            if (leftText === "(" || rightText === ")" || /^[/.]+$/.test(rightText)) continue;
             changes.push({ from: right.span.start, insert: " " });
         }
         dispatch(changes.length ? state.update(transaction, { changes, sequential: true }) : transaction);

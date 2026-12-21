@@ -131,22 +131,20 @@ export class FoldNode extends ASTFunctionNode {
     /** 参数复用普通 hook，并收敛为单个可见 Temporal 成员 */
     override loweringEnter(ctx: LoweringContext, track: Track) {
         const members: TemporalNodeBase[] = [];
-        // 成员不是外层分组的成员，折叠体才是；否则 voice 的歌词会按下标错位
-        ctx.isolateFromLoweringGroups(() => {
-            for (const content of this.children) {
-                const columns = ctx.trackedEvents(content, new Fraction(), track);
-                const member = columns.length === 1 && columns[0].length === 1 ? columns[0][0] : undefined;
-                if (!member?.visual) {
-                    throw new ErrorDiagnostic(
-                        "E_UP_INVALID_CHILD",
-                        "@{fn} 的每个参数必须恰好产生一个可见元素，且不能换行或包含多声部结构",
-                        content.sourceSpan,
-                        { fn: this.callName },
-                    );
-                }
-                members.push(member);
+        for (const content of this.children) {
+            // 成员不是外层分组的成员，且各成员彼此隔离（避免 {(1} ^ {2)} 跨成员配对）
+            const columns = ctx.isolateFromLoweringGroups(() => ctx.trackedEvents(content, new Fraction(), track));
+            const member = columns.length === 1 && columns[0].length === 1 ? columns[0][0] : undefined;
+            if (!member?.visual) {
+                throw new ErrorDiagnostic(
+                    "E_UP_INVALID_CHILD",
+                    "@{fn} 的每个参数必须恰好产生一个可见元素，且不能换行或包含多声部结构",
+                    content.sourceSpan,
+                    { fn: this.callName },
+                );
             }
-        });
+            members.push(member);
+        }
         return [new FoldTemporal(this, members)];
     }
 

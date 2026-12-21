@@ -84,3 +84,29 @@ test("点击谱面歌词或源码歌词精确定位到对应词元，而非整�
         }
     }
 });
+
+test("括号连音线预览命中整个括号区间，源码导航精确绑定各对起止括号而不误中内部空白", () => {
+    const source = "(1 (2) 3)";
+    const compiled = compileScore(source);
+    assert.deepEqual(compiled.diagnostics, []);
+    const ties = compiled.layout.attachments.filter(a => a.kind === "tie");
+    assert.equal(ties.length, 2);
+    const navigation = createPreviewNavigationMap(compiled);
+
+    // 预览点击各条弧线分别返回对应配对区间 (1 (2) 与 (2) 3)
+    for (const [tie, expected] of [[ties[0], "(1 (2)"], [ties[1], "(2) 3)"]]) {
+        const r = tie.regions[0];
+        const hit = previewHitAt(navigation, r.x + r.w / 2, r.y + r.h / 2, 0);
+        assert.equal(hit?.target.kind, "attachment");
+        assert.equal(source.slice(hit.target.span.start, hit.target.span.end), expected);
+    }
+
+    // 源码侧 0:'(' 与 5:')' 精确指向第一条连音线，3:'(' 与 8:')' 精确指向第二条连音线
+    assert.deepEqual(sourceTargetAt(navigation, 0)?.regions, ties[0].regions);
+    assert.deepEqual(sourceTargetAt(navigation, 5)?.regions, ties[0].regions);
+    assert.deepEqual(sourceTargetAt(navigation, 3)?.regions, ties[1].regions);
+    assert.deepEqual(sourceTargetAt(navigation, 8)?.regions, ties[1].regions);
+    // 括号内部空白（pos 2 与 pos 6）不误中任何连音线
+    assert.equal(sourceTargetAt(navigation, 2), null);
+    assert.equal(sourceTargetAt(navigation, 6), null);
+});

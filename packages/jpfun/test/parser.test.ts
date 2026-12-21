@@ -290,7 +290,7 @@ test("标签不越过所在层的开头向前绑定", () => {
         assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
     }
     deepStrictEqual(compileScore("1 @div({@x}) 2@y @tie(x,y)").diagnostics.map(item => item.code),
-        ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL"]);
+        ["W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL", "W_DIV_NO_TARGET"]);
 });
 
 test("标签名不能以 @ 开头", () => {
@@ -424,7 +424,10 @@ test("标签的 target 指向被标注对象，不随容器改写", () => {
         const labels = labelsOf(parse(source));
         assert(labels.length === 1 && labels[0].label === "a", `${source} must retain its ASTLabelNode in the AST`);
     }
-    assert(parse("1 ^ (2)").content.some(node => node instanceof ASTTextNode), "1 ^ (2) must retain JE bracket text nodes");
+    deepStrictEqual(
+        parse("1 ^\n2 tail").content.map(node => node instanceof ASTTextNode ? "text" : "function"),
+        ["function", "text"],
+    );
 });
 
 test("后缀语法糖包装带标签目标时保留标签，合并重复后缀时更新源码跨度", () => {
