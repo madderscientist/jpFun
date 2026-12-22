@@ -1,12 +1,12 @@
 import { performance } from "node:perf_hooks";
 
-import { defaultFunctions } from "../src/functions/default.js";
-import { createLayoutResources } from "../src/layout/default.js";
-import { layoutDocument } from "../src/layout/engine.js";
-import { lowerScore } from "../src/pipeline.js";
 import { corpus } from "./corpus.js";
 
-/** 整谱 lowering 与排版耗时（毫秒）：`pnpm bench [轮数]` */
+// 动态导入编译产物 dist/，既避开 tsx 的 esbuild keepNames(__name) 注入，也不让无 dist/ 时的 typecheck 失败
+const { defaultFunctions, createLayoutResources, layoutDocument, lowerScore } =
+    await import(new URL("../dist/index.js", import.meta.url).href) as typeof import("../src/index.js");
+
+/** 整谱 lowering 与排版耗时（毫秒，测编译后的 dist/）：`pnpm bench [轮数]` */
 const runs = Number(process.argv[2] ?? 30);
 const context = createLayoutResources(defaultFunctions);
 

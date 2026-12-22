@@ -97,6 +97,6 @@ function translateGeometry(geometry: AttachmentGeometry, dx: number, dy: number,
     return {
         regions: geometry.regions.map(region => shifted(region, dx, dy, line)),
         // attachment 的绘制大多用闭包保存几何，只能代理 painter
-        paint: dx || dy ? painter => geometry.paint(new TranslatingPainter(painter, dx, dy)) : painter => geometry.paint(painter),
+        paint: dx || dy ? painter => geometry.paint(new TranslatingPainter(painter, dx, dy)) : geometry.paint.bind(geometry),
     };
 }

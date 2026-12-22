@@ -25,6 +25,13 @@ function escapeXml(value: string): string {
 
 const DEFAULT_SVG_FONT_ATTR = escapeXml(JIANPU_NUMBER_FONT);
 
+function point(x: number, y: number, transform?: PathTransform): string {
+    if (transform) {
+        x = transform.x + x * transform.scaleX;
+        y = transform.y + y * transform.scaleY;
+    } return `${number(x)} ${number(y)}`;
+}
+
 /**
  * 把结构化路径命令转换为 SVG path data
  * 可选缩放和平移用于直接生成最终坐标
@@ -33,38 +40,19 @@ function pathCommandsToSvg(
     commands: readonly PathCommand[],
     transform?: PathTransform,
 ): string {
-    const parts: string[] = [];
-    const x = transform
-        ? (value: number) => number(transform.x + value * transform.scaleX)
-        : number;
-    const y = transform
-        ? (value: number) => number(transform.y + value * transform.scaleY)
-        : number;
-
-    for (const command of commands) {
-        switch (command.op) {
-            case "M":
-            case "L":
-                parts.push(`${command.op}${x(command.x)} ${y(command.y)}`);
-                break;
-            case "Q":
-                parts.push(`Q${x(command.cx)} ${y(command.cy)} ${x(command.x)} ${y(command.y)}`);
-                break;
-            case "C":
-                parts.push(
-                    `C${x(command.cx1)} ${y(command.cy1)} `
-                    + `${x(command.cx2)} ${y(command.cy2)} `
-                    + `${x(command.x)} ${y(command.y)}`,
-                );
-                break;
-            case "Z":
-                parts.push("Z");
-                break;
-            default:
-                command satisfies never;
+    const parts = new Array<string>(commands.length);
+    for (let i = 0; i < commands.length; i++) {
+        const command = commands[i];
+        let segment: string = command.op;
+        if (command.op === "Q") {
+            segment += point(command.cx, command.cy, transform) + " ";
+        } else if (command.op === "C") {
+            segment += point(command.cx1, command.cy1, transform) + " ";
+            segment += point(command.cx2, command.cy2, transform) + " ";
         }
+        if (command.op !== "Z") segment += point(command.x, command.y, transform);
+        parts[i] = segment;
     }
-
     return parts.join(" ");
 }
 

@@ -36,7 +36,10 @@ test("horizontalOnly 保留横向约束与子域尺寸，横排后同步复合�
         const probe: LayoutAttachment = {
             layer: "foreground",
             prepareHorizontal(_lines, { hostOf }) { prepared++; hostOf(first).springConfig.alpha_R! *= 0.5; },
-            reads: lines => [lines[0]],
+            reads(lines) {
+                assert(!horizontalOnly, "仅横排时不应读取正文附件的纵向依赖");
+                return [lines[0]];
+            },
             createGeometry() { docMeasured++; return { regions: [], paint() {} }; },
         };
         lowered.attachments.push(probe);
