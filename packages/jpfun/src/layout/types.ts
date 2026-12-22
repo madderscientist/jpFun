@@ -150,6 +150,7 @@ export interface LayoutPrepareContext extends LayoutContext {
     /**
      * 按正文规则排版复合体内部的子域，返回排好的刚性块（node 是 owner），复合体把它作为成员放置并绘制它的成员。
      * columns 非空，外层是先后、内层是同列的声部，成员位于 root 的 Track 树上；块的 members 与 columns.flat() 一一对应。
+     * 块高包含端点留白。getLayoutBounds(block, true) 的上下沿只计入成员内容和块内已测附件的占用。
      * 候选附件是 attachments 里没有端点的内容附件与端点全在成员上的关系附件：横向约束在块内执行，读到的一切都在块内的在块内定尺寸，其余交给外层
      */
     layoutSubdomain(
@@ -182,10 +183,10 @@ export interface AttachmentLayoutContext extends LayoutContext {
     /** 声部的谱身上下沿，见 Notation.staffExtent；undefined 时调用方按简谱的单行字身估计。谱身可能由记谱法附件画出，要在任何记谱法下读它，reads 须跨出那个附件的框架（如连谱号读各分部，小节号读整行） */
     staffExtent(track: Track): Readonly<Extent> | undefined;
     /**
-     * 范围内已定占用的上下沿，什么也没有时为 undefined；给出 track 时只看它所在的行（缺省 endPoints 跨行延续落到无自身主体的容器行时按其子树查）。避让型附件用它排到已有内容之外
+     * 范围内的上下沿，什么也没有时为 undefined。给出 track 时只看它所在的行（缺省 endPoints 跨行延续落到无自身主体的容器行时按其子树查）。
      *
      * 范围是两端点之间的闭区间列（端点沿 foldedInto 上溯到本域的列，跨行时截取本行部分；记谱法不给主体的端点没有列，范围为空），或与全局 x 区间 { left, right } 相交；省略表示整行。
-     * 附件只看得见此前测量的：内层框架的与同一框架里先登记的
+     * 纵向取主体内容和此前已测附件的占用，重测沿用初测时的范围
      */
     getRangeExtents(range?: LayoutRange | { left: number; right: number }, track?: Track): Readonly<Extent> | undefined;
     /** 附件在这一行的区域，不在这一行或记谱法不画时为 undefined；须在 reads 里声明，保证它先测量且在框架之内 */
@@ -315,7 +316,7 @@ export interface LayoutDecorationSpace {
 export interface AttachmentGeometry {
     /** 绘制与命中的真实边界；同时是外接盒和缺省的占用 */
     readonly regions: readonly LayoutRegion[];
-    /** 可选的占用：撑开框架、给之后测量的附件避让，横向区间也决定居中分组是否让位；缺省时直接使用 regions */
+    /** 撑开框架、供后续附件避让的矩形，横向区间也决定居中分组是否让位。缺省用 regions，空数组表示不占位 */
     readonly occupancy?: readonly LayoutRegion[];
     /** 排版结果持有它，只应持有几何：生成它的作用域里不要有捕获 context 的闭包 */
     paint(painter: Painter): void;
@@ -324,7 +325,7 @@ export interface AttachmentGeometry {
 /**
  * reads 的一项，决定附件在哪些谱面行上各有一段、各段的框架与锚：
  * - 节点：它所在的行；可见节点是锚
- * - LineView：这一整行，框架是整棵 Track 树，最后测量
+ * - LineView：本谱面行全部在场的轨和谱表。单视觉行按登记顺序测量，调用 regionsOf(other) 时须把 other 也列入读集
  * - 附件：它在各行的几何，先于读者测量；读图不能有环，本轮不画的附件不是读项
  * - { line, track }：这一行的行结构（见 lineSpan），依托 track 所在的行，横向锚定；line 可以是没有视图的省略尾行
  * - { line, track, through: true }：贯穿 track 所在的行（如谱表）：缺席的声部因此在场，两轴都锚定

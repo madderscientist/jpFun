@@ -11,7 +11,6 @@ import type {
     LayoutHost,
     LayoutPoint,
     LayoutContext,
-    LineView,
     Rect,
 } from "../../layout/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -20,36 +19,6 @@ import type {
     PlaybackRelation,
     PlaybackRelationContext,
 } from "../../playback/types.js";
-import type { Track } from "../../lowering/track.js";
-
-/** 轨所在的行在本行延续段的基线上沿：有实高自身主体时只避让主体（同层连音线允许重叠），否则缓存子树/空行相对行轴的上沿 */
-function hostsTop(context: AttachmentLayoutContext, track: Track, span: { readonly left: number; readonly right: number }) {
-    const view = context.lines[context.line];
-    // 相对行轴的上沿不随放置与平移变化，本轮各行各算一次
-    const known = context.scratch(hostsTop, () => new Map<LineView, Map<Track, number>>());
-    let tops = known.get(view);
-    if (!tops) {
-        known.set(view, tops = new Map());
-        for (const [lane, run] of view.trackRuns) {
-            const key = context.rowOf(lane);
-            let top = tops.get(key) ?? Infinity;
-            for (const host of run) {
-                const bounds = getLayoutBounds(host);
-                if (bounds.h <= 0) continue;
-                top = Math.min(top, bounds.y - host.box.y - host.box.visualAxis);
-            }
-            if (top < Infinity) tops.set(key, top);
-        }
-    }
-    const key = context.rowOf(track);
-    const axis = context.getVisualAxis(track);
-    let top = tops.get(key);
-    if (top === undefined) {
-        const extent = context.getRangeExtents(span, track)?.top;
-        tops.set(key, top = extent === undefined ? 0 : extent - axis);
-    }
-    return axis + top;
-}
 
 /** lowering 时标记连音线端点，播放只索引它们 */
 const TIE_ENDPOINT = Symbol("tie.endpoint");
@@ -102,7 +71,7 @@ export class TieNode extends ASTFunctionNode {
   - 括号不穿越 \`@grace\`（\`<\`/\`>\`）、\`@up\`/\`@down\`（\`^\`/\`_\`）隔离域及不同音轨/声部；这类跨成员或跨声部连线请使用 \`@标签\` + \`@tie(a, b)\`
 - **额外位置参数**：端点标签，按顺序连接；不足两个时向前查找最近的可标记对象，包括增时线
 
-跨行时自动拆成多段。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
+跨行时首尾段接在端点上，中间行的横线依次排在已有内容上方。同轨同音且时间连续的音段建立播放连接：未另加修饰的后继音段并入前段共同展开（如 \`1 ^ $tr 1 @tie()\` 全程颤音），带独立修饰的后继音段从自身起点生效（如 \`1 1 ^ $tr @tie()\` 从第二拍开始颤音）。涉及增时线的连接仅绘制，不合并播放音符。`,
         extraArgs: "label" as const,
         args: [{
             name: "height",
@@ -178,7 +147,7 @@ interface TieSegment extends Rect {
 }
 
 /**
- * 端点上方的纯留白：实现 tie 的避让效果，且 box 会忽略纯留白
+ * 端点上方的纯留白供复合体排列成员、计算轨距和行高。弧线接端口，后续附件避让实际弧线
  * 横排前跨度未知，按参考跨度估算弧线经过主体边缘时的高度；同一端点上的各条连音线共用一份，取最高
  */
 function reserveTieClearance(host: LayoutHost, peak: number) {
@@ -314,6 +283,9 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private createSegments(context: AttachmentLayoutContext, arcs: readonly number[], lines: readonly number[], ports: readonly LayoutPoint[]) {
         const { line } = context;
         const segments: TieSegment[] = [];
+        const height = this.height > 0 ? this.height : this.size * CROSS_LINE_HEIGHT_RATIO;
+        // 多端点连音线可能折返。本次生成的各段随整条线一起登记，先记下它们的上沿。
+        let top = Infinity;
         for (const i of arcs) {
             // 标签书写顺序不保证时间顺序，先按谱面行升序规范化
             const [a, b] = lines[i - 1] > lines[i] ? [i, i - 1] : [i - 1, i];
@@ -321,24 +293,25 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
             const endNode = this.endPoints[b];
             const first = lines[a], last = lines[b];
 
+            let segment: TieSegment;
             if (first === last) {
-                segments.push(this.arcSegment(ports[a], ports[b]));
-                continue;
-            }
-
-            const height = this.height > 0 ? this.height : this.size * CROSS_LINE_HEIGHT_RATIO;
-            if (line === first) {
+                segment = this.arcSegment(ports[a], ports[b]);
+            } else if (line === first) {
                 // 首行先起弧，再沿水平段延伸到当前谱面行最右侧
-                segments.push(this.openingSegment(ports[a], context.lineSpan(line, startNode.track).right, height));
+                segment = this.openingSegment(ports[a], context.lineSpan(line, startNode.track).right, height);
             } else if (line === last) {
                 // 跳过声部名、大括号等位于端点列之前的系统前缀，再落弧到终点
-                segments.push(this.closingSegment(context.lineSpan(line, endNode.track).left, ports[b], height));
+                segment = this.closingSegment(context.lineSpan(line, endNode.track).left, ports[b], height);
             } else {
-                // 中间行可能没有任何可见对象，仍然在起点轨的行上补一段水平线；极矮高度也不让带身扎进下方内容
+                // 中段让开跨度内已排好的内容，极矮的弧也给两条横带之间留出一个线宽。
                 const track = startNode.track;
                 const span = context.lineSpan(line, track);
-                segments.push(this.horizontalSegment(span.left, span.right, hostsTop(context, track, span) - Math.max(height, this.thickness)));
+                const above = context.getRangeExtents(span)?.top ?? context.getVisualAxis(track);
+                const y = Math.min(top, above) - Math.max(height, 2 * this.thickness);
+                segment = this.horizontalSegment(span.left, span.right, y);
             }
+            segments.push(segment);
+            if (segment.w > 0) top = Math.min(top, segment.y);
         }
         return segments;
     }

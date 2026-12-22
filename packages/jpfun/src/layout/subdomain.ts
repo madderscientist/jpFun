@@ -1,7 +1,7 @@
 import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { Track } from "../lowering/track.js";
 import type { LoweringAttachment } from "../lowering/types.js";
-import { createHost, placeHost } from "./host.js";
+import { createHost, placeHost, settleBox } from "./host.js";
 import { prepareHorizontalLine, type HorizontalWindow } from "./horizontal.js";
 import type { createMeasurement } from "./measure.js";
 import type { BoundNotation } from "./notation.js";
@@ -23,8 +23,6 @@ export function createSubdomains(
     prepare: (host: LayoutHost, inColumn: boolean) => number,
     solver?: HorizontalSolver,
 ) {
-    const { sameRowOf } = notation;
-
     return function layout(
         context: LayoutPrepareContext,
         owner: TemporalNodeBase,
@@ -34,7 +32,7 @@ export function createSubdomains(
     ): LayoutHost {
         const members = columns.flat();
         const window: HorizontalWindow = {};
-        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), sameRowOf, window, true);
+        const line = prepareHorizontalLine(columns, context.lineOf(members[0].node), notation.rowOf, window, true);
         const { view } = line;
         for (const member of members) prepare(member, true);
         // 块是子域的版心，块内的布局位置就是成员的位置
@@ -60,10 +58,12 @@ export function createSubdomains(
         // 成员先落在行轴上，再沿 root 的 Track 树求轴并给附件定尺寸
         for (const member of members) placeHost(member, 0);
         block.box.w = right - left;
-        const { axes, height } = size().solutions[view.index];
+        const { solutions, blockContent } = size();
+        const { axes, height } = solutions[view.index];
         block.box.h = height;
         block.box.visualAxis = axes.get(root)!;
         block.members = members.map(host => ({ host, x: host.box.x, y: axes.get(host.node.track)! - host.box.visualAxis }));
+        settleBox(block, blockContent);
         return block;
     };
 }

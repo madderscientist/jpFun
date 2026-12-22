@@ -306,6 +306,16 @@ test("五线谱主体不画减时线与附点，节点上的修饰不变；端�
     }
 });
 
+test("倚音连到休止时，房子只避让先画的弧线", () => {
+    const house = "@volta(x,y,1)", tie = "@tie(x,y,height=2.1em)";
+    const [plain, early, late] = [house, `${house} ${tie}`, `${tie} ${house}`].map(marks => {
+        const { hosts, attachments } = compile(`@grace(1,6'@x) @grace(3,0@y) ${marks}`).layout;
+        const { y, visualAxis } = hosts[0].box;
+        return attachments.find(a => a.kind === "volta")!.regions[0].y - y - visualAxis;
+    });
+    ok(Math.abs(early - plain) < 1e-6 && late < plain);
+});
+
 test("倚音块内与连音外的框照常绘制", () => {
     for (const source of ["@grace(1, {@box(2, padding=2px)})", "@box(@tuplet({1/ 2/ 3/}, 2))"]) {
         ok(compile(source).layout.attachments.some(attachment => attachment.kind === "box" && attachment.regions.length), source);
@@ -478,32 +488,30 @@ test("叠谱时逆序多端点的连音线中间行在本部之内测量，谱�
     }
 });
 
-test("叠谱的谱身只给声明了谱表或整行的读者，过早读取报错而不是首测与重测各看到一种", () => {
-    for (const source of ["@adjust(1,dx=0.0001px) 2", "@stack(1,2) 3"]) for (const declared of [false, true]) {
+test("读整行的附件及其读者都等叠谱定位，首测与重测的谱身相对高度一致", () => {
+    for (const [source, calls] of [["@adjust(1,dx=0.0001px) 2", 4], ["@stack(1,2) 3", 2]] as const) {
         const ys: number[] = [];
-        const run = () => compileScore(source, {
+        const run = (whole: boolean) => compileScore(source, {
             notation: (lowering, context) => {
                 const base = staffOverJianpu(lowering, context);
                 const nodes = lowering.columns.flat();
                 const probe: LayoutAttachment = {
                     layer: "foreground",
-                    reads: lines => declared ? [...nodes, lines[0]] : nodes,
-                    createGeometry: context => {
+                    reads: lines => whole ? [...nodes, lines[0]] : nodes,
+                    createGeometry(ctx) {
                         const track = nodes[0].track;
-                        const top = context.staffExtent(track)?.top ?? NaN;
-                        // 首测以框架轴为 0，重测在最终坐标里：比相对声部轴的高度
-                        ys.push(top - context.getVisualAxis(track));
-                        return { regions: [{ x: context.hostOf(nodes[0]).box.x, y: top - 2, w: 1, h: 1 }], paint() {} };
+                        ys.push(ctx.staffExtent(track)!.top - ctx.getVisualAxis(track));
+                        return { regions: [], paint() {} };
                     },
                 };
-                return { ...base, attachments: [probe] };
+                // reader 登记在前，显式依赖会提前 probe
+                const reader: LayoutAttachment = { ...probe, reads: () => [...nodes, probe] };
+                return { ...base, attachments: [reader], overlays: [...base.overlays!, probe] };
             },
         });
-        if (!declared) throws(run, /before its staff is measured|outside its declared reads/, source);
-        else {
-            run();
-            ok(ys.length > 0 && ys.every(y => Number.isFinite(y) && Math.abs(y - ys[0]) < 1e-6), `${source} ${ys.join(" ")}`);
-        }
+        throws(() => run(false), /before its staff is measured|outside its declared reads/, source);
+        run(true);
+        ok(ys.length === calls && ys.every(y => Math.abs(y - ys[0]) < 1e-6), source);
     }
 });
 

@@ -190,9 +190,13 @@ function prepareGrace(self: LayoutHost<Engraved>, grace: GraceTemporal, space: n
 
     const { w: width, h: height, visualAxis } = block.box;
     const blockTop = -visualAxis;
+    const content = getLayoutBounds(block, true);
     const { y, h } = getLayoutBounds(host, true);
-    const top = Math.min(y - host.box.visualAxis, blockTop);
-    const bottom = Math.max(y + h - host.box.visualAxis, blockTop + height);
+    const top = Math.min(y - host.box.visualAxis, blockTop + content.y);
+    const bottom = Math.max(y + h - host.box.visualAxis, blockTop + content.y + content.h);
+    // 块的中线和完整占位由子域决定，外盒的内容只包住实际排出的部分。
+    if (blockTop < top) reserveHost(self, { top: visualAxis });
+    if (blockTop + height > bottom) reserveHost(self, { bottom: blockTop + height });
     const hostX = host.box.x + (pre ? width + gap : 0);
     const blockX = pre ? 0 : hostWidth + gap;
     const { box } = self;

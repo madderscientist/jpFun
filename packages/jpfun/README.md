@@ -46,7 +46,7 @@ const svgPages = renderLayoutPagesToSvg(compiled.layout);
 const playback = compilePlayback(compiled.lowering);
 
 // Collect diagnostics from both score compilation and playback planning
-const diagnostics = [...compiled.diagnostics, ...playback.diagnostics];
+const diagnostics = [...compiled.layout.diagnostics, ...playback.diagnostics];
 ```
 
 For playback or MIDI export without typesetting:

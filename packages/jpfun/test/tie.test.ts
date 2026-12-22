@@ -281,6 +281,16 @@ test("跨轨连音线在两轨的公共框架里测量，不撑开两条轨之�
     assert(tied.top - plain.top > 40, "a cross-track tie must still reserve its own height above the upper track");
 });
 
+test("跨行中段从前一条线的上沿抬高指定弧高，折返时也一样", () => {
+    const notes = "@set(tie.height=8px) 1@a 2@b @br() 3 -@f 4 @br() 1@c 2@d";
+    for (const marks of ["@tie(a,c) @tie(b,d)", "@tie(a,c,b)", "@tie(f,d,a)", "@ottava(a,c,1) @tie(a,c)"]) {
+        const { hosts, lineOf, attachments } = layoutOf(`${notes} ${marks}`);
+        const bands = attachments.flatMap(a => a.regions.filter(r => r.line === 1));
+        assert(bands.length === 2 && nearly(bands[0].y - bands[1].y, 8), marks);
+        if (attachments[0].kind === "tie") assert(nearly(hosts.find(h => lineOf(h.node) === 1)!.box.y - bands[0].y, 8), marks);
+    }
+});
+
 test("跨越空谱面行的连音线只占自己的带宽", () => {
     // 空行没有主体可以让出下半截，此时整段弧带就是它自己的全部占用
     const middle = layoutOf(`@set(br.gap=0px) 1@a @br() @br() @br() 2@b @tie(a,b)`).attachments[0].regions
@@ -296,7 +306,7 @@ test("跨越空谱面行的连音线只占自己的带宽", () => {
     assert(band.y + band.h <= note.box.y + 1e-6, "the continuation must hang above the middle system's content");
 });
 
-test("跨行连音线经过无自身主体的多声部或叠排中间行时贴在子树顶部，不撑出空槽也不互相堆高", () => {
+test("跨行连音线经过无自身主体的多声部或叠排中间行时排在子树和先画的附件之上", () => {
     const tieOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
         layout.attachments.find(a => a.kind === "tie")!.regions.find(r => r.line === line)!;
     const notesOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
@@ -318,14 +328,15 @@ test("跨行连音线经过无自身主体的多声部或叠排中间行时贴�
     const nestedTied = relAxes(`@voices(@voice(1@a),@voice(2)) @br() @voices(@voice(@voices(@voice(4),@voice(5))),@voice(3)) @br() @voices(@voice(6@b),@voice(7)) @tie(a,b)`, 1);
     assert(nestedPlain.length === nestedTied.length && nestedPlain.every((y, i) => nearly(y, nestedTied[i])), "嵌套无名占位不应推离声部轴");
 
-    // 多条跨行连音线共用基线；纯前缀行不压连谱号；兄弟声部组连谱号与极矮弧高 / 八度号均不穿线
-    for (const source of [
-        `@page(width=250px,height=110px,top=10px,bottom=10px,left=10px,right=10px)\n1@a 2@c @br() @br() 3@d 4@b @tie(a,b) @tie(c,d)`,
-        `1@a 2@c @br() @voices(@voice(4),@voice(5)) @br() 3@d 4@b @tie(a,b) @tie(c,d)`,
-    ]) {
-        const layout = layoutOf(source);
-        const [t1, t2] = layout.attachments.filter(a => a.kind === "tie").map(a => a.regions.find(r => r.line === 1)!);
-        assert(layout.pages.length === 1 && nearly(t1.y, t2.y), "同行多条连音线应共用基线且不额外分页");
+    // 空行也给每条延续线留位，放不下时正常分页
+    for (const [source, pages] of [
+        ["@page(width=250px,height=110px,top=10px,bottom=10px,left=10px,right=10px) 1@a 2@c @br() @br() 3@d 4@b", 2],
+        ["1@a 2@c @br() @voices(@voice(4),@voice(5)) @br() 3@d 4@b", 1],
+    ] as const) {
+        const layout = layoutOf(`${source} @tie(a,b) @tie(c,d)`);
+        const [first, second] = layout.attachments.filter(a => a.kind === "tie").map(a => a.regions.find(r => r.line === 1)!);
+        assert(second.y + second.h < first.y, "同一中间行能看见两条独立的延续线");
+        strictEqual(layout.pages.length, pages);
     }
     const prefixOnly = layoutOf(`1@a @br() @voices(@voice({}),@voice({})) @br() 2@b @tie(a,b)`);
     const prefixTie = tieOn(prefixOnly), brace = prefixOnly.attachments.find(a => a.kind === "voices")!.regions.find(r => r.line === 1)!;

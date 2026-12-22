@@ -221,12 +221,13 @@ test("跨谱面行时逐行补满，只有真正的首尾下折", () => {
         `换行断点处不下折，竖线只应有首末两条，实际 ${vertical.length}`);
 
     // 中间整行空白时没有主体可参照，仍要补上这一段；后声明的房子在这一行也排在外层
-    const [inner, outer] = layoutOf(`1@a @br() @br() 2@b @volta(a,b,1) @volta(a,b,1)`).attachments;
+    const [inner, outer] = layoutOf("1@a @br() @br() @adjust(2@b,dy=1px) | @volta(a,b,1,open=b) @volta(a,b,1,open=b)").attachments;
     assert(inner.regions.length === 3 && outer.regions.length === 3, "空白行也要补一段");
     assert(inner.regions[1].w > inner.regions[0].w && inner.regions[1].w > inner.regions[2].w,
         "空白中间行仍应回退到完整内容区宽度");
-    assert(outer.regions[1].y + outer.regions[1].h <= inner.regions[1].y + 1e-6,
-        "the later house must clear the earlier house on a line without hosts");
+    for (const i of [1, 2]) {
+        assert(outer.regions[i].y + outer.regions[i].h <= inner.regions[i].y + 1e-6, "空行和重测的开放尾段都要让开前一条线");
+    }
 
     // 跨轨的连音线在中间行只挂在一行上，先写的它在这一行与房子按书写顺序避让
     const crossing = layoutOf(`1@a @br() 3@x 4@y @br() @stack(5,6@b) @tie(a,b,height=18px) @volta(x,y,1)`).attachments;

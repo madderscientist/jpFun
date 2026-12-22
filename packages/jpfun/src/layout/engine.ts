@@ -66,7 +66,7 @@ export function layoutDocument(
         scratch,
     };
     const notation = bindNotation(result, query, options.notation);
-    const { hostPainter, rowOf, sameRowOf } = notation;
+    const { hostPainter, rowOf } = notation;
     /** 声明了后置平移的主体 */
     const displaced: LayoutHost[] = [];
     /** 记谱法不给主体的节点的主体 */
@@ -110,7 +110,7 @@ export function layoutDocument(
     if (absent.length) for (const [i, columns] of lineColumns.entries()) lineColumns[i] = columns.map(column => column.filter(placed)).filter(column => column.length);
     for (const host of absent) measurement.prepareHost(host, context);
     const window: HorizontalWindow = {};
-    const horizontal = lineColumns.map((columns, index) => prepareHorizontalLine(columns, index, sameRowOf, window));
+    const horizontal = lineColumns.map((columns, index) => prepareHorizontalLine(columns, index, rowOf, window));
     const views = horizontal.map(line => line.view);
     const lineHosts: LayoutHost[][] = [];
     const visible: LayoutHost[] = [];

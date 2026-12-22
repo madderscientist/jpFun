@@ -194,62 +194,25 @@ test("缺席的轨落在这一行代表它的行上：跨行附件经过声部�
     assert(tie.y + tie.h <= getLayoutBounds(three).y + 1e-6, "中间行的水平段避让这一行在场的主体");
 });
 
-test("互相读取的附件报错", () => {
-    const lowered = lower("1");
-    const [host] = lowered.columns.flat();
-    const reading = (other: () => LayoutAttachment): LayoutAttachment => ({
-        layer: "foreground",
-        reads: () => [host, other()],
-        createGeometry: () => ({ regions: [{ x: 0, y: 0, w: 1, h: 1 }], paint() {} }),
-    });
-    const a: LayoutAttachment = reading(() => b);
-    const b: LayoutAttachment = reading(() => a);
-    lowered.attachments.push(a, b);
-    throws(() => layoutDocument(lowered, layoutContext), /read each other/);
-});
-
-test("读项按身份判别：附件自带的数字 line 字段不被当作行结构", () => {
-    const lowered = lower("1");
-    const [host] = lowered.columns.flat();
-    const dot: LayoutAttachment & { line: number } = {
-        layer: "foreground",
-        line: 0,
-        endPoints: [host],
-        createGeometry: () => ({ regions: [{ x: 11, y: 0, w: 1, h: 1 }], paint() {} }),
-    };
-    const copy: LayoutAttachment = {
-        layer: "foreground",
-        reads: () => [dot],
-        createGeometry: context => ({ regions: [{ x: context.regionsOf(dot)![0].x, y: 0, w: 1, h: 1 }], paint() {} }),
-    };
-    // 读者先登记：只有认出读的是附件，它才会等这个附件先测
-    lowered.attachments.push(copy, dot);
-    const [right, left] = layoutDocument(lowered, layoutContext).attachments.slice(-2).map(item => item.regions[0].x);
-    deepStrictEqual(right, left);
-});
-
-test("子域只看得见本域与内层的附件：兄弟子域的附件不在视野里，声明读取后归外层", () => {
-    const source = "@grace(1,{2}) @grace(3,{4})";
-    const run = (declare: boolean) => {
-        const lowered = lower(source);
-        const [two, four] = lowered.columns.flat().filter(node => node instanceof GraceTemporal).map(grace => (grace as GraceTemporal).graces[0]);
+test("兄弟子域无论先后都要声明依赖，声明后读者归外层", () => {
+    for (const reverse of [false, true]) {
+        const lowered = lower("@grace(1,2) @grace(3,{4 5})");
+        const blocks = lowered.columns.flat().filter(node => node instanceof GraceTemporal);
+        const [from, to] = reverse ? blocks.reverse() : blocks;
         const dot: LayoutAttachment = {
-            layer: "foreground",
-            endPoints: [two],
-            createGeometry: context => ({ regions: [{ x: context.hostOf(two).box.x, y: 0, w: 1, h: 1 }], paint() {} }),
+            layer: "foreground", endPoints: from.graces,
+            createGeometry: ctx => ({ regions: [getLayoutBounds(ctx.hostOf(from.graces[0]))], paint() {} }),
         };
         const copy: LayoutAttachment = {
-            layer: "foreground",
-            endPoints: [four],
-            reads: declare ? () => [four, dot] : undefined,
-            createGeometry: context => ({ regions: [{ x: context.regionsOf(dot)?.[0].x ?? NaN, y: 0, w: 1, h: 1 }], paint() {} }),
+            layer: "foreground", endPoints: to.graces,
+            createGeometry: ctx => ({ regions: ctx.regionsOf(dot)!, paint() {} }),
         };
         lowered.attachments.push(dot, copy);
-        return layoutDocument(lowered, layoutContext).attachments.slice(-2).map(item => item.regions[0].x);
-    };
-    throws(() => run(false), /outside/);
-    const [left, right] = run(true);
-    deepStrictEqual(right, left);
+        throws(() => layoutDocument(lowered, layoutContext), /outside its frame/);
+        copy.reads = () => [...to.graces, dot];
+        const [original, copied] = layoutDocument(lowered, layoutContext).attachments.slice(-2);
+        deepStrictEqual(copied.regions, original.regions);
+    }
 });
 
 test("派生几何跟随它读到的内容：平移只施加一次，括线包住作用域内平移过的内容，跨行关系不改变行内避让", () => {
@@ -283,22 +246,37 @@ test("派生几何跟随它读到的内容：平移只施加一次，括线包�
         "the hairpin keeps its place regardless of the cross-row tie's offset");
 });
 
-test("local endpoint attachments participate in subsequent range avoidance", () => {
-    for (const first of ["@dyn(a,b,24)", "@tie(a,b)"]) {
-        for (const wrap of [(body: string) => body, (body: string) => `@grace(1,{${body}})`]) {
-            const source = wrap(`2@a 3@b ${first} @dyn(a,b,24)`);
-            const result = layoutOf(source);
-            const before = result.attachments.find(attachment => attachment.sourceSpan?.start === source.indexOf(first));
-            const after = result.attachments.find(attachment => attachment.sourceSpan?.start === source.lastIndexOf("@dyn"));
-            assert(before && after && before !== after, "expected two distinct endpoint attachments");
-            assert(after.regions[0].y + after.regions[0].h <= before.regions[0].y,
-                `a later dynamic must clear the preceding relation in both document and local ranges: ${source}`);
-        }
+test("房子、八度号与力度只避让先写的连音线", () => {
+    const tie = "@tie(x,y,height=2.1em)", house = "@volta(x,y,1)";
+    for (const [notes, mark] of [
+        ["| 1@x 2@y", house],
+        ["| @adjust(1@x,dx=1px) 2@y", "@ottava(x,y,1)"],
+        ["| 1@x 2@y", "@dyn(x,y,24)"],
+        ["@down(1@x,3) @down(2@y,4)", house],
+        ["@down(@slide(1@x),3) 2@y 4", house],
+        ["@grace(1,2@x) @grace(3,4@y)", house],
+        ["@grace(1,5&2@x) @grace(3,6&4@y)", house],
+    ]) {
+        const measure = (suffix: string) => {
+            const { hosts, attachments } = layoutOf(`${notes} ${suffix} |||`);
+            const note = hosts.find(host => !host.node.T.isZero())!;
+            const axis = note.box.y + note.box.visualAxis;
+            const [first, second] = attachments.filter(a => a.kind !== "slide").map(a => axis - a.regions[0].y);
+            return { first, second, pad: getLayoutBounds(note, true).y - getLayoutBounds(note).y };
+        };
+        const early = measure(`${mark} ${tie}`), late = measure(`${tie} ${mark}`);
+        assert(nearly(early.first, measure(mark).first) && late.second > late.first, `${notes} ${mark}`);
+        assert(nearly(early.second, late.first) && early.pad > 0 && nearly(early.pad, late.pad), notes);
     }
 });
 
-test("endpoint occupancy remains isolated between compressed local sequences", () => {
-    const group = "@grace(1,{2@a 3@b @tie(a,b) @dyn(a,b,24) @dyn(a,b,24)})";
+test("正文和倚音里的力度逐条避让，独立的倚音块各自计算占用", () => {
+    const notes = "2@a 3@b @tie(a,b) @dyn(a,b,24) @dyn(a,b,24)";
+    const group = `@grace(1,{${notes}})`;
+    for (const source of [notes, group]) {
+        const [tie, first, second] = layoutOf(source).attachments.map(a => a.regions[0]);
+        assert(first.y + first.h <= tie.y && second.y + second.h <= first.y, source);
+    }
     assert(nearly(layoutOf(group).bounds.h, layoutOf(Array(30).fill(group).join(" ")).bounds.h),
         "endpoint attachment buckets must not leak into adjacent grace groups under compression");
 });
@@ -742,19 +720,21 @@ test("附件依赖：互相读取或读取后测的附件抛错，声明后按�
         lowering.attachments.push(a, b);
         throws(() => layoutDocument(lowering, layoutContext), /read each other/);
     }
-    for (const declared of [false, true]) {
+    for (const wholeLine of [false, true]) {
         const lowering = lower("1@a 2@b @tie(a,b)");
-        const node = lowering.columns.flat().find(item => item.visual)!;
-        const tie = lowering.attachments.filter(isLayoutAttachment).find(attachment => attachment.kind === "tie")!;
+        const tie = lowering.attachments.find(isLayoutAttachment)!;
+        Object.assign(tie, { line: 0 }); // 带 line 字段的附件仍按身份解析
         const proxy: LayoutAttachment = {
-            kind: "proxy", layer: "foreground", reads: () => declared ? [tie] : [node],
+            layer: "foreground",
+            reads: lines => [wholeLine ? lines[0] : tie.endPoints![0]],
             createGeometry: context => ({ regions: context.regionsOf(tie)!, paint() {} }),
         };
         lowering.attachments.unshift(proxy);
-        if (declared) {
-            const layout = layoutDocument(lowering, layoutContext);
-            deepStrictEqual(layout.attachments.find(attachment => attachment.kind === "proxy")!.regions, layout.attachments.find(attachment => attachment.kind === "tie")!.regions);
-        } else throws(() => layoutDocument(lowering, layoutContext), /declare it in reads/);
+        const run = () => layoutDocument(lowering, layoutContext);
+        throws(run, /declare it in reads/);
+        proxy.reads = lines => wholeLine ? [lines[0], tie] : [tie];
+        const [copy, original] = run().attachments;
+        deepStrictEqual(copy.regions, original.regions);
     }
 
     const lowering = lower("1 @br() 2");
@@ -762,7 +742,7 @@ test("附件依赖：互相读取或读取后测的附件抛错，声明后按�
     let whole: [number | undefined, number] | undefined;
     const high: LayoutAttachment = {
         kind: "high", layer: "foreground", reads: () => [nodes[0]],
-        createGeometry: context => ({ regions: [{ x: 5, y: context.hostOf(nodes[0]).box.y - 100, w: 5, h: 5 }], paint() {} }),
+        createGeometry: context => ({ regions: [], occupancy: [{ x: 5, y: context.hostOf(nodes[0]).box.y - 100, w: 5, h: 5 }], paint() {} }),
     };
     const probe: LayoutAttachment = {
         kind: "probe", layer: "foreground", reads: () => [nodes[0], high],
@@ -770,7 +750,7 @@ test("附件依赖：互相读取或读取后测的附件抛错，声明后按�
     };
     lowering.attachments.push(high, probe);
     layoutDocument(lowering, layoutContext);
-    assert(whole !== undefined && nearly(whole[0]!, whole[1] - 100), "省略范围的查询要看到版心外的占用");
+    assert(whole !== undefined && nearly(whole[0]!, whole[1] - 100), "整行查询要计入版心外单独申报的占用");
 });
 
 test("行结构取自定尺寸时的主体：空槽从所在分组开始", () => {
@@ -865,22 +845,6 @@ test("省略的尾行上的控制事件没有视图，读到它的附件在那�
     const probe: LayoutAttachment = { layer: "foreground", endPoints: [lowered.columns.flat().at(-1)!], createGeometry: () => ({ regions: [], paint() {} }) };
     lowered.attachments.push(probe);
     layoutDocument(lowered, layoutContext);
-});
-
-test("不同块里的附件互读而不声明时，不论块的先后都报错", () => {
-    const run = (source: string, pick: (graces: TemporalNodeBase[]) => [TemporalNodeBase[], TemporalNodeBase[]]) => {
-        const notation: NotationFactory = lowering => {
-            const graces = lowering.columns.flat().filter(node => node instanceof GraceTemporal).flatMap(node => [...(node as GraceTemporal).graces]);
-            const [first, second] = pick(graces);
-            const A: LayoutAttachment = { kind: "A", layer: "foreground", endPoints: first, createGeometry: () => ({ regions: [{ x: 1, y: 0, w: 1, h: 1 }], paint() {} }) };
-            const B: LayoutAttachment = { kind: "B", layer: "foreground", endPoints: second, createGeometry: context => ({ regions: [...context.regionsOf(A) ?? []], paint() {} }) };
-            return { attachments: [A, B] };
-        };
-        const lowered = lower(source);
-        return () => layoutDocument(lowered, layoutContext, { notation });
-    };
-    throws(run("@grace(1,{2}) @grace(3,{4})", ([a, b]) => [[a], [b]]), /outside its frame/);
-    throws(run("@grace(1,{4 5}) @grace(3,{2})", ([four, five, two]) => [[two], [four, five]]), /outside its frame/);
 });
 
 test("排版结果的空几何不跨轮共享", () => {

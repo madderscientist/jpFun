@@ -37,7 +37,6 @@ Not yet supported:
 - Shifting voice names or the `@voices` bracket with `@adjust` moves only them; the staves keep their laid-out start.
 - Spacing is one-dimensional, so a long lyric under the first note of a line is not tucked under the clef and signatures; the line start makes room for both.
 - Voices entering mid-line share the clef, key and time signature drawn at the line start.
-- Slurs spanning three or more lines are drawn only at both ends.
 - Beams that do not connect notes.
 - A chord stacking several grace groups, arpeggios or nested chords: only the first is drawn.
 - Layout of single chord members, such as the padding or width of `@box(1, padding=30px) ^ 3` and the shift of `@adjust(1, dx=20px) ^ 3`: members are engraved into the chord's ink and are only anchors on it, so they reserve no spacing, a box around one member frames its notehead, and a shift moves the anchor but not the ink.
@@ -52,7 +51,7 @@ import { staffOverJianpu } from "@jpfun/staff";
 const { layout } = compileScore(source, { notation: staffOverJianpu });
 ```
 
-- The jianpu is laid out and drawn unchanged. Each staff is one notation attachment whose ends are its engraved items: each notehead sits over its jianpu number, and a multi-measure rest is centered over the jianpu one. Where the staff ink is wider than the jianpu, as with chords carrying several accidentals, the attachment widens the column.
+- On systems with a staff, the main voice name moves to the middle staff line. Each staff is one notation attachment whose ends are its engraved items: each notehead sits over its jianpu number, and a multi-measure rest is centered over the jianpu one. Where the staff ink is wider than the jianpu, as with chords carrying several accidentals, the attachment widens the column.
 - On each line, a part's staff goes above its topmost voice row. Layers stack outward from the jianpu: first the jianpu attachments that read only the part's voices, such as boxes, tuplet brackets, ties, slurs, octave lines and dynamics; then the staff, with every piece of ink at least 1.5 staff spaces above the jianpu right under it, including its own ties and slurs; then attachments that read the whole line, such as voltas and bar numbers. The vertical solver makes room for each layer.
 - Beams, ties, slurs, line-start signatures and staff lines are engraved by the same code as `staff`; only the placement of the ink differs. Line-start signatures go before the first column with notes, rests or barlines, so jianpu text at the line start may sit under them.
 - The factory declares each staff's extent, so the systemic line, the `@voices` bracket and the brace run from the first part's staff to the last part's jianpu row.

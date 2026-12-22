@@ -11,7 +11,7 @@ import {
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { Fraction } from "../../fraction.js";
 import type { Track } from "../../lowering/track.js";
-import { getLayoutBounds, liftHost } from "../../layout/host.js";
+import { composeHost, getLayoutBounds } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
@@ -417,7 +417,7 @@ class FoldTemporal extends TemporalNodeBase {
         box.visualAxis = first.box.visualAxis - top;
 
         // 宿主代表整个折叠体：弹簧与端口原样上提，减时线、歌词等端口于是与普通音符完全一致，关系函数不需要认识 up
-        liftHost(host, first, { x: first.box.x, y: offsets[0] });
+        composeHost(host, members.map((member, i) => ({ host: member, x: anchor - member.box.anchor, y: offsets[i] })));
 
         // 代表成员没声明核心范围时退回它的整个盒子
         ports["body.left"] ??= { x: first.box.x, y: box.visualAxis };
@@ -430,7 +430,6 @@ class FoldTemporal extends TemporalNodeBase {
             x: anchor,
             y: offsets[topIndex] + (topMember.ports["tie.top"]?.y ?? getLayoutBounds(topMember, true).y),
         };
-        host.members = members.map((member, i) => ({ host: member, x: anchor - member.box.anchor, y: offsets[i] }));
     }
 
     override paint({ members }: LayoutHost, painter: Painter) {

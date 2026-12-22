@@ -55,10 +55,8 @@ export function bindNotation(lowering: LoweringResult, context: LayoutContext, f
 
     return {
         staffExtent: (track: Track, context: AttachmentLayoutContext) => notation.staffExtent?.(track, context),
-        /** 轨道所在的行，以行首轨代表，见 Notation.sameRow */
-        rowOf: sameRow ? rowOf : (track: Track) => track,
-        /** 横向求解使用的同行归并函数；记谱法未声明 sameRow 时省略，避免收集包络轨 */
-        sameRowOf: sameRow ? rowOf : undefined,
+        /** 横纵排共用的同行归并。缺省各轨各成一行，横排可跳过包络轨 */
+        rowOf: sameRow ? rowOf : undefined,
         /** 依登记顺序给出本轮要测量的附件与画法：记谱法自有的、文档的、叠在上方的 */
         eachAttachment(visit: (attachment: LayoutAttachment, painter: AttachmentPainter) => void) {
             for (const attachment of notation.attachments ?? []) visit(attachment, attachment);

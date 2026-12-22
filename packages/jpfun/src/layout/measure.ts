@@ -19,11 +19,10 @@ import type {
     LayoutPoint,
     LayoutPrepareContext,
     LayoutRange,
-    LayoutRegion,
     LineView,
     PlacedAttachment,
 } from "./types.js";
-import { bound, crosses, includeExtent, indexHosts, reachOf, solveVerticalAxes, type LineFrames, type RowHosts, type VerticalSolution } from "./vertical.js";
+import { bound, crosses, includeExtent, Row, solveVerticalAxes, type VerticalSolution } from "./vertical.js";
 
 /** 一个附件测量域：正文是全部谱面行，子域只有复合体所在的那一行 */
 interface AttachmentDomain {
@@ -47,77 +46,40 @@ interface Domain {
     measure(fragment: Fragment, shift?: LayoutPoint): AttachmentGeometry;
 }
 
-const CONTINUATION = Symbol("continuation");
-type Edge = Extract<AttachmentRead, { readonly line: number }> & { readonly [CONTINUATION]?: true };
-
-/** 本轮登记的一个附件：横向约束归包含全部端点的最内层域，几何归读到的一切都在其中的最内层域 */
+/** 本轮的画法。横向准备跟随端点，几何归读到的一切都在其中的最内层域 */
 interface Binding {
     readonly attachment: LayoutAttachment;
-    readonly index: number;
     readonly painter: AttachmentPainter;
-    /** 已执行过横向约束 */
+    readonly index: number;
     constrained: boolean;
-    /** 认领它的域与它在各谱面行上的段，认领时按读集投影 */
-    plan?: { readonly domain: Domain; readonly fragments: Map<number, Fragment> };
+    plan?: { domain: Domain; fragments: Map<number, Fragment> };
 }
 
-/** 一个域读图里的附件：读集解码一次的结果（见 AttachmentRead）与解析状态，认领之后丢弃 */
-interface Reads {
-    readonly binding: Binding;
-    readonly nodes: readonly TemporalNodeBase[];
-    readonly edges: readonly Edge[];
-    /** 读整行的谱面行 */
-    readonly lines: readonly number[];
-    /** 读到的会画的附件 */
-    readonly deps: readonly Binding[];
-    /** 读到了本域之外的对象：别的域的行视图、节点或行结构，或认不出的对象 */
-    outside: boolean;
-    /** 解析中为 null；解析后表示能否在本域测量 */
-    local?: boolean | null;
-}
-
-/** 段的框架层级：轨所在的行、连同它的全部分组、读整行（根轨的整棵树里最后测量） */
 const ROW = 0, TREE = 1, LINE = 2;
 type Tier = typeof ROW | typeof TREE | typeof LINE;
 
-/** 附件在一个谱面行上的一段（一次 createGeometry）；框架是 track 所在的行，tier 高于 ROW 时连同它的全部分组 */
+/** 附件在一行上的一段。order 为实际测量次序，重测只读此前的布局占用 */
 export interface Fragment {
     readonly binding: Binding;
     readonly line: number;
     track: Track;
     tier: Tier;
-    /** 定尺寸的完成序号，未测量时为 -1：读者只看得见序号在它之前的段。cut 是当时框架里已登记的占用数，重测时也只看得见这些 */
+    containers?: Track[];
     order: number;
     cut: number;
-    /** 定尺寸的几何（框架轴为 0）；绘制之后是最终几何 */
     geometry?: AttachmentGeometry;
-    /** 有平移时这一段的锚（见 motion.ts）；没有时只随所在的域平移 */
     motion?: Motion;
-}
-
-/** 一条谱面行上一条轨的框架：行框架与分组框架的段，以及按测量顺序登记的占用（相对轨的视觉轴） */
-interface Frame {
-    readonly row: Fragment[];
-    readonly tree: Fragment[];
-    readonly occupied: LayoutRegion[];
-    /** 有附件贯穿这一行（reads 的 through 项） */
-    through: boolean;
 }
 
 const NONE: readonly never[] = Object.freeze([]);
 
 /**
- * 本轮的附件测量，正文与子域共用一份登记与完成顺序：
- * 1. 认领（prepareDomain）：横向约束归包含全部端点的最内层域，几何归读到的一切都在其中的最内层域；随后执行本域的横向准备
- * 2. 定框：一段的框架是这一行读到的最小公共框架（同一行即该行，否则是最近公共轨连同其分组，读整行的是整棵树）
- * 3. 定尺寸（size）：纵向求解沿 Track 后序，每条轨排完成员后测行框架，排完分组后测分组框架；同一框架按依赖在前的登记顺序，
- *    几何以框架轴为 0，占用并入框架。子域在复合体准备时定尺寸
- * 4. 放置之后施加后置平移，按定尺寸的完成顺序绘制（finish，见 motion.ts）
- *
- * displaced 是声明了平移的主体，随主体创建追加
+ * 附件按登记顺序处理。先满足显式读取的依赖，每一行只等这一段真正需要的相对坐标。
+ * 定尺寸后立即登记占用。分页、平移之后按同一顺序完成绘制几何（见 motion.ts）。
  */
 export function createMeasurement(query: LayoutContext, notation: BoundNotation, displaced: readonly LayoutHost[], horizontalOnly: boolean) {
     const { lineOf } = query;
+    const rowOf = notation.rowOf ?? ((track: Track) => track);
     const bindings = new Map<LayoutAttachment, Binding>();
     /** 以节点为端点、在它准备时预留空间的附件 */
     const reserves = new Map<TemporalNodeBase, Binding[]>();
@@ -132,7 +94,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
     notation.eachAttachment((attachment, painter) => {
         // 登记的先后就是同框的测量顺序与输出顺序，同一个附件登记两次没有确定的含义
         if (bindings.has(attachment)) throw new Error("Layout attachment is registered twice");
-        const binding: Binding = { attachment, index: bindings.size, painter, constrained: false, plan: undefined };
+        const binding: Binding = { attachment, index: bindings.size, painter, constrained: false };
         bindings.set(attachment, binding);
         const ends = attachment.endPoints ?? NONE;
         if (painter.reserve) for (const node of ends) add(reserves, node, binding);
@@ -179,63 +141,46 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
             return view;
         };
 
-        // 纵向按行登记与查询：同一行的声部互相避让，这一行缺席的轨落在最近的在场祖先上
-        /** 各谱面行上各轨所在的行：先标出在场的轨（有主体的与被贯穿的），查询缺席的轨时记下它落到的行 */
-        const rows: Map<Track, Track>[] = [];
-        const mark = (on: Map<Track, Track>, raw: Track) => {
-            for (let lane: Track | null | undefined = laneOf(raw); lane && !on.has(lane); lane = lane.parent) {
-                // 分部在分组出现的行上都在场，缺席的是空槽；分部里的临时声部（samePart）缺席时落在宿主上
+        // 每个在场的视觉行只建一份记录。分部成组在场（含空槽），并入的轨沿用宿主行。
+        const rows: Map<Track, Row>[] = [];
+        const mark = (map: Map<Track, Row>, raw: Track) => {
+            for (let lane: Track | null | undefined = laneOf(raw); lane && !map.has(lane); lane = lane.parent) {
                 const group = lane.part === lane && lane.parent!.groups.find(group => group.members.includes(lane!));
-                for (const member of group ? group.members : [lane]) on.set(member, notation.rowOf(member));
+                for (const member of group ? group.members : [lane]) {
+                    if (!map.has(member) && rowOf(member) === member) map.set(member, new Row());
+                }
             }
         };
         const rowsOf = (line: number) => {
-            let on = rows[line];
-            if (!on) {
-                const view = viewOf(line);
-                on = new Map([[root, notation.rowOf(root)]]);
-                for (const track of view.trackRuns.keys()) mark(on, track);
-                rows[line] = on;
+            if (rows[line]) return rows[line];
+            const view = viewOf(line);
+            const map = rows[line] = new Map([[root, new Row()]]);
+            for (const track of view.trackRuns.keys()) mark(map, track);
+            for (let c = 0; c < view.columns.length; c++) for (const host of view.columns[c]) {
+                const track = host.node.track, key = rowOf(track);
+                const row = map.get(key)!;
+                row.spans ||= key !== track;
+                row.hosts.push(host);
+                row.cols.push(c);
             }
-            return on;
+            return map;
         };
+        /** 缺席的轨、并入的声部和折叠成员都落到最近的在场祖先 */
         const rowOn = (line: number, track: Track) => {
-            const on = rowsOf(line);
-            let row = on.get(track);
-            if (!row) {
-                let lane = laneOf(track);
-                if (!lane) throw new Error("Layout attachment reads a track outside its domain");
-                while (!on.has(lane)) lane = lane.parent!;
-                on.set(track, row = on.get(lane)!);
-            }
-            return row;
+            const map = rowsOf(line);
+            if (map.has(track)) return track;
+            let lane = laneOf(track);
+            if (!lane) throw new Error("Layout attachment reads a track outside its domain");
+            while (!map.has(lane)) lane = lane.parent!;
+            return lane;
         };
-
-        // 各谱面行按行索引的主体，定尺寸时（后置平移之前）建立，本轮不再变；各行各轨的框架，段按登记顺序归入
-        const lineHosts: ReadonlyMap<Track, RowHosts>[] = [];
-        const hostsOf = (line: number) => lineHosts[line] ??= indexHosts(views[line].columns, track => rowOn(line, track));
-        /** 跨行中间延续落到无自身主体的容器行时，记录被升入分组框架的段及其可查子树的容器行（懒建，无跨行容器延续时零分配） */
-        let promoted: Map<Fragment, Set<Track>> | undefined;
-        /** 各谱面行上存在实高自身主体的视觉行（零高占位如无名连谱号空格不算） */
-        let ownRows: Set<Track>[] | undefined;
-        const hasOwnRow = (line: number, row: Track) => {
-            if (frames[line]?.get(row)?.through) return true;
-            const cache = ownRows ??= [];
-            let set = cache[line];
-            if (!set) {
-                cache[line] = set = new Set();
-                for (const [track, run] of views[line].trackRuns) {
-                    if (run.some(host => localBounds(host).h > 0)) set.add(rowOn(line, track));
-                }
-            }
-            return set.has(row);
-        };
-        const frames: Map<Track, Frame>[] = [];
-        const frameOf = (line: number, track: Track) => {
-            const map = frames[line] ??= new Map();
-            let frame = map.get(track);
-            if (!frame) map.set(track, frame = { row: [], tree: [], occupied: [], through: false });
-            return frame;
+        /** 没有自身实高主体或谱表、只有分组的行，跨行中段以整组为基准 */
+        const container = (line: number, track: Track) => {
+            if (!track.groups.length) return false;
+            const row = rows[line].get(track)!;
+            if (row.through !== undefined || row.hosts.some(host => localBounds(host, true).h > 0)) return false;
+            for (const child of rows[line].keys()) if (child !== track && child.within(track)) return true;
+            return false;
         };
         /** 各谱面行上各轨的视觉轴：定尺寸时相对正在测量的框架，放置之后加上行顶或块顶 */
         const axes: Map<Track, number>[] = [];
@@ -255,69 +200,76 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
         };
         const outside = () => new Error("Layout attachment depends on an attachment outside its frame");
 
-        function getRangeExtents(range?: LayoutRange | { left: number; right: number }, track?: Track): Readonly<Extent> | undefined {
-            const reader = current!;
-            const { line } = reader;
+        /** 测量附件时读它可见的占用；子域定稿时读整块已排好的内容 */
+        function rangeExtents(line: number, range?: LayoutRange | { left: number; right: number }, track?: Track): Readonly<Extent> | undefined {
+            const reader = current;
             const view = views[line];
             // 行级附件与显式按轨查询只看单行；跨行延续升到分组框架的容器行按其子树查
-            const scope = track ? check(track) : reader.track;
-            const exact = (track ? !promoted?.get(reader)?.has(scope) : reader.tier === ROW) ? scope : undefined;
+            const scope = track ? check(track) : reader?.track ?? root;
+            const exact = (track ? !reader?.containers?.includes(scope) : reader?.tier === ROW) ? scope : undefined;
             const shift = (lift?.x ?? 0) + left();
-            const horizontal = range && "left" in range ? { left: range.left - shift, right: range.right - shift } : undefined;
+            const horizontal = range && "left" in range ? range : undefined;
             if (horizontal && horizontal.left >= horizontal.right) return undefined;
             const shown = (row: Track) => exact ? row === exact : row.within(scope);
+            const limitOf = (row: Row, track: Track) => track === reader?.track ? reader.cut : row.occupied.length;
             const columns = range && !horizontal ? resolveRange(view, lineOf, range as LayoutRange) : undefined;
-            let first = horizontal?.left ?? (columns ? Infinity : -Infinity);
-            let last = horizontal?.right ?? (columns ? -Infinity : Infinity);
+            // 按列查询时逐列扩展。整行查询包含零宽对象，缓存键与任何有效横区间都不同。
+            let first = horizontal ? horizontal.left - shift : Infinity;
+            let last = horizontal ? horizontal.right - shift : -Infinity;
             let extent: Extent | undefined;
             // 主体按行轴加上相对位置计算，因此总是布局位置，后置平移不改变避让；列范围的横向区间是这些列本身，不论看不看得见它们所在的行
-            const scan = (row: Track, indexed: RowHosts) => {
-                const { top, bottom, hosts, cols, lefts } = indexed;
+            const scan = (indexed: Row, row: Track) => {
+                const { hosts, cols, lefts } = indexed;
                 const show = shown(row);
                 if (!show && !columns) return;
-                const axis = axisOf(line, row);
-                if (!range) return void (extent = includeExtent(extent, axis + top, axis + bottom));
-                let start = columns ? bound(cols, columns.start, false) : 0;
-                let end = (columns ? bound(cols, columns.end, true) : cols.length) - 1;
-                if (horizontal) {
-                    // 二分只粗筛出可能相交的主体，是否相交只按 crosses
-                    const { rightmost, leftmost } = reachOf(indexed);
-                    start = Math.max(start, bound(rightmost, horizontal.left, true));
-                    end = Math.min(end, bound(leftmost, horizontal.right, false) - 1);
-                }
-                for (let at = start; at <= end; at++) {
-                    const host = hosts[at];
-                    const x = lefts[at];
-                    const { y, w, h } = localBounds(host);
+                const cached = !columns && indexed.cached;
+                if (cached && cached.left === first && cached.right === last && cached.cut <= limitOf(indexed, row)) return;
+                let top = Infinity, bottom = -Infinity;
+                const reach = horizontal && hosts.length && indexed.reachOf();
+                const start = columns ? bound(cols, columns.start, false) : reach ? bound(reach.rightmost, first, true) : 0;
+                const end = columns ? bound(cols, columns.end, true) : reach ? bound(reach.leftmost, last, false) : hosts.length;
+                for (let at = start; at < end; at++) {
+                    const host = hosts[at], x = lefts[at], { w } = localBounds(host);
                     if (horizontal && !crosses(x, x + w, first, last)) continue;
                     if (columns) {
                         if (x < first) first = x;
                         if (x + w > last) last = x + w;
                     }
-                    const top = axis + y - host.box.visualAxis;
-                    if (show) extent = includeExtent(extent, top, top + h);
+                    if (!show) continue;
+                    // 端点纯留白用于排成员与轨距。避让只读主体内容及已发布的附件几何。
+                    const { y, h } = localBounds(host, true);
+                    const offset = y - host.box.visualAxis;
+                    top = Math.min(top, offset);
+                    bottom = Math.max(bottom, offset + h);
+                }
+                if (!columns) indexed.cached = { left: first, right: last, top, bottom, cut: 0 };
+                else if (top < Infinity) {
+                    const axis = axisOf(line, row);
+                    extent = includeExtent(extent, axis + top, axis + bottom);
                 }
             };
-            const rows = hostsOf(line);
-            if (exact && !columns) {
-                const hosts = rows.get(exact);
-                if (hosts) scan(exact, hosts);
-            } else for (const [row, hosts] of rows) scan(row, hosts);
-            // 附件的占用：自己的框架里只看先测的，内层框架此时都已测完
-            const occupy = (frame: Frame, row: Track) => {
-                if (!shown(row)) return;
-                const axis = axisOf(line, row);
-                const { occupied } = frame;
-                const end = row === reader.track ? reader.cut : occupied.length;
-                for (let at = 0; at < end; at++) {
-                    const region = occupied[at];
+            // 连续查询同一区间只需并入新登记的占用。重测回到更早的截点时，scan 已从主体重新算起。
+            const occupy = (row: Row, track: Track) => {
+                if (!shown(track)) return;
+                const limit = limitOf(row, track);
+                const cached = columns ? undefined : row.cached;
+                let local: Extent | undefined = cached;
+                for (let at = cached?.cut ?? 0; at < limit; at++) {
+                    const region = row.occupied[at];
                     if (range && !crosses(region.x, region.x + region.w, first, last)) continue;
-                    extent = includeExtent(extent, axis + region.y, axis + region.y + region.h);
+                    local = includeExtent(local, region.y, region.y + region.h);
+                }
+                if (cached) cached.cut = limit;
+                if (local && local.top < Infinity) {
+                    const axis = axisOf(line, track);
+                    extent = includeExtent(extent, axis + local.top, axis + local.bottom);
                 }
             };
-            const own = exact && frames[line]?.get(exact);
-            if (own) occupy(own, exact);
-            else if (!exact) frames[line]?.forEach(occupy);
+            const map = rows[line];
+            if (exact && !columns) scan(map.get(exact)!, exact);
+            else map.forEach(scan);
+            if (exact) occupy(map.get(exact)!, exact);
+            else map.forEach(occupy);
             return extent && lift?.y ? { top: extent.top + lift.y, bottom: extent.bottom + lift.y } : extent;
         }
 
@@ -338,17 +290,16 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 if (extent && moving && !lift) accept(current!, undefined, 0);
                 return extent;
             },
-            getRangeExtents,
+            getRangeExtents: (range, track) => rangeExtents(current!.line, range, track),
             lineSpan(line, track) {
                 const page = context.pageOfLine(line);
                 const row = rowOn(line, track);
-                const rows = hostsOf(line);
-                if (!rows.size) return { left: page.marginLeft, right: page.width - page.marginRight };
-                const own = rows.get(row);
+                if (!views[line].columns.length) return { left: page.marginLeft, right: page.width - page.marginRight };
+                const own = rows[line].get(row)!;
                 // 行自己没有主体时是空槽，从它所在的分组开始；只有声部名等前缀时在前缀之后
-                const group = !own && row.parent?.groups.find(group => group.members.includes(row));
+                const group = !own.hosts.length && row.parent?.groups.find(group => group.members.includes(row));
                 let first = Infinity, right = -Infinity, slot = Infinity, prefix = -Infinity;
-                for (const [lane, hosts] of rows) {
+                for (const [lane, hosts] of rows[line]) {
                     first = Math.min(first, hosts.start ?? Infinity);
                     right = Math.max(right, hosts.end);
                     if (group && group.members.some(member => lane.within(member))) {
@@ -356,7 +307,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                         prefix = Math.max(prefix, hosts.end);
                     }
                 }
-                const x = own ? own.start ?? own.end : slot < Infinity ? slot : prefix > -Infinity ? prefix : first < Infinity ? first : right;
+                const x = own.hosts.length ? own.start ?? own.end : slot < Infinity ? slot : prefix > -Infinity ? prefix : first < Infinity ? first : right;
                 const origin = left();
                 return { left: origin + x, right: Math.max(page.marginLeft, origin + right) };
             },
@@ -376,7 +327,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 if (!fragment) return undefined;
                 // 内层子域认领的附件是认领它的复合体的一部分
                 if (!(at === domain ? inside(fragment, reader) : visible(rowOn(reader.line, at.owner!.track)))) throw outside();
-                if (fragment.order < 0 || lift && fragment.order >= reader.order) {
+                if (fragment.order >= reader.order) {
                     throw new Error("Layout attachment reads an attachment measured after it; declare it in reads");
                 }
                 const { regions } = fragment.geometry!;
@@ -406,146 +357,156 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
         };
 
         const horizontal: Binding[] = [];
-        adopt();
-        // 横向准备：先主体后附件，都在横向求解之前
+        let fresh: Iterable<Binding> = bindings.values();
+        if (owner) {
+            const picked = new Set<Binding>();
+            const pick = (binding?: Binding) => {
+                if (binding && (binding.attachment.endPoints ?? NONE).every(contains)) picked.add(binding);
+            };
+            for (const attachment of declared) pick(bindings.get(attachment as LayoutAttachment));
+            for (const binding of folded.get(owner) ?? NONE) pick(binding);
+            fresh = [...picked].sort((a, b) => a.index - b.index);
+        }
+        // 每个域只询问一次读集。null 表示正在访问，false 表示读到了域外的对象，交由外层认领。
+        const pending = new Map<Binding, readonly AttachmentRead[] | null | false>();
+        for (const binding of fresh) {
+            const { attachment, painter } = binding;
+            if (painter.prepareHorizontal && !binding.constrained) {
+                horizontal.push(binding);
+                binding.constrained = true;
+            }
+            if (!binding.plan && painter.createGeometry && (owner || !horizontalOnly)) {
+                pending.set(binding, painter.reads?.(views, query) ?? attachment.endPoints ?? NONE);
+            }
+        }
+
+        /** 遇到依赖先认领它。即使一项读到域外也要检查完其余依赖，避免漏掉读环 */
+        const order: Binding[] = [];
+        const isView = (item: AttachmentRead): item is LineView => views[(item as LineView).index] === item;
+        const claim = (binding: Binding): boolean => {
+            const claimed = binding.plan?.domain;
+            if (claimed) return claimed === domain || !owner || !!claimed.owner && contains(claimed.owner);
+            const items = pending.get(binding);
+            if (items === null) throw new Error("Layout attachments read each other");
+            if (!items) return false;
+            if (binding.painter.reads) {
+                let local = true;
+                let spans: Extract<AttachmentRead, { line: number }>[] | undefined;
+                pending.set(binding, null);
+                for (const item of items) {
+                    if (!item || isView(item)) continue;
+                    if (item instanceof TemporalNodeBase) {
+                        if (owner && !contains(item)) local = false;
+                    } else if (isLayoutAttachment(item)) {
+                        const dep = bindings.get(item);
+                        if (!dep || dep.painter.createGeometry && !claim(dep)) local = false;
+                    } else if (!Number.isInteger(item.line) || !(item.track instanceof Track) || !laneOf(item.track)) local = false;
+                    else if (!views[item.line]) local &&= !owner && item.line === views.length;
+                    else if (item.through) (spans ??= []).push(item);
+                }
+                pending.set(binding, local && items);
+                if (!local && !owner) throw new Error("Layout attachment reads an object outside the layout");
+                if (!local) return false;
+                for (const { line, track } of spans ?? NONE) {
+                    mark(rowsOf(line), track);
+                    rows[line].get(rowOn(line, track))!.through = order.length;
+                }
+            }
+            binding.plan = { domain, fragments: new Map() };
+            order.push(binding);
+            return true;
+        };
+        for (const binding of pending.keys()) claim(binding);
+        const whole: Fragment[] = [];
+        for (let i = 0; i < order.length; i++) {
+            const binding = order[i];
+            project(binding, i);
+            for (const part of binding.plan!.fragments.values()) {
+                if (part.tier === LINE) whole.push(part);
+                else {
+                    const row = rows[part.line].get(part.track)!;
+                    (part.tier === ROW ? row.local : row.group).push(part);
+                }
+            }
+        }
+        for (const part of whole) rows[part.line].get(root)!.group.push(part);
         prepareHorizontal(spec.window, lines, views, query, horizontal, painterOn);
 
-        /** 认领：收下还没执行的横向约束，读到的一切都在本域或内层子域的归本域，段按依赖在前的登记顺序归入框架 */
-        function adopt() {
-            let fresh: Iterable<Binding> = bindings.values();
-            if (owner) {
-                const picked = new Set<Binding>();
-                const pick = (binding?: Binding) => {
-                    if (binding && (binding.attachment.endPoints ?? NONE).every(contains)) picked.add(binding);
-                };
-                for (const attachment of declared) pick(bindings.get(attachment as LayoutAttachment));
-                for (const binding of folded.get(owner) ?? NONE) pick(binding);
-                fresh = [...picked].sort((a, b) => a.index - b.index);
-            }
-            const graph = new Map<Binding, Reads>();
-            for (const binding of fresh) {
-                const { attachment, painter } = binding;
-                if (!binding.constrained) {
-                    binding.constrained = true;
-                    if (painter.prepareHorizontal) horizontal.push(binding);
-                }
-                if ((horizontalOnly && !owner) || binding.plan || !painter.createGeometry) continue;
-                const reads = decode(binding, painter.reads?.(views, query) ?? endPointsOf(attachment, lineOf), views, bindings);
-                // 省略的尾行没有视图，正文里读它的行结构不算越界
-                reads.outside ||= owner
-                    ? !reads.nodes.every(contains) || reads.edges.some(({ line, track }) => !views[line] || !laneOf(track))
-                    : reads.edges.some(({ line, track }) => !(views[line] || line === views.length) || !laneOf(track));
-                if (reads.outside && !owner) throw new Error("Layout attachment reads an object outside the layout");
-                graph.set(binding, reads);
-            }
-            if (!graph.size) return;
-
-            /** 依赖先于读者的本域测量 */
-            const order: Reads[] = [];
-            /** 附件的测量能否在本域取用：在本域测量或已归内层子域。每条读边都走到，读图任何一处有环都报错，不论环上的附件最终归哪个域 */
-            const visit = (binding: Binding): boolean => {
-                const { plan } = binding;
-                if (plan) return !owner || !!plan.domain.owner && contains(plan.domain.owner);
-                const reads = graph.get(binding);
-                if (!reads) return false;
-                if (reads.local === null) throw new Error("Layout attachments read each other");
-                if (reads.local !== undefined) return reads.local;
-                reads.local = null;
-                let local = !reads.outside;
-                for (const dependency of reads.deps) if (!visit(dependency)) local = false;
-                if (local) order.push(reads);
-                return reads.local = local;
-            };
-            for (const binding of graph.keys()) visit(binding);
-
-            for (const { binding, edges } of order) {
-                binding.plan = { domain, fragments: new Map() };
-                // 被贯穿的轨在这一行在场：先于任何按行查询标出，并落账到它所在的行以便投影时判别容器行
-                for (const { line, track, through } of edges) if (through && views[line]) {
-                    mark(rowsOf(line), track);
-                    frameOf(line, rowOn(line, track)).through = true;
-                }
-            }
-            for (const reads of order) project(reads);
-            // 同一框架按依赖在前的登记顺序，读整行的在整棵树里最后测量，看得见这一行的一切
-            const whole: Fragment[] = [];
-            for (const { binding } of order) {
-                for (const fragment of binding.plan!.fragments.values()) {
-                    if (fragment.tier === LINE) whole.push(fragment);
-                    else {
-                        const frame = frameOf(fragment.line, fragment.track);
-                        (fragment.tier === ROW ? frame.row : frame.tree).push(fragment);
-                    }
-                }
-            }
-            for (const fragment of whole) frameOf(fragment.line, root).tree.push(fragment);
-        }
-
-        /**
-         * 附件在各谱面行上的段：本行读到的一切的最小公共框架，因此读到的同域附件段在同一框架或其内，先测；读到的附件先投影。
-         * 有平移时同时定锚：可见节点按它的位移，行结构不动
-         */
-        function project({ binding, nodes, edges, lines, deps }: Reads) {
+        /** 每行一段，读到不同视觉行时才需要它们的公共分组 */
+        function project(binding: Binding, position: number) {
+            const items = pending.get(binding) as readonly AttachmentRead[];
             const { fragments } = binding.plan!;
             const at = (line: number, row: Track, tier: Tier = ROW) => {
-                let fragment = fragments.get(line);
-                if (!fragment) {
-                    fragments.set(line, fragment = { binding, line, track: row, tier, order: -1, cut: 0, geometry: undefined, motion: undefined });
-                    return fragment;
+                let part = fragments.get(line);
+                if (!part) {
+                    part = { binding, line, track: row, tier, order: Infinity, cut: 0 };
+                    fragments.set(line, part);
+                } else {
+                    if (row !== part.track) {
+                        part.track = rowOf(common(part.track, row));
+                        tier = Math.max(tier, TREE) as Tier;
+                    }
+                    part.tier = Math.max(part.tier, tier) as Tier;
                 }
-                if (row !== fragment.track) {
-                    // 并入宿主行的成员轨，其主体画在宿主行上，框架因此上提到行
-                    fragment.track = notation.rowOf(common(fragment.track, row));
-                    tier = Math.max(tier, TREE) as Tier;
-                }
-                fragment.tier = Math.max(fragment.tier, tier) as Tier;
-                return fragment;
+                return part;
             };
-            for (const node of nodes) {
-                // 省略的尾行上的控制事件没有视图，不成段
-                const line = lineOf(node);
-                if (!views[line]) continue;
-                const fragment = at(line, rowOn(line, node.track));
-                // 不可见的节点没有几何，不是锚
-                if (moving && node.visual) {
-                    const { x, y } = displacementOf(node, owner);
-                    accept(fragment, x, y);
+            let previous: TemporalNodeBase | undefined, last = -1;
+            for (const item of items) {
+                if (!item) continue;
+                if (item instanceof TemporalNodeBase) {
+                    const line = lineOf(item);
+                    if (views[line]) {
+                        const part = at(line, rowOn(line, item.track));
+                        if (moving && item.visual) {
+                            const { x, y } = displacementOf(item, owner);
+                            accept(part, x, y);
+                        }
+                    }
+                    if (binding.painter.reads) continue;
+                    // 缺省按相邻端点跨行：首尾钉住行边，中间沿较早端点的轨延续
+                    if (previous && line !== last) {
+                        const start = Math.min(line, last), end = Math.max(line, last);
+                        const track = (line < last ? item : previous).track;
+                        if (moving) {
+                            if (views[start]) accept(fragments.get(start)!, 0, undefined);
+                            if (views[end]) accept(fragments.get(end)!, 0, undefined);
+                        }
+                        for (let i = start + 1; i < end; i++) {
+                            const row = rowOn(i, track), group = container(i, row);
+                            const part = at(i, row, group ? TREE : ROW);
+                            if (group) (part.containers ??= []).push(row);
+                            if (moving) accept(part, 0, undefined);
+                        }
+                    }
+                    previous = item;
+                    last = line;
+                } else if (isLayoutAttachment(item)) {
+                    const dep = bindings.get(item)!.plan;
+                    if (!dep) continue;
+                    for (const part of dep.fragments.values()) {
+                        if (dep.domain === domain) at(part.line, part.track, part.tier);
+                        else at(part.line, rowOn(part.line, dep.domain.owner!.track));
+                    }
+                } else if (isView(item)) {
+                    const line = item.index;
+                    const map = rowsOf(line);
+                    const wait = (map.get(root)!.through ?? -1) > position;
+                    at(line, root, wait ? LINE : map.size > 1 ? TREE : ROW);
+                } else if (views[item.line]) {
+                    const part = at(item.line, rowOn(item.line, item.track));
+                    if (moving) accept(part, 0, item.through ? 0 : undefined);
                 }
-            }
-            for (const { plan: dependency } of deps) {
-                if (dependency!.domain === domain) {
-                    for (const dep of dependency!.fragments.values()) at(dep.line, dep.track, dep.tier);
-                    continue;
-                }
-                // 内层子域认领的附件是复合体的一部分，在复合体所在的行上有段才读得到
-                const claimer = dependency!.domain.owner!;
-                const line = lineOf(claimer);
-                if (dependency!.fragments.has(line)) at(line, rowOn(line, claimer.track));
-            }
-            for (const line of lines) at(line, root, LINE);
-            for (const edge of edges) {
-                const { line, track, through } = edge;
-                if (!views[line]) continue;
-                const row = rowOn(line, track);
-                const promote = !!edge[CONTINUATION] && !hasOwnRow(line, row);
-                const fragment = at(line, row, promote ? TREE : ROW);
-                if (promote) {
-                    const set = (promoted ??= new Map()).get(fragment);
-                    if (set) set.add(row);
-                    else promoted.set(fragment, new Set([row]));
-                }
-                if (moving) accept(fragment, 0, through ? 0 : undefined);
             }
         }
 
-        /** 按序测一批段并返回它们撑开的范围：每段测完立即登记占用，之后测量的段都能看到并避让它 */
-        function sizeAll(queue: readonly Fragment[], frame: Frame) {
-            let extent: Extent | undefined;
+        /** 测完即发布，每段只持有一份初测占用，绘制时即使重测也沿用 */
+        function sizeAll(queue: readonly Fragment[], frame: Row, extent: Extent | null) {
             for (const fragment of queue) {
                 fragment.cut = frame.occupied.length;
-                const geometry = fragment.geometry = domain.measure(fragment);
-                fragment.order = sequence.push(fragment) - 1;
-                for (const region of geometry.occupancy ?? geometry.regions) {
+                fragment.order = sequence.length;
+                const { occupancy, regions } = fragment.geometry = domain.measure(fragment);
+                sequence.push(fragment);
+                for (const region of occupancy ?? regions) {
                     frame.occupied.push(region);
                     extent = includeExtent(extent, region.y, region.y + region.h);
                 }
@@ -553,34 +514,16 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
             return extent;
         }
 
-        /** 给各段定尺寸，返回各行的纵向解；正文随后按行顶 place */
         function size() {
             const solutions: VerticalSolution[] = [];
-            for (const { index: line } of lines) {
-                const map = frames[line];
-                const lineFrames: LineFrames | undefined = map && {
-                    row(track) {
-                        const frame = map.get(track);
-                        return frame && { extent: sizeAll(frame.row, frame), regions: frame.occupied, through: frame.through };
-                    },
-                    tree(track, relative) {
-                        const frame = map.get(track);
-                        if (!frame?.tree.length) return undefined;
-                        // 分组框架内部的相对位置已定：轴有变化的行按它重放，框架轴为 0
-                        const placed = axes[line] ??= new Map();
-                        const rows = hostsOf(line);
-                        for (const [lane, axis] of relative()) {
-                            if ((placed.get(lane) ?? 0) !== axis) rows.get(lane)?.hosts.forEach(host => placeHost(host, axis));
-                            placed.set(lane, axis);
-                        }
-                        return sizeAll(frame.tree, frame);
-                    },
-                };
-                const solution = solutions[line] = solveVerticalAxes(hostsOf(line), root, notation.rowOf, lineFrames);
-                axes[line] = solution.axes;
+            for (const { index } of lines) for (const row of rowsOf(index).values()) row.index();
+            for (const { index } of lines) {
+                axes[index] = new Map();
+                solutions[index] = solveVerticalAxes(rows[index], root, rowOf, axes[index], sizeAll);
             }
             return {
                 solutions,
+                blockContent: block && rangeExtents(lines[0].index),
                 /** 按各行行顶放置主体，复合体带动成员与子域块 */
                 place(lineTops: readonly number[]) {
                     tops = lineTops;
@@ -621,46 +564,6 @@ function deliver({ attachment, plan }: Binding): PlacedAttachment {
         regions: drawn.flatMap(geometry => geometry.regions),
         paint(painter) { for (const geometry of drawn) geometry.paint(painter); },
     };
-}
-
-/** 读项按身份判别一次：节点、本轮会画的附件、本域的行视图、带轨的行结构；登记了却不画的附件不是读项，没登记的与认不出的在本域之外 */
-function decode(binding: Binding, items: readonly AttachmentRead[], views: readonly LineView[], bindings: ReadonlyMap<LayoutAttachment, Binding>): Reads {
-    const nodes: TemporalNodeBase[] = [];
-    const edges: Edge[] = [];
-    const lines: number[] = [];
-    const deps: Binding[] = [];
-    let outside = false;
-    // 读取结果可以是稀疏数组（如 lines.map），跳过空位
-    for (const item of items) {
-        if (!item) continue;
-        if (item instanceof TemporalNodeBase) nodes.push(item);
-        else if (isLayoutAttachment(item)) {
-            const dependency = bindings.get(item);
-            if (!dependency) outside = true;
-            else if (dependency.painter.createGeometry) deps.push(dependency);
-        } else if (views[(item as LineView).index] === item) lines.push((item as LineView).index);
-        else if ((item as Edge).track instanceof Track && typeof (item as Edge).line === "number") edges.push(item as Edge);
-        else outside = true;
-    }
-    return { binding, nodes, edges, lines, deps, outside, local: undefined };
-}
-
-/** 缺省读集是端点；相邻两个端点跨行时再读所跨各行的行结构，较晚一行在较晚端点的轨上，其余在较早端点的轨上 */
-function endPointsOf({ endPoints = [] }: LayoutAttachment, lineOf: (node: TemporalNodeBase) => number): readonly (AttachmentRead | Edge)[] {
-    let reads: (AttachmentRead | Edge)[] | undefined;
-    for (let i = 1; i < endPoints.length; i++) {
-        let [early, late] = [endPoints[i - 1], endPoints[i]];
-        let [first, last] = [lineOf(early), lineOf(late)];
-        if (first === last) continue;
-        if (first > last) [early, late, first, last] = [late, early, last, first];
-        reads ??= [...endPoints];
-        for (let line = first; line <= last; line++) {
-            reads.push(line > first && line < last
-                ? { line, track: early.track, [CONTINUATION]: true }
-                : { line, track: (line === last ? late : early).track });
-        }
-    }
-    return reads ?? endPoints;
 }
 
 /** 两条轨最近的公共祖先 */

@@ -365,7 +365,8 @@ test("倚音子域附件的占用计入块高，每个附件只定尺寸一次",
     const layout = layoutDocument(lowered, layoutContext);
     // 子域内只测量一次：只读一行的几何随框架平移到最终位置，不再重测
     strictEqual(depths.length, 1);
-    assert(layout.attachments[0].regions[0].y >= layout.hostOf(grace)!.box.y - 1e-6, "expanded mark must fit inside the grace block");
+    const top = layout.attachments[0].regions[0].y;
+    assert(top >= layout.hosts[0].box.y - 1e-6 && nearly(top, getLayoutBounds(layout.hosts[0], true).y), "块内附件撑到复合体内容上沿");
 });
 
 test("倚音内的显式连梁在所属子域校验：可跨小节线，不能跳过音符或倒序", () => {

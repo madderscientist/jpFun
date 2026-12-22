@@ -5,6 +5,7 @@ import {
     isLayoutAttachment,
     type AttachmentLayoutContext,
     type AttachmentRead,
+    type Extent,
     type HostPainter,
     type LayoutAttachment,
     type LayoutContext,
@@ -18,13 +19,12 @@ import {
 export type Sides = Record<"left" | "right" | "top" | "bottom", number>;
 
 /**
- * 主体准备期间的草稿：可见装饰的上沿、内容框的四边增减、排版范围至少伸到的距离（左右自锚点、上下自视觉轴），
- * 以及先预留的关系报出的自身墨迹（相对墨迹盒左上角，按附件身份）。只经本模块的函数读写，准备完冻结成两个范围后丢弃
+ * 主体准备时记录可见上沿、预留的四边距离和附件报出的墨迹。完整范围和内容框定稿后，
+ * 复合体在合成前还需要成员含内框的可见上沿，合成后草稿即丢弃。
  */
 interface Draft {
-    contentTop: number;
-    resize: Sides;
-    reach: Sides;
+    contentTop?: number;
+    reach?: Sides;
     ink?: Map<object, Readonly<Rect>>;
 }
 const DRAFT = Symbol("layout.draft");
@@ -41,7 +41,7 @@ const NO_RELATIONS: readonly Relation[] = Object.freeze([]);
 
 /** lowering 声明的微调，见 adjustLayout */
 const ADJUSTMENT = Symbol("layout.adjustment");
-type Adjusted = { [ADJUSTMENT]?: { resize: Sides; x: number; y: number } };
+type Adjusted = { [ADJUSTMENT]?: Sides & LayoutPoint };
 
 /**
  * 在 lowering 中为节点或附件声明微调，多次声明累加。四边（只对可见节点）在装饰排列之后、附件预留之前增减排版尺寸：
@@ -49,8 +49,11 @@ type Adjusted = { [ADJUSTMENT]?: { resize: Sides; x: number; y: number } };
  * 读到别的附件时看到它相对自己的平移，因此平移一个附件时，它读到的附件至少也要声明同样的平移（@adjust 的作用域里没有可见对象时平移其中全部附件）
  */
 export function adjustLayout(target: TemporalNodeBase | LayoutAttachment, delta: Partial<Sides & LayoutPoint>) {
-    const adjustment = (target as Adjusted)[ADJUSTMENT] ??= { resize: { left: 0, right: 0, top: 0, bottom: 0 }, x: 0, y: 0 };
-    accumulate(adjustment.resize, delta);
+    const adjustment = (target as Adjusted)[ADJUSTMENT] ??= { left: 0, right: 0, top: 0, bottom: 0, x: 0, y: 0 };
+    adjustment.left += delta.left ?? 0;
+    adjustment.right += delta.right ?? 0;
+    adjustment.top += delta.top ?? 0;
+    adjustment.bottom += delta.bottom ?? 0;
     adjustment.x += delta.x ?? 0;
     adjustment.y += delta.y ?? 0;
 }
@@ -74,21 +77,20 @@ export function getLayoutBounds(host: LayoutHost, contentOnly = false): Rect {
  * 只推开邻居，不进入内容边界。例如连音线在端点上方留出弧高，框为单个主体留出内边距
  */
 export function reserveHost(host: LayoutHost, reach: Partial<Sides>) {
-    if ((host as ExtendedHost)[BOUNDS] !== null) throw new Error("Layout space must be reserved while the host is being prepared");
-    const reserved = draftOf(host).reach;
+    const extended = host as ExtendedHost;
+    if (extended[BOUNDS] !== null) throw new Error("Layout space must be reserved while the host is being prepared");
+    const draft = draftOf(host);
+    const reserved = draft.reach ??= { left: -Infinity, right: -Infinity, top: -Infinity, bottom: -Infinity };
+    const { top } = reach;
     reserved.left = Math.max(reserved.left, reach.left ?? -Infinity);
     reserved.right = Math.max(reserved.right, reach.right ?? -Infinity);
-    reserved.top = Math.max(reserved.top, reach.top ?? -Infinity);
+    reserved.top = Math.max(reserved.top, top ?? -Infinity);
     reserved.bottom = Math.max(reserved.bottom, reach.bottom ?? -Infinity);
+    // 主体内容已经定下，另记这一次 reserve 伸到的上沿。
+    if (extended[CONTENT] && top !== undefined) draft.contentTop = Math.min(draft.contentTop ?? Infinity, host.box.visualAxis - top);
 }
 
-function draftOf(host: LayoutHost): Draft {
-    return (host as ExtendedHost)[DRAFT] ??= {
-        contentTop: 0,
-        resize: { left: 0, right: 0, top: 0, bottom: 0 },
-        reach: { left: -Infinity, right: -Infinity, top: -Infinity, bottom: -Infinity },
-    };
-}
+const draftOf = (host: ExtendedHost): Draft => host[DRAFT] ??= {};
 
 /**
  * 预留期间作用域内容在这个主体上的墨迹：主体的内容边界（不含纯留白）与作用域里（scope 是作用域内的附件）先预留、本轮会画的关系报出的墨迹
@@ -109,44 +111,30 @@ function enclose(boxes: readonly Rect[]): Rect | undefined {
     return unionLayoutBoxes(bounds, boxes.filter(box => box.w > 0 || box.h > 0)) ? bounds : undefined;
 }
 
-function accumulate(sides: Sides, delta: Partial<Sides>) {
-    sides.left += delta.left ?? 0;
-    sides.right += delta.right ?? 0;
-    sides.top += delta.top ?? 0;
-    sides.bottom += delta.bottom ?? 0;
-}
-
 /**
  * 排版范围相对墨迹盒左上角的矩形，只读：准备完成后是冻结的结果
  * 内容框是墨迹与可见装饰按尺寸增减外扩，内缩不越过锚点与视觉轴；完整范围再伸到预留的距离
  */
-export function localBounds(host: LayoutHost, contentOnly = false): Readonly<Rect> {
-    const frozen = contentOnly ? (host as ExtendedHost)[CONTENT] : (host as ExtendedHost)[BOUNDS];
-    return frozen ?? measureBounds(host, contentOnly);
+export function localBounds(host: ExtendedHost, contentOnly = false): Readonly<Rect> {
+    return (contentOnly ? host[CONTENT] : host[BOUNDS]) ?? measureBounds(host, contentOnly);
 }
 
-function measureBounds(host: LayoutHost, contentOnly: boolean): Rect {
+function measureBounds(host: ExtendedHost, contentOnly: boolean, resize?: Sides): Rect {
     const { w, h, anchor, visualAxis } = host.box;
-    const draft = (host as ExtendedHost)[DRAFT];
-    if (!draft) return { x: 0, y: 0, w, h };
-    const { contentTop, resize, reach } = draft;
-    // 四边到锚点与视觉轴的距离
-    let left = anchor + grow(resize.left, anchor);
-    let right = w - anchor + grow(resize.right, w - anchor);
-    let top = visualAxis - contentTop + grow(resize.top, visualAxis - contentTop);
-    let bottom = h - visualAxis + grow(resize.bottom, h - visualAxis);
-    if (!contentOnly) {
-        left = Math.max(left, reach.left);
-        right = Math.max(right, reach.right);
-        top = Math.max(top, reach.top);
-        bottom = Math.max(bottom, reach.bottom);
-    }
-    return { x: anchor - left, y: visualAxis - top, w: left + right, h: top + bottom };
+    const reach = contentOnly ? undefined : host[DRAFT]?.reach;
+    const top = host[DRAFT]?.contentTop ?? 0;
+    const body = host[CONTENT] ?? { x: 0, y: top, w, h: h - top };
+    if (!reach && !resize) return body;
+    const left = distance(anchor - body.x, resize?.left, reach?.left);
+    const right = distance(body.x + body.w - anchor, resize?.right, reach?.right);
+    const above = distance(visualAxis - body.y, resize?.top, reach?.top);
+    const below = distance(body.y + body.h - visualAxis, resize?.bottom, reach?.bottom);
+    return { x: anchor - left, y: visualAxis - above, w: left + right, h: above + below };
 }
 
-/** 一侧边沿外移的距离：内缩最多退到参考点，原本就越过参考点的不再内缩 */
-function grow(delta: number, reach: number) {
-    return Math.max(delta, -Math.max(reach, 0));
+/** 内缩以参考点为限，已经越过参考点的边不再内缩。 */
+function distance(side: number, delta = 0, reach = -Infinity) {
+    return Math.max(side + delta, Math.min(side, 0), reach);
 }
 
 /**
@@ -225,15 +213,14 @@ export function createHost(node: TemporalNodeBase, painter: HostPainter): Layout
  * 准备主体，见 LayoutPrepareContext.prepareHost；relations 是以它为端点的附件，按登记顺序，inColumn 表示主体占列（见 LayoutAttachment.reserve）。
  * 只有画法的 prepareLayout 拿到 context，装饰与预留拿只读的 query
  */
-export function prepareLayoutHost(host: LayoutHost, context: LayoutPrepareContext, query: LayoutContext, relations: readonly Relation[] = NO_RELATIONS, inColumn = false): number {
-    const extended = host as ExtendedHost;
-    if (extended[BOUNDS] !== undefined) throw new Error("Layout host is prepared twice");
+export function prepareLayoutHost(host: ExtendedHost, context: LayoutPrepareContext, query: LayoutContext, relations: readonly Relation[] = NO_RELATIONS, inColumn = false): number {
+    if (host[BOUNDS] !== undefined) throw new Error("Layout host is prepared twice");
     const { painter, decorations } = host;
     if (painter === ABSENT) {
-        extended[BOUNDS] = extended[CONTENT] = measureBounds(host, false);
+        settleBox(host);
         return 0;
     }
-    extended[BOUNDS] = null;
+    host[BOUNDS] = null;
     painter.prepareLayout(host, context); // 计算大小等 layout 需要的参数
 
     // 画法可能已把修饰转交给成员，因此在 prepareLayout 之后读取
@@ -246,32 +233,44 @@ export function prepareLayoutHost(host: LayoutHost, context: LayoutPrepareContex
     }
 
     arrangeDecorations(host);
-    const resize = (host.node as Adjusted)[ADJUSTMENT]?.resize;
-    if (resize && (resize.left || resize.right || resize.top || resize.bottom)) accumulate(draftOf(host).resize, resize);
-    // 附件按含装饰（如附点）与微调的最终尺寸预留空间；报出的墨迹只记本轮会画的，留给随后包住主体的框
+    const content = host[CONTENT] = measureBounds(host, true, (host.node as Adjusted)[ADJUSTMENT]);
+    // 只统计报出墨迹的附件自己的纵向预留。合成时要容下内框，侧边滑音的尖端不能借用连音线的留白。
+    let inkTop = content.y, reservedTop = content.y;
     for (const { attachment, painter } of relations) {
+        if (host[DRAFT]) host[DRAFT].contentTop = content.y;
         const ink = painter.reserve!(host, query, inColumn);
-        if (ink && painter.createGeometry) (draftOf(host).ink ??= new Map()).set(attachment, ink);
+        if (!ink || !painter.createGeometry) continue;
+        const draft = draftOf(host);
+        (draft.ink ??= new Map()).set(attachment, ink);
+        inkTop = Math.min(inkTop, ink.y);
+        reservedTop = Math.min(reservedTop, draft.contentTop ?? content.y);
     }
-    const full = extended[BOUNDS] = measureBounds(host, false);
-    extended[CONTENT] = extended[DRAFT] ? measureBounds(host, true) : full;
-    extended[DRAFT] = undefined;
+    const full = host[BOUNDS] = host[DRAFT]?.reach ? measureBounds(host, false) : content;
+    const top = Math.max(inkTop, reservedTop);
+    host[DRAFT] = !inColumn && top < content.y ? { contentTop: top } : undefined;
     settleMembers(host);
     host.box.x = -full.x;
     return full.w;
 }
 
 /** 主体的几何是否已定：它自己准备完，或摆放它的复合体准备完 */
-export function isSettled(host: LayoutHost): boolean {
-    return (host as ExtendedHost)[BOUNDS] != null;
+export function isSettled(host: ExtendedHost): boolean {
+    return host[BOUNDS] != null;
 }
 
-/** 复合体直接摆放、不经准备的成员（如五线谱和弦里的符头）随它定下，排版范围就是墨迹盒；已定下的连同成员早已定下 */
+/** 冻结直接定尺寸的盒子。子域另有已排好的纵向内容范围，完整块高还包含端点预留。 */
+export function settleBox(host: ExtendedHost, content?: Readonly<Extent>) {
+    const full = host[BOUNDS] = measureBounds(host, false);
+    host[CONTENT] = content ? { ...full, y: content.top, h: content.bottom - content.top } : full;
+}
+
+/** 复合体直接摆放的成员（如五线谱和弦里的符头）随它定下，已定下的成员保留自己的内容范围 */
 function settleMembers({ members }: LayoutHost) {
     if (members) for (const { host } of members) {
-        const extended = host as ExtendedHost;
-        if (extended[BOUNDS] !== undefined) continue;
-        extended[BOUNDS] = extended[CONTENT] = measureBounds(host, false);
+        const member = host as ExtendedHost;
+        member[DRAFT] = undefined;
+        if (member[BOUNDS] !== undefined) continue;
+        settleBox(host);
         settleMembers(host);
     }
 }
@@ -282,6 +281,21 @@ export function liftHost(outer: LayoutHost, inner: LayoutHost, { x, y }: LayoutP
     for (const name in inner.ports) {
         const port = inner.ports[name];
         outer.ports[name] = { ...port, x: x + port.x, y: y + port.y };
+    }
+}
+
+/** 以首成员为代表的复合体。排布已用足成员的留白，顶端仍空着的部分继续算留白 */
+export function composeHost(outer: LayoutHost, members: NonNullable<LayoutHost["members"]>) {
+    outer.members = members;
+    liftHost(outer, members[0].host, members[0]);
+    let top = Infinity;
+    for (const { host, y } of members) {
+        const edge = (host as ExtendedHost)[DRAFT]?.contentTop ?? localBounds(host, true).y;
+        top = Math.min(top, y + edge);
+    }
+    if (top > 0) {
+        draftOf(outer).contentTop = top;
+        reserveHost(outer, { top: outer.box.visualAxis });
     }
 }
 

@@ -1,5 +1,5 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { getLayoutBounds, liftHost } from "../../layout/host.js";
+import { composeHost, getLayoutBounds } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPoint, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringAttachment } from "../../lowering/types.js";
@@ -407,7 +407,7 @@ export class GraceTemporal extends TemporalNodeBase {
         box.visualAxis = lift + host.box.visualAxis;
 
         // 弹簧与端口原样上提：减时线、歌词、连音线都接到宿主上，关系函数不需要认识倚音
-        liftHost(self, host, hostOffset);
+        composeHost(self, [{ host, ...hostOffset }, { host: block, ...blockOffset }]);
         // 宿主没有肩线时它自己的盒顶就是肩线；有则上面那轮转发已经带偏移抬好了
         ports[SHOULDER_PORT] ??= { x: box.anchor, y: hostOffset.y };
 
@@ -420,7 +420,6 @@ export class GraceTemporal extends TemporalNodeBase {
             y: blockOffset.y + Math.max(...graces.map(grace => grace.y + grace.host.box.h)),
         } : null;
         self.data = { host, block, hookOrigin };
-        self.members = [{ host, ...hostOffset }, { host: block, ...blockOffset }];
     }
 
     override paint({ box, data }: LayoutHost<GraceLayout>, painter: Painter) {

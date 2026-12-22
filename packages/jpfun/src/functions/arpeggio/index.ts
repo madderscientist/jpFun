@@ -1,6 +1,6 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import { getLayoutBounds, liftHost } from "../../layout/host.js";
+import { composeHost, getLayoutBounds } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
@@ -180,8 +180,7 @@ class ArpeggioTemporal extends TemporalNodeBase {
         box.h = bounds.h;
         box.anchor = anchor;
         box.visualAxis = host.box.visualAxis - bounds.y;
-        liftHost(self, host, { x: hostX, y: -bounds.y });
-        self.members = [{ host, x: hostX, y: -bounds.y }];
+        composeHost(self, [{ host, x: hostX, y: -bounds.y }]);
     }
 
     /**
