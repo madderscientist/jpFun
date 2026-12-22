@@ -225,6 +225,7 @@ test("single-node @voice content, chord @tie(), $symbol @label spacing, and name
     // (runReflow asserts identical playback)
     for (const src of [
         "{1^3}/ {1^3}/ @tie() |", "@up(1, 3) @up(1, 3) @tie() |", "1 ^ 3 1 ^ 3 @tie() |",
+        "1@a 1 @tie(a) |", "@grace(1@a,1@b,side=post) @tie() |",
         "5 ^ $tr @a 6@b | @tie(a, b)",
         "N: 1 ^ $p 2 3 4 | 5@a 6 7 1'@b |\n@dyn(from=a, to=b, dv=24)\n@ottava(a, b, 1)",
         "1@a 2@b @ottava(a, b, 1) | 3@a 4@b @ottava(a, b, 1) |",

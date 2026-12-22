@@ -100,8 +100,9 @@ test("同音的连音线是延音线，不同音的是圆滑线", () => {
     // 同音但不相接的是圆滑线；倒写端点的圆滑线按时间排序
     const apart = compile("@voices(@voice({1@a}, A), @voice({2 3}, B)) @voices(@voice({1@b}, A), @voice({4}, B)) @tie(a,b)").model;
     deepStrictEqual([count(apart.ties), count(apart.slurs)], [0, 1]);
-    const reversed = compile("1@a 2@b @tie(b, a)").model;
-    deepStrictEqual([...reversed.slurs.values()].flat().map(({ from, to }) => [from.t.toNumber(), to.t.toNumber()]), [[0, 1]]);
+    const reversed = compile("1@a 2@b 3@c @tie(c,b,a)").model;
+    deepStrictEqual([...reversed.slurs.values()].flat().map(({ from, to }) => [from.t.toNumber(), to.t.toNumber()]), [[0, 2]]);
+    deepStrictEqual(count(compile("1@a 1@b 1@c @tie(c,b,a)").model.ties), 2);
 });
 
 test("连音线逐段判定：增时线端点、和弦里的单个音、共用端点的延音线与圆滑线互不干扰", () => {

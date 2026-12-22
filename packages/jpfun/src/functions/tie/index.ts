@@ -219,20 +219,18 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
      * 此时只匹配来源和逻辑音高，实际子音是否能合并由声音展开后的核心处理
      */
     applyPlayback(context: PlaybackRelationContext) {
-        // 整体端点可能包含和弦多个成员或多遍访问，每个首段分别寻找自己的连接链。
-        for (const head of endpointNotes(context, this.endPoints[0])) {
-            let previous = head;
-            // 按显式端点顺序延续；某一端点没有相接音段就停止，不能跨过缺口连接。
-            for (let index = 1; index < this.endPoints.length; index++) {
-                // connect 同时认领候选：配对冲突时继续找其他成员，重复声明可复用原配对。
-                const next = endpointNotes(context, this.endPoints[index]).find(note => note !== previous
-                    && note.track === previous.track
-                    && note.midi === previous.midi
-                    && note.percussion === previous.percussion
-                    && previous.end.equals(note.start)
-                    && context.connect(previous, note));
-                if (!next) break;
-                previous = next;
+        // 每段弧独立配对，@tie(a,b,c) 与 @tie(a,b) @tie(b,c) 的播放一致
+        for (let i = 1; i < this.endPoints.length; i++) {
+            let a = this.endPoints[i - 1], b = this.endPoints[i];
+            // 倚音与宿主的记谱时刻相同，按展开顺序区分前后
+            if ((a.t.compare(b.t) || a.order - b.order) > 0) [a, b] = [b, a];
+            const targets = endpointNotes(context, b);
+            for (const from of endpointNotes(context, a)) {
+                for (const to of targets) {
+                    if (from === to || from.track !== to.track || from.midi !== to.midi || from.percussion !== to.percussion) continue;
+                    // 同音和弦逐个认领，已被其他成员占用时继续找
+                    if (from.end.equals(to.start) && context.connect(from, to)) break;
+                }
             }
         }
     }

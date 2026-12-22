@@ -310,9 +310,14 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
     for (const owner of relations("tie")) {
         const ends = owner.endPoints!;
         const list: Link[] = [];
-        for (let i = 1; i < ends.length; i++) list.push({ owner, from: ends[i - 1], to: ends[i] });
+        for (let i = 1; i < ends.length; i++) {
+            let from = ends[i - 1], to = ends[i];
+            if ((from.t.compare(to.t) || from.order - to.order) > 0) [from, to] = [to, from];
+            const link = { owner, from, to };
+            list.push(link);
+            push(linksInto, ownerOf(to), link);
+        }
         links.set(owner, list);
-        for (const link of list) push(linksInto, ownerOf(link.to), link);
     }
 
     let fifths = keyOf(DEFAULT_TONALITY).fifths;
@@ -618,24 +623,22 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
     const slurs = new Map<LayoutAttachment, Slur[]>();
     const partial = new Set<LayoutAttachment>();
     for (const [owner, list] of links) {
-        let run: Link[] = [];
-        const close = () => {
-            if (!run.length) return;
-            // 端点可以倒着写，画时按书写先后排序
-            const [from, to] = [drawn(run[0].from), drawn(run.at(-1)!.to)].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
-            if (from !== to) push(slurs, owner, { from, to });
-            run = [];
-        };
-        for (const link of list) {
-            const from = drawn(link.from), to = drawn(link.to);
-            if (link.tied) close();
-            else if (chordAt(from) && chordAt(to) && staffOf(from.track) === staffOf(to.track)) run.push(link);
-            else {
+        // 按原端点序列合并连续的圆滑线，遇到延音线、画不出的段或末尾时收束。
+        const ends = owner.endPoints!;
+        let start = 0;
+        for (let i = 0; i <= list.length; i++) {
+            const link = list[i];
+            if (link && !link.tied) {
+                const from = drawn(link.from), to = drawn(link.to);
+                if (chordAt(from) && chordAt(to) && staffOf(from.track) === staffOf(to.track)) continue;
                 partial.add(owner);
-                close();
             }
+            if (start < i) {
+                const [from, to] = [drawn(ends[start]), drawn(ends[i])].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+                if (from !== to) push(slurs, owner, { from, to });
+            }
+            start = i + 1;
         }
-        close();
     }
 
     const lines = new Map<number, TemporalNodeBase[]>();

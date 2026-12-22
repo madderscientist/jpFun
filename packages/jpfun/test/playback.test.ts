@@ -259,10 +259,15 @@ test("tie 只合并同轨同音且连续的单音", () => {
         assert(notes.length === 2, `${source}: only contiguous same-track unisons may merge`);
     }
 
-    // 反复让同一个端点产生多个 gesture，每一遍各串一条链
-    const repeated = playedNotes(compilePlayback(lower(`|: 1@a 1@b :| @tie(a,b)`)));
-    assert(repeated.length === 2 && repeated.every(note => note.duration.equals(2)),
-        `反复段内的连音线应在每一遍各合并一次，实际 ${repeated.length} 个音`);
+    const durations = (source: string) => playedNotes(compilePlayback(lower(source))).map(note => note.duration.toNumber());
+    deepStrictEqual(durations("1@a 2@b 2@c @tie(a,b,c)"), [1, 2]);
+    deepStrictEqual(durations("1@a 1@b 1@c @tie(c,b,a)"), [3]);
+    deepStrictEqual(durations("1@a 1@b 1@c @tie(a,c,b)"), [1, 2]);
+    // 倒写或省略标签时，每一遍仍各自延音。
+    for (const tie of ["@tie(a,b)", "@tie(b,a)", "@tie(a)", "@tie(b)"]) {
+        deepStrictEqual(durations(`|: 1@a 1@b :| ${tie}`), [2, 2], tie);
+    }
+    deepStrictEqual(durations("@slide({1 1@b}) @tie(b)"), [2]);
 
     // 已经当过代表的音之后又被吸收，重定向就串成了链，只穿透一层会静默丢音
     const crossed = playedNotes(compilePlayback(lower(`1@a 1@b 1@c 1@d @tie(b,c) @tie(a,b) @tie(c,d)`)));
