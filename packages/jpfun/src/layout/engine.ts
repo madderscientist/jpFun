@@ -75,8 +75,10 @@ export function layoutDocument(
         const host = createHost(node, hostPainter(node) ?? ABSENT);
         hosts.set(node, host);
         if (host.painter === ABSENT) absent.push(host);
-        else if (offsetOf(node).x || offsetOf(node).y) displaced.push(host);
-        return host;
+        else {
+            const { x, y } = offsetOf(node);
+            if (x || y) displaced.push(host);
+        } return host;
     };
     const placed = (host: LayoutHost) => host.painter !== ABSENT;
     /** 画法为成员新建的主体：只为本份 lowering 的可见节点，别份文档的节点在 lineOf 处报错 */
@@ -100,7 +102,7 @@ export function layoutDocument(
         prepareHost: host => prepare(host),
         layoutSubdomain: (owner, columns, root, attachments) => subdomain(context, owner, columns, root, attachments),
     };
-    const measurement = createMeasurement(query, notation, displaced);
+    const measurement = createMeasurement(query, notation, displaced, !!options.horizontalOnly);
     const subdomain = createSubdomains(notation, measurement, prepare, options.solver);
 
     // 1. 列拓扑在准备之前就已确定，记谱法不给主体的节点不占列；准备可见主体的固有尺寸与装饰尺寸

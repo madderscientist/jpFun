@@ -116,7 +116,7 @@ const NONE: readonly never[] = Object.freeze([]);
  *
  * displaced 是声明了平移的主体，随主体创建追加
  */
-export function createMeasurement(query: LayoutContext, notation: BoundNotation, displaced: readonly LayoutHost[]) {
+export function createMeasurement(query: LayoutContext, notation: BoundNotation, displaced: readonly LayoutHost[], horizontalOnly: boolean) {
     const { lineOf } = query;
     const bindings = new Map<LayoutAttachment, Binding>();
     /** 以节点为端点、在它准备时预留空间的附件 */
@@ -429,7 +429,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                     binding.constrained = true;
                     if (painter.prepareHorizontal) horizontal.push(binding);
                 }
-                if (binding.plan || !painter.createGeometry) continue;
+                if ((horizontalOnly && !owner) || binding.plan || !painter.createGeometry) continue;
                 const reads = decode(binding, painter.reads?.(views, query) ?? endPointsOf(attachment, lineOf), views, bindings);
                 // 省略的尾行没有视图，正文里读它的行结构不算越界
                 reads.outside ||= owner
@@ -438,6 +438,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 if (reads.outside && !owner) throw new Error("Layout attachment reads an object outside the layout");
                 graph.set(binding, reads);
             }
+            if (!graph.size) return;
 
             /** 依赖先于读者的本域测量 */
             const order: Reads[] = [];
