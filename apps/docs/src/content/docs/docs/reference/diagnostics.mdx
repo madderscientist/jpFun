@@ -10,8 +10,8 @@ import DiagnosticReference from "../../../../components/DiagnosticReference.astr
 
 jpFun 在解析、时间固化、排版、播放编译与编辑器变换过程中统一通过 `Diagnostic` 报告问题：
 
-- **`ErrorDiagnostic`（`E_*`）**：无法继续当前阶段的错误，由编译入口抛出（可通过捕获异常后读取 `error.diagnostics` 一并拿到此前已收集的警告）。
-- **`WarningDiagnostic`（`W_*`）**：可自动回退或忽略的问题，收集在 `result.diagnostics` 中。其中标注了 `strict → E_*` 的警告在 `@set(strict=true)`（或编译选项 `variables: { strict: true }`）下会升级为同名错误。
+- **`ErrorDiagnostic`（`E_*`）**：宽松模式下可选参数求值失败等错误会记录下来并继续编译，无法继续当前阶段的错误由编译入口抛出（可通过捕获异常后读取 `error.diagnostics` 一并拿到此前已收集的警告）。
+- **`WarningDiagnostic`（`W_*`）**：可自动回退或忽略的问题，收集在对应阶段的 `diagnostics` 中（`compileScore` 的排版诊断见 `result.layout.diagnostics`，播放诊断见 `compilePlayback` 的返回值）。其中标注了 `strict → E_*` 的警告在 `@set(strict=true)`（或编译选项 `variables: { strict: true }`）下会升级为同名错误。
 
 ## 多语言定制（重写 `Diagnostic.format`）
 
@@ -21,7 +21,7 @@ jpFun 在解析、时间固化、排版、播放编译与编辑器变换过程�
 Diagnostic.format(code: string, message: string, params?: DiagnosticParams): string
 ```
 
-默认实现会将 `message` 模板中的 `{key}` 占位符替换为 `params[key]`。要在宿主应用中实现多语言诊断，只需在调用 `compileScore`、`parse` 等入口之前重写这个静态函数，按 `code` 替换模板并委托回原始格式化函数即可：
+默认实现会将 `message` 模板中的 `{key}` 占位符替换为 `params[key]`。要在宿主应用中实现多语言诊断，只需在调用 `compileScore`、`lowerScore` 等入口之前重写这个静态函数，按 `code` 替换模板并委托回原始格式化函数即可：
 
 ```ts
 import { Diagnostic, compileScore } from "jpfun";

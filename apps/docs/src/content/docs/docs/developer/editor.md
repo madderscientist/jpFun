@@ -37,7 +37,7 @@ Webview 通信只传 SVG、源码范围或其他普通数据，不直接传包�
 | | 词法层 | 语义层 |
 | --- | --- | --- |
 | 入口 | `analyzeScoreSyntax(source)` | `compileScore(source, options)` |
-| 触发 | 每次按键，同步 | 防抖（playground 是 180ms），与渲染共用 |
+| 触发 | 源码变化时，同步 | 防抖（playground 是 180ms），与渲染共用 |
 | 产出 | `{ syntax, diagnostics }` | `{ lineStarts, maskedSource, diagnostics, ast, lowering, layout }` |
 | 出错 | 只记诊断，不抛 | 致命错误直接抛出，此时没有 AST |
 | 服务 | 高亮、补全、自动格式化、括号、函数名悬浮 | 预览渲染、去糖悬浮、诊断面板 |
@@ -75,9 +75,9 @@ Webview 通信只传 SVG、源码范围或其他普通数据，不直接传包�
 | 自动断行重排 | `reflowLineBreaks(source, compiled, options)` | `DocumentRangeFormattingEditProvider` / `CodeActionProvider` |
 | 标签跳转定义 | `syntax.tokens` + `ASTLabelNode.target` | `DefinitionProvider` |
 | 标签重命名 | `syntax.tokens` | `RenameProvider` |
-| 诊断 | `compiled.diagnostics` + 抛出错误的 `diagnostics` | `DiagnosticCollection` |
+| 诊断 | `compiled.layout.diagnostics` + `plan.diagnostics` + 抛出错误的 `diagnostics` | `DiagnosticCollection` |
 | 谱面预览 | `paintLayoutPages` + `RecordingPainter`，按页重放到 SVG / Canvas | Webview |
-| 源码 / 谱面双向定位 | `object.ast.sourceSpan + box`、`attachment.sourceSpan + regions` | Webview 消息 + `TextEditor.selection` |
+| 源码 / 谱面双向定位 | `node.ast.sourceSpan` + 主体内容框、`region.sourceSpan ?? attachment.sourceSpan` + 区域 | Webview 消息 + `TextEditor.selection` |
 | 分页、缩放与打印 | `layout.pages` + 前端页面组装 | Webview / Webview 打印 |
 | 实际播放 | `compilePlayback(lowering)` + Web Audio 适配器 | Webview |
 | MIDI 导出 | `PlaybackPlan.events` + SMF 适配器 | Webview 下载 |
@@ -101,7 +101,7 @@ playground 在执行前确认编译结果未过期，候选源码编译成功后
 
 ## 自动断行重排
 
-源码工具栏的自动换行菜单（`↵`）与交互面板的 `⇄ ↵` 按钮提供谱面行的自动重排：支持**按页面宽度自适应断行**与**固定每行小节数**（如 2 / 4 / 8 小节）。源码页有选区时只重排与选区相交的系统，无选区时重排全文；交互页走同一套游标快照与单步撤销机制。
+源码页与交互页共用的自动换行菜单（`↵`）提供谱面行的自动重排：支持**按页面宽度自适应断行**与**固定每行小节数**（如 2 / 4 / 8 小节）。源码页有选区时只重排与选区相交的系统，无选区时重排全文；交互页走同一套游标快照与单步撤销机制。
 
 核心算法由 `@jpfun/editor-tools/edit` 的 `reflowLineBreaks(source, compiled, options)` 提供，返回基于原始偏移的最小差异 `SourceEdit[]`（首尾未变字符自动裁去）。
 
@@ -124,12 +124,12 @@ playground 在执行前确认编译结果未过期，候选源码编译成功后
 
 ### 简要实现方案
 
-实现采用单遍 AST 流水线（见 [reflow-lines.ts](https://github.com/madderscientist/jpFun/blob/HEAD/packages/editor-tools/src/edit/reflow-lines.ts)），不做二次全量重编译：
+实现读取已编译的 AST（见 [reflow-lines.ts](https://github.com/madderscientist/jpFun/blob/HEAD/packages/editor-tools/src/edit/reflow-lines.ts)），按页宽断行时还会用 `horizontalOnly: "natural"` 重新编译草稿测宽：
 
-1. **关系标签显式化与去重**：直接读取已编译 AST 中关系节点的端点引用（`endPoints` / `from` / `to`），为隐式无标签的 `@tie` / `@beam` 自动分配不冲突标签并补全为标准调用，同时重命名重排域内的同名覆盖标签；输出时将每条关系挂载到其最晚端点所在系统末尾，杜绝跨行错绑。
-2. **统一拉平为 `V:` / `N:` / `L:` 语法糖**：将显式 `@voices` / `@voice` 与语法糖声部收敛到统一时间流（纯顶层无词单旋律保持原貌），音符流直接对原文 `SourceSpan` 做无损切片。
+1. **关系标签显式化与去重**：直接读取已编译 AST 中关系节点的端点引用（`endPoints` / `from` / `to`），为隐式无标签的 `@tie` / `@beam` 自动分配不冲突标签并补全为标准调用，同时重命名重排域内的同名覆盖标签；输出时将每条关系挂载到其最晚端点所在系统末尾。
+2. **统一拉平为 `V{}:` / `V[]:` / `V|:` / `N:` / `L:` 语法糖**：将显式 `@voices` / `@voice` 与语法糖声部收敛到统一时间流（纯顶层无词单旋律保持原貌），音符流直接对原文 `SourceSpan` 做无损切片。
 3. **歌词槽位还原与跨行样式闭合**：按各声部带 `lyric` 端口的时间点切分 `LyricSlot[]`——单汉字紧凑连写、ASCII 词空格分词、多字词与一字多音自动包裹 `{...}`，并按位掩码自动闭合/重开跨行或跨 `@` 空槽的 `*` / `**` / `_` / `^` 样式；静默小节若有行名或下方仍有活跃词行则输出 `L: @` 占位防错位。
-4. **按谱面时间映射测宽**：单次自然横排后，直接用二分查找将布局对象的精确谱面时间 `obj.t` 归入切点区间（同刻普通小节线归左段，`|: ` 与起音归右段），无需维护试排文本的字符偏移映射表。
+4. **按谱面时间映射测宽**：单次自然横排后，按草稿中的源码范围筛选主体，再用二分查找将布局对象的精确谱面时间 `obj.node.t` 归入切点区间（同刻普通小节线归左段，`|: ` 与起音归右段）。
 
 ## 语法着色
 
@@ -168,12 +168,13 @@ playground 的补全由 [jpfun-language.ts](https://github.com/madderscientist/j
 
 ### 按光标位置生成候选
 
-`complete()` 区分四类候选：
+`complete()` 区分五类候选：
 
-1. **函数名**：当前前缀以 `@` 开头时列出函数，通过 `snippetCompletion` 插入 `@name()`，把光标放进括号。VS Code 可使用 `SnippetString("name($0)")` 和 `triggerCharacters: ["@"]`。
+1. **函数名**：当前前缀以 `@` 开头时列出函数，通过 `snippet` 插入 `@name()`，把光标放进括号。VS Code 可使用 `SnippetString("name($0)")` 和 `triggerCharacters: ["@"]`。
 2. **参数名**：在可输入参数名的位置，从 `def.args` 中列出其他参数尚未使用的具名选项。编辑已有名称时不把当前参数排除，进入等号右侧后则停止提供参数名。
 3. **标签值**：只有当前参数类型为 `label`，且光标处于位置参数或具名参数的值中，才加入文档中已声明的标签。`@x` 形式的 `label` token 是声明，`@tie(x)` 中的 `x` 是引用；编辑参数名本身时不混入标签候选。
-4. **符号名**：当前前缀以 `$` 开头时，从 `Object.values(SymbolNode.table)` 提供内置符号名称和说明，直接插入 `$name`。与函数名补全默认使用 `defaultFunctions` 一致，用 `SymbolNode.with` 扩展的符号不在其中；候选列表只构建一次，后续输入由 CodeMirror 过滤。
+4. **符号名**：当前前缀以 `$` 开头时，从 `Object.values(SymbolNode.table)` 提供内置符号名称和说明，直接插入 `$name`。与函数名补全默认使用 `defaultFunctions` 一致，用 `SymbolNode.with` 扩展的符号不在其中。
+5. **变量**：表达式中输入 `@` 时，还会列出系统变量、可见的自定义变量和形参。
 
 `content` 需要额外区分“开始输入一个参数”与“正在输入内容”：仅在参数起点的空白或名称前缀处，提供匹配的**仅命名选项**。已经输入音符、内容块或其他内容时，外层参数名补全返回 `null`，不能把内容误当成名字。`@`、`$` 前缀和嵌套调用仍走各自的补全逻辑。
 
@@ -192,8 +193,8 @@ playground 的补全由 [jpfun-language.ts](https://github.com/madderscientist/j
 
 候选始终按**光标前的前缀**过滤，而不是按整个待替换名称过滤。所有参数候选共用一个 `applyParameterCompletion` 回调；接受时，它从最新的 `syntaxField` 重新查找调用和 `nameSpan`，不捕获生成候选时的旧区间：
 
-- 新参数还没有 `nameSpan`，就在补全区间插入 `name=`。
-- 已有命名参数则替换完整 `nameSpan`，保留原来的等号、两侧空白和值。
+- 新参数还没有 `nameSpan`，就在补全区间插入 `name=`。`@set` 先选函数时插入 `函数名.`。
+- 已有命名参数则替换 `nameSpan`（`@set` 在点号后补全时只替换参数名），保留原来的等号、两侧空白和值。
 
 例如在 `@voices(@voice(1), con▮nect  =  "[-]")` 中选择 `connect`，只规范化整个名称，保留 `  =  "[-]"`，不会留下名称后缀或再插入等号。在名称前、名称中或名称末尾接受补全，都遵循相同规则。
 
@@ -231,10 +232,10 @@ CodeMirror 悬浮回调的 `pos` 是离鼠标最近的字符边界：鼠标在�
 2. **语义层**：词法层未命中且 AST 未过期时，沿 `sourceSpan` 和 `children` 递归查找命中路径上最深的、带 `def` 的 `ASTFunctionNode`，先显示 `node.toString(source)` 生成的去糖等价写法，再显示文档。
 
 ```
-1/  的 /   ->  @div(@n(1, , 0, #000), 1)
-1^3^5 的 ^ ->  @up(@n(1,...), @n(3,...), @n(5,...))     // 扁平化后的真实结果
+1/  的 /   ->  @div(@n(1, "", 0, #000), 1)
+1^3^5 的 ^ ->  @up(@n(1,...), @n(3,...), @n(5,...), gap=2.16px)     // 扁平化后的真实结果
 2>3 的 >   ->  @grace(@n(3,...), @n(2,...), side=pre)
-|          ->  @bar(0, 22px)
+|          ->  @bar(0, 22.5px)
 ```
 
 去糖行只用于语法糖。若节点的 `sourceSpan` 与 `syntax.calls` 中某个条目的起止位置完全相同，则它是源码中的显式调用，去糖行与原文相同，无需重复显示。
@@ -245,7 +246,7 @@ CodeMirror 悬浮回调的 `pos` 是离鼠标最近的字符边界：鼠标在�
 
 去糖替换使用命中节点的 `node.sourceSpan` 和 `node.toString(source)`，不是只替换鼠标下的 token。对 `V{}:`、`V[]:`、`V|:`，核心词法结果将整个声明标记识别为一个 `operator`，后接的 `N:` 无论同行还是换行都继续独立着色；语义结果则让这些声明落在同一个 voices 节点的源码范围内。因此悬浮在声明上会显示整个连续声部块的去糖结果，替换也覆盖声明及成员，而非单独的 `V` 标记。
 
-`VoicesNode.toString` 将生效的连接设置显式写为末尾的 `connect` 参数：继承的预设被固定到输出中，局部声明输出自己的范围，只有 `V|:` 时也保留 `connect=""`。这些范围只影响视觉连接，输出仍是一个含全部直接声部的 `@voices`，不会生成分组函数或新音轨层级。编辑器不重新计算范围，也不依赖替换位置仍有原来的 `@set` 连接设置。
+`VoicesNode.toString` 将生效的连接设置显式写为 `connect` 参数，随后输出 `gap` 和 `minGap`：继承的预设被固定到输出中，局部声明输出自己的范围，只有 `V|:` 时也保留 `connect=""`。这些范围只影响视觉连接，输出仍是一个含全部直接声部的 `@voices`，不会生成分组函数或新音轨层级。编辑器不重新计算范围，也不依赖替换位置仍有原来的 `@set` 连接设置。
 
 高亮和回车格式化只需要核心 token，不必等待这个语义节点出现；去糖悬浮则必须等待当前版本的 AST。用户尚未完成 `V` 声明或后续声部时，继续使用词法容错结果，不拿旧块执行替换。
 
@@ -297,7 +298,7 @@ playground 自行控制 CodeMirror 悬浮框的关闭时机：悬浮框优先放
 
 ## 诊断
 
-- **非致命诊断**包含警告和已处理、允许继续编译的错误，记录在 `compiled.diagnostics` 中，编译仍会完成。
+- **非致命诊断**包含警告和已处理、允许继续编译的错误，记录在 `compiled.layout.diagnostics` 中，编译仍会完成。
 - **致命错误**由 `compileScore` 抛出，捕获到的 `Diagnostic` 通过 `diagnostics` 附带中断前已收集的诊断（末尾是它自身），一并展示。单行页面溢出在布局入口转换为带 span 的 `E_PAGE_OVERFLOW`。其他非 `Diagnostic` 异常没有 span，前端用一条「排版中断」文本行表示。
 - `Diagnostic` 提供 `code`、`message`、`span`（offset）和 `toLineCol(lineStarts)`。没有编辑器时可用 `lineStarts` 转换行列；playground 直接使用 `doc.lineAt(offset)`，VS Code 使用 `document.positionAt(offset)`。后两种方式也适用于致命错误，此时无法取得 `compileScore` 的 `lineStarts`。
 - 空 span（`start === end`）在显示时扩展为 1 个字符，使波浪线可见。
@@ -306,11 +307,11 @@ playground 自行控制 CodeMirror 悬浮框的关闭时机：悬浮框优先放
 
 `analyzeScoreSyntax` 也返回 `diagnostics`，例如未闭合调用、位置参数排在命名参数之后等。前端可自行决定是否在输入过程中展示这些诊断。playground 目前只展示编译路径的诊断，减少输入未完成时的错误提示。
 
-只有致命错误会自动切换到诊断面板，下一次编译成功后切回预览。非致命诊断即使是 error 级别，也只更新标签徽标，谱面继续显示。`compiled.diagnostics` 中的 `ErrorDiagnostic` 都允许编译继续，因此不能仅凭错误级别决定是否切换面板。
+致命错误和音高变换失败会自动切换到诊断面板，下一次编译成功后切回预览。普通输入的非致命诊断即使是 error 级别，也只更新标签徽标，谱面继续显示。`compiled.diagnostics` 中的 `ErrorDiagnostic` 都允许编译继续，因此不能仅凭错误级别决定是否切换面板。
 
 播放诊断也区分是否阻止继续运行，但不会自动切换右侧谱面。`PlaybackPlan.diagnostics` 与排版诊断合并进入统一列表；warning 同时在播放页显示数量，不阻止播放。`compilePlayback` 抛出的带 span 的 `Diagnostic` 会禁用走带，并同时显示在诊断列表和播放页。只有用户点击播放页摘要时才切到诊断页。
 
-远程脚本、AudioContext 和 MIDI 下载失败没有源码位置，只在播放页显示，不生成源码波浪线。
+远程脚本、AudioContext 和 MIDI 下载失败没有源码位置，音源和 AudioContext 错误在播放页显示，MIDI 导出失败还会更新状态栏，不生成源码波浪线。
 
 ## 播放与 MIDI 导出
 
@@ -417,7 +418,7 @@ playground 将每个 `layout.pages[i].bounds` 展示为独立纸张，纵向排�
 
 ### 位置映射
 
-源码与谱面共用一份不依赖渲染后端的映射：可见 Temporal 使用 `ast.sourceSpan + box`，最终 `PlacedAttachment` 使用 `sourceSpan + regions`。
+源码与谱面共用一份不依赖渲染后端的映射：可见 Temporal 使用 `ast.sourceSpan` 和 `getLayoutBounds(host, true)`，最终 `PlacedAttachment` 使用 `regions` 和 `region.sourceSpan ?? attachment.sourceSpan`。
 
 除顶层 `layout.hosts` 外，前端还遍历 `lowering.astToTemporal`，经 `layout.hostOf` 取得折叠成员的本轮主体，因此 grace/up 内部音符与各层复合体均可分别命中。`regions` 来自最终 attachment geometry，不包含试测轮的几何结果。自动 beam 的 span 取首末端点及其生效 div 作用域的并集。
 
@@ -457,7 +458,7 @@ closeBrackets: { brackets: ["(", "{", "[", "\""] }
 
 playground 使用 Tab 接受补全，回车插入换行。VS Code 默认允许 Tab 和回车接受补全；要保持相同交互，可在 `[jpfun]` 作用域下设置 `editor.acceptSuggestionOnEnter: "off"`。
 
-playground 还提供行号、括号匹配、多光标、搜索、`Alt+Z` 切换折行、选中空白可视化和 `Ctrl+Enter` 手动排版。接入 VS Code 时，可复用编辑器已有的通用编辑功能。
+playground 还提供行号、括号匹配、多光标、搜索、`Alt+Z` 切换折行和选中空白可视化。接入 VS Code 时，可复用编辑器已有的通用编辑功能。
 
 ## 当前限制
 
@@ -466,7 +467,7 @@ playground 还提供行号、括号匹配、多光标、搜索、`Alt+Z` 切换�
 - **查找引用**：尚不能从音符列出所有引用它的位置。`F2` 已计算绑定到同一个声明的引用，但没有提供引用列表 UI。
 - **语义高亮**：尚未对未绑定标签、未知函数名等进行错误着色。这需要遍历 AST，仅靠 token 不足以判断。
 - **全文格式化**和**代码折叠**：已有回车时为上一行补空格的功能，但不提供完整文档的格式化命令。
-- **增量解析**：每次按键仍会重新扫描全文词法信息。若需要支持更大规模的乐谱，可先考虑按行或大括号边界进行区间重扫。节点复用还需处理两个问题：`span` 使用绝对 offset，且 AST 会改写 grammar 阶段的 span 对象。
+- **增量解析**：每次修改源码仍会重新扫描全文词法信息。若需要支持更大规模的乐谱，可先考虑按行或大括号边界进行区间重扫。节点复用还需处理两个问题：`span` 使用绝对 offset，且 AST 会改写 grammar 阶段的 span 对象。
 
 ## 已知问题
 

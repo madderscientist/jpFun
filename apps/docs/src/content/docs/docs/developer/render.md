@@ -15,12 +15,12 @@ SVG 和 Canvas 实现同一绘制协议，共用布局结果。公共调用示�
 | 层次 | 职责 |
 | --- | --- |
 | 符号与附属对象 | 根据最终几何发出文本、线段和路径等绘制命令 |
-| 绘制调度 | 决定图层顺序，将命令分配到页面并转换页面原点 |
+| 绘制调度 | 决定图层顺序，将命令分配到页面，保留全局坐标 |
 | `Painter` 后端 | 将通用命令写成 SVG、执行 Canvas API，或记录为命令数据 |
 
 坐标以布局 px 为单位。设备像素比、显示缩放和容器尺寸属于宿主；它们不会改变乐谱的布局坐标。因而同一份布局可以多次绘制，也可以在不同后端之间复用。
 
-文本测量虽然与后端和字体有关，但发生在布局之前。需要改变字体度量时必须重新编译，不能由 Painter 在绘制阶段修正尺寸。
+文本测量虽然与后端和字体有关，但发生在布局过程中。需要改变字体度量时可以复用 `lowering` 重新排版，不能由 Painter 在绘制阶段修正尺寸。
 
 ## Painter 接口
 所有后端都实现下面这组基本绘图操作：
@@ -60,14 +60,14 @@ Canvas 对应的入口是 `renderLayoutPagesToCanvas`。调用方准备每页的
 
 `RecordedPaintCommand` 除五种图元外，还包含 `{ kind: "begin-group"; group: PaintGroup }` 和 `{ kind: "end-group" }`，只关心图元时可将其过滤掉。
 
-数字音符默认使用等宽文本居中绘制，SVG 使用 `text-anchor="middle"`，Canvas 使用 `textAlign="center"`。后端不依赖解析器实例，只消费 `compileScore` 返回的 `layout`。
+数字音符默认按字符 `0` 的宽度居中绘制，SVG 使用 `text-anchor="middle"`，Canvas 使用 `textAlign="center"`。后端不依赖解析器实例，只消费 `compileScore` 返回的 `layout`。
 
 ## 图形与文本测量
-文本和固定图形分别处理。数字音符、休止符、歌词、声部名以及 `@text` 都通过 `drawText` 绘制，其中数字音符和休止符使用等宽字体居中显示。
+文本和固定图形分别处理。数字音符、休止符、歌词、声部名以及 `@text` 都通过 `drawText` 绘制，其中数字音符和休止符按字符 `0` 的宽度居中显示。
 
 文本尺寸由 `TextMeasurer` 提供，包括宽、高和 baseline。默认实现的结果是确定的，不依赖运行环境中的字体测量。
 
-需要匹配宿主字体的真实宽度时，传入 `CanvasTextMeasurer`。具体函数在解析期固化 font/fontSize，在测量和绘制中使用相同 TextStyle；Canvas 测量和绘制共用字体字符串生成规则。默认数字字体可由 numberfont 或函数 font 参数覆盖，普通文字使用 font 类别设置。
+需要匹配宿主字体的真实宽度时，传入 `CanvasTextMeasurer`。具体函数在解析期固化 font/fontSize，在测量和绘制中使用相同 TextStyle；Canvas 测量和绘制共用字体字符串生成规则。默认数字字体可由 `numberfont` 覆盖，普通文字使用 font 类别设置。
 
 Web 字体由宿主通过 CSS/FontFace 加载，不由 jpFun 下载。下面假设宿主已经声明了 ScoreText 字体，并复用同一个测量器：
 
@@ -93,7 +93,7 @@ const compiled = compileScore(source, { textMeasurer });
 2. Temporal 对象及其装饰，例如附点、减时线和上下八度点。每个主体由 `paintVisual(painter, host)` 绘制：先开组，再画主体和装饰，最后闭组。
 3. `foreground` attachment，例如 tie、beam 和歌词。
 
-装饰按 `decorations` 的注册顺序绘制，不按上下空间的 `order` 重新排序。省略 `paint` 的装饰只预留布局空间，不产生绘制命令；外框留白和实际边框的绘制职责分别由装饰空间与 background attachment 承担。
+装饰按 `decorations` 的注册顺序绘制，不按上下空间的 `order` 重新排序。省略 `paint` 的装饰只预留布局空间，不产生绘制命令；外框留白和实际边框的绘制职责由 `box` 附件在预留、横向准备和背景绘制时承担。
 
 `up`、`down`、`grace`、`arp` 等容器在自己的 `paint` 中对每个成员调用 `paintVisual`，因此成员连同装饰一起绘制，成员的组嵌套在容器的组内。这些成员不在 `DocumentLayoutResult.hosts` 中，所以引擎不会再画一遍。自定义容器绘制成员时也应调用 `paintVisual`，而不是直接调用成员的 `paint`，否则成员的装饰和分组都会丢失。
 
@@ -117,7 +117,7 @@ kind 的来源：
 ```xml
 <g data-kind="grace">
     <g data-kind="note"><text>1</text></g>          <!-- 宿主 -->
-    <g data-kind="note"><text>2</text><line /></g>  <!-- 倚音 -->
+    <g data-kind="note"><text>2</text><rect /></g>  <!-- 倚音 -->
     <path />                                         <!-- 钩线 -->
 </g>
 ```

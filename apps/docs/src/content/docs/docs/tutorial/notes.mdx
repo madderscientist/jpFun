@@ -123,7 +123,7 @@ export const pitchModeComparison = `\
 
 下面两小节的音高完全相同，前一小节使用完整函数，后一小节使用语法糖：
 
-export const noteSugarExample = `@key(C4)   % 调性的写法就是数字音高的简写\n
+export const noteSugarExample = `@key(C4)   % 调性的写法就是字母音高的简写\n
 @note(1) @note(2, "#") @note(3, "", 2) @note(6, "b", -1) @note(C, "bb", 2) |
 1 #2 3'' @note("b6,") Cbb2 |`;
 
@@ -171,7 +171,7 @@ export const ottavaExample = `\
 export const accidentalCarryExample = `\
 #1 1 | {
 @set(note.carry=true) #1 1 1' n1 1
-} | #1 @n(1, carry=true) 1 |
+} | #1 @n(1, carry=true) 1 |\n
 @set(note.carry=true)
 C#4 C#4 C4 C#4 | @key(D4) F#4 F4 F4 F#4 |`;
 

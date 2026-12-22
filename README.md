@@ -81,13 +81,13 @@ pnpm run typecheck         # 构建包依赖后检查包和编辑器类型（tsx
 - `packages/convert/`：`@jpfun/convert` 的源码、转换测试和浏览器转换脚本
 - `packages/editor-tools/`：不依赖 DOM、CodeMirror 或 VS Code 的编辑器工具
 - `packages/staff/`：`@jpfun/staff` 的源码、Bravura 字形表与生成脚本
-- `apps/playground/`：通过 `workspace:*` 使用三个包公开入口的 Vite 网页应用；负责文件读写、MIDI/XML 文件解析和音频调度
+- `apps/playground/`：通过 `workspace:*` 使用四个包公开入口的 Vite 网页应用；负责文件读写、MIDI/XML 文件解析和音频调度
 - `apps/docs/`：基于 Starlight 的文档网站，包含教程、函数速查和开发者文档
 - `scripts/`：仓库开发脚本
 
 ## 应用
 1. 从五线谱制作工具到简谱：导出为 MusicXML 再导入本项目。
-2. 从图片到简谱：用 Audivers 等工具得到 MusicXML，再导入本项目。
+2. 从图片到简谱：用 Audiveris 等工具得到 MusicXML，再导入本项目。
 3. 作为大模型操作音乐的工具。比如将 [grammar.md](./packages/jpfun/grammar.md) 交给多模态大模型，直接根据图片谱生成 jpFun 脚本。
 4. 将简谱嵌入自己的网站！就像本项目的教程一样。
 

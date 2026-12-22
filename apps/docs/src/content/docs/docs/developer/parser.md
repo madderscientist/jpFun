@@ -34,13 +34,15 @@ flowchart TB
 
 ## 函数声明与参数绑定
 
-每个函数节点都是 `ASTFunctionNode` 的派生类实例，包含函数调用的所有信息（比如定义、语法糖怎么解析等），会被注册到引擎中供解析器和编辑器使用。
+函数类或值函数会被注册到引擎中供解析器和编辑器使用。每个函数节点都是 `ASTFunctionNode` 的派生类实例，保存一次具体调用的信息。
 
 函数类的静态 `def` 定义调用名、参数类型和默认值。以 [DivNode](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 为例：
 
 ```ts
 static override def: FunctionDef = {
     name: ["div", "/"],
+    description: "减时线",
+    details: "@div(1, 2) 等价于 1//",
     args: [
         {
             type: "content" as const,
@@ -82,10 +84,10 @@ static override def: FunctionDef = {
 
 | `paramType` | 策略 | 不进表达式（直接返回） | 进入 `evalArg → evalExpr` 的条件 |
 | --- | --- | --- | --- |
-| `number` | 试错回落 | `Number.isFinite(Number(text))`（如 `2`、`-0.5`） | 不是合法有限数字字面量（如 `@n`、`1 + 2`、`@fact(5)`、错写 `abc`） |
+| `number` | 试错回落 | `Number.isFinite(Number(text))`（如 `2`、`-0.5`） | 不是合法有限数字字面量（如 `@count`、`1 + 2`、`@fact(5)`、错写 `abc`） |
 | `boolean` | 试错回落 | 严格小写 `true` / `false` | 除此之外一切（如 `!@c`、`@k < 2`、错写 `1`） |
 | `length` | 试错回落 | `parseLength(text)` 成功（有限数字 + 可选 `px` / `em`，如 `80`、`2em`） | 不是长度字面量（如 `@fontsize * 2`、`@gap + 4px`、错写 `10pt`） |
-| `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @n`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
+| `string` | 白名单触发 | 其余一律按普通文字走 `parseText`（如 `red`、`#f00`、`a+b`、孤立 `"`、单独未定义变量 `@foo` 与裸内置名 `@note`） | 仅两种情况：<br/>1. 以成对 `"` 开头且闭合引号后还有内容（如 `"第" + @count`）；<br/>2. 以 `@标识符` 开头，且后面还有内容 **或** 该变量已定义（如 `@s`、`@s + "x"`、`@f()`） |
 | `any` / `function` | 总是求值 | 无字面量快路径 | 一律进入；`any` 不查出口类型 |
 | `content` | 永不求值 | 直接 `expandContent` 展开为节点（只有节点函数声明 `content` 参数，不产生内容值） | 永不进入 |
 | `label` | 查表 | 按 `labelCutoff` 在 `labelableNodes` 匹配整段文本；找不到时严格模式抛 `E_UNKNOWN_LABEL`，非严格模式记录 `W_UNKNOWN_LABEL`（必填或额外标签参数丢弃该调用节点，选填标签参数退回 `undefined`） | 永不进入 |
@@ -116,8 +118,8 @@ interface CallInfo {
 2. 第二阶段进行具体调用：`parseCallNode` 转交 `invoke(this, callNode, true)` 命中 `DivNode`，由 `resolveArgs` 按槽位去重、匹配声明并逐个解析实参（多余的位置参数和未知的命名参数在这里给出警告）：
    - 第 0 个参数声明为 `content`，因此会新建一个子 `ParserContext`，对参数区间 `{1}` **调用 `ParserContext.parse()`**，把解析结果作为参数值（语法树在此长出子树）；
    - 命名参数 `n=2.8` 声明为 `number`，直接解析为数字 `2.8`。
-3. 解析器将这一轮得到的 `FunctionArgs` 映射 `{ 0 → NoteNode, "n" → 2.8 }`、调用区间、上下文和可选原始 `CallInfo` 交给 `DivNode` 构造函数。
-4. 构造函数用 `getArgValue(args, ctx)` 取齐参数，把递归解析出来的 `NoteNode` 保存为自己的子节点并设置 `parent`，同时固定上下文信息、完成自身校验（此例将 `n` 修正为 `2` 并记录 `W_DIV_INVALID_N`）。`getArgValue` 按声明顺序返回值，优先级为：**显式命名值 → 显式位置值 → 作用域中的 `函数主名.参数名` → 声明的默认值**。
+3. 解析器将这一轮得到的 `FunctionArgs` 映射 `{ 0 → ASTBraceNode, "n" → 2.8 }`、调用区间、上下文和可选原始 `CallInfo` 交给 `DivNode` 构造函数。
+4. 构造函数用 `getArgValue(args, ctx)` 取齐参数，把递归解析出来的 `ASTBraceNode`（内含 `NoteNode`）保存为自己的子节点并设置 `parent`，同时固定上下文信息、完成自身校验（此例将 `n` 修正为 `2` 并记录 `W_DIV_INVALID_N`）。`getArgValue` 按声明顺序返回值，优先级为：**显式命名值 → 显式位置值 → 作用域中的 `函数主名.参数名` → 声明的默认值**。
 
 ## 作用域、变量与表达式求值
 
@@ -133,7 +135,7 @@ interface CallInfo {
 
 系统选项、`函数主名.参数名` 预设与自定义变量共用 `ParserContext.variables` 一张表，随子上下文浅拷贝继承。`ASTtypes.ts` 的 `resolveSetting` 负责把 `函数.参数` 的别名归一为主名，供 `@set` 写入与 `getVariable` 读取共用；`fontsize` 内部以 px 数值存储，读取时还原为长度值。表达式读取 `@名字` 时若 `getVariable` 未命中，会回落查 `ctx.functions`，使内置函数也能作为一等值传递。
 
-**值域与参数契约的分界**：表达式与变量的值域（`ValueMap`、`Value`、`ContentValue`、`Callable`、`isContentValue`）集中在 `evalExpr.ts`；`ASTtypes.ts` 只保留 AST 与函数参数契约（`ParamValueMap extends ValueMap` 另加 `label`、`any`、`raw`），并转导出值类型。节点函数构造器收到的 `FunctionArgs` 为 `Map<string | number, paramValue | ASTNodeBase>`（`content` 槽位已展开为 `ASTNodeBase`）。
+**值域与参数契约的分界**：表达式与变量的值域（`ValueMap`、`Value`、`ContentValue`、`Callable`、`isContentValue`）集中在 `evalExpr.ts`；`ASTtypes.ts` 只保留 AST 与函数参数契约（`ParamValueMap extends Omit<ValueMap, "content">`，重新定义 `content`，另加 `label`、`any`、`raw`），并转导出值类型。节点函数构造器收到的 `FunctionArgs` 为 `Map<string | number, paramValue | undefined>`（`content` 槽位已展开为 `ASTNodeBase`）。
 
 **惰性内容值**：`ContentValue = { kind: "content", start, end, params? }` 只保存源码区间，不提前构造 AST 节点；每次放置时经 `expandContent` 在新子上下文中重新解析，因而产出全新节点并动态继承展开处的设置与变量（乐谱中展开包成 `ASTBraceNode`，节点函数的 `content` 槽位在单节点时解包）。
 
@@ -145,7 +147,7 @@ interface CallInfo {
 
 **统一的错误恢复（`skipArg`）**：`evalArg` 求值/类型校验失败与 `expandContent` 展开失败共用同一套恢复边界——非严格模式下，可选参数记录诊断、回滚本次登记的 `labelableNodes` 并跳过该参数（退回默认值）；必填参数、严格模式、预算与栈耗尽错误一律直接抛出，防止被下游缺参错误掩盖真因。
 
-**语法糖文字隔离**：正文 `"…"`、`L:` 歌词与 `N(…):` 等简写中的名称不经 `parseArgWithType`，直接调用 `parseText` 解码，永不触发求值；显式 `@voice(...)` 的歌词走常规 `extraArgs: "string"`，照常求值。
+**语法糖文字隔离**：正文 `"…"`、`L:` 歌词与 `N(…):` 等简写中的名称不经 `parseArgWithType`，直接调用 `parseText` 解码，永不触发求值；显式 `@voice(...)` 的位置歌词走常规 `extraArgs: "string"`，命名歌词由 `VoiceNode` 将 `raw` 实参按字符串求值。
 
 ### 函数值与调用
 
@@ -169,7 +171,7 @@ interface CallInfo {
 
 ## 语法糖解析
 
-语法糖直接参与两轮解析，生成与显式调用相同的 AST 结构，`sourceSpan` 指向原来的简写。处理范围由当前内容层级决定，例如 `@div(1/, 2)` 中的 `1/` 在第一个参数的子上下文中解析。
+语法糖直接参与两轮解析，通常生成与显式调用相同的 AST 结构（括号连音线生成两个 `TieMarkNode`，在 Lowering 时配对），`sourceSpan` 指向原来的简写。处理范围由当前内容层级决定，例如 `@div(1/, 2)` 中的 `1/` 在第一个参数的子上下文中解析。
 
 ### 函数注册与两轮钩子
 

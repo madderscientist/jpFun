@@ -22,7 +22,7 @@ import ScoreExample from "../../../../components/ScoreExample.astro";
 | `gap` | 上一行下沿（含歌词等全部内容）到下一行主旋律上沿的标准间距，默认 `1em` |
 | `minGap` | 下一行顶部的连音线、高音点、上叠音符等外扩内容会先借用 `gap`，借用后与上一行至少保留的间距，默认 `0.4em`，不超过 `gap` |
 
-两者都可以为负，此时上下两行会重叠；`em` 相对于调用处的字号。参数可以按位置写，也可以按名称写：
+两者都可以为负，此时上下两行可能重叠；`em` 相对于调用处的字号。参数可以按位置写，也可以按名称写：
 - `@br(2em)` 或 `@br(gap=2em)` 只改变这一次换行的行距。
 - `@set(br.gap=1.5em)` 修改之后所有换行（包括下文的顶层空行）的默认行距，通常写在曲谱开头。
 - 同一时刻多个声部都写了 `@br` 时只换一次行，行距取较大值。
@@ -82,7 +82,7 @@ export const blankLineExample = `% 等价于 1 2 | @br() 3 4 |
 
 | 参数 | 作用 |
 | --- | --- |
-| `width` | 页面宽度，必须大于 `0` 和左右边距 |
+| `width` | 页面宽度，必须大于 `0` 和左右边距之和 |
 | `height` | 页面高度；小于等于 `0px` 表示不自动分页，页面随内容向下延长(仍可手动换页) |
 | `top`、`bottom` | 上、下边距 |
 | `left`、`right` | 左、右边距 |
@@ -141,7 +141,7 @@ export const lineFillExample = `\
 下面故意使用很矮的页面，便于看清分页效果。六行音符每页放两行，最终得到三页：
 
 export const paginationExample = `\
-@page(width=200px, height=100px, top=10px, bottom=20px,
+@page(width=200px, height=90px, top=10px, bottom=20px,
     left=20px, right=20px, numbering="第 1 页 / 共 1 页")
 @set(br.gap=5px)
 1 2 3 4 @br()

@@ -125,7 +125,7 @@ export function parseNoteName(
 
     return diagnose ? new ErrorDiagnostic(
         "E_WRONG_NOTE_NAME",
-        '@note 的第 1 个参数（name）格式错误：首字符 "{ch}" 不合法，期望 A-G (a-g)、0-9、X 或 Z 开头，或在开头直接使用升降号（#/b/n）',
+        '@note 的第 1 个参数（name）格式错误：首字符 "{ch}" 不合法，期望 A-G、0-9、X 或 Z 开头，或在开头直接使用升降号（#/b/n）',
         { start, end: start + 1 },
         { ch },
     ) : null;

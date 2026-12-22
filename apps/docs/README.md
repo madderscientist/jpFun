@@ -7,8 +7,8 @@
 教程目录：`src/content/docs/docs/tutorial/`。
 
 - `index.mdx`：教程入口，当前是第一课。
-- `grammar.mdx`：函数调用与参数，`sidebar.order: 2.0`。
-- `composition.mdx`：基本类型，`sidebar.order: 2.1`；后续音符章为 `2.2`。
+- `call.mdx`：函数调用与参数，`sidebar.order: 2.0`。
+- `type.mdx`：基本类型，`sidebar.order: 2.1`；后续音符章为 `2.2`。
 - 新课程：复制下面的模板为该目录下的 `.mdx` 文件。侧栏会自动收录，`sidebar.order` 控制顺序。
 
 ````mdx
@@ -83,7 +83,7 @@ Markdown 中的数学公式由 KaTeX 渲染；`mermaid` 代码块会按需转换
 
 ## 首页与截图
 
-首页为 `src/pages/index.astro`，公共页面外框为 `src/components/SitePage.astro`，全站颜色与文档样式为 `src/styles/custom.css`。jpFun 品牌使用系统内置 Trebuchet MS 粗体，不安装或下载品牌字体。logo 右侧的渐隐谱面使用 `ScoreSvg`，当前源码为 `PLAYGROUND_EXAMPLE`；替换它的 `source` 即可更换谱面，无需手工生成 SVG。竖屏时谱面仍在右侧，高度延伸到操作按钮下方，靠近底部才淡出。
+首页为 `src/pages/index.astro`，公共页面外框为 `src/components/SitePage.astro`，全站颜色与文档样式为 `src/styles/custom.css`。jpFun 品牌使用系统内置 Trebuchet MS 粗体，不安装或下载品牌字体。logo 右侧的渐隐谱面使用 `ScoreSvg`，当前源码为 `indexJPFUN`；替换它的 `source` 即可更换谱面，无需手工生成 SVG。竖屏时谱面仍在右侧，高度延伸到操作按钮下方，靠近底部才淡出。
 
 页面截图放在 `public/images/`，在首页优势区域之后增加 `<figure>`，图片地址使用 `withBase("images/文件名.webp")`。
 

@@ -25,7 +25,7 @@ const result = compileScore(source);
 const pages = renderLayoutPagesToSvg(result.layout);
 ```
 
-`pages` 是按页排列的 SVG 字符串数组。浏览器可以将其插入页面，Node.js 可以写入文件，静态站点可以在构建时嵌入 HTML。编译成功后，应用仍应检查 `result.diagnostics` 中的可恢复问题。
+`pages` 是按页排列的 SVG 字符串数组。浏览器可以将其插入页面，Node.js 可以写入文件，静态站点可以在构建时嵌入 HTML。编译成功后，应用仍应检查 `result.layout.diagnostics` 中的可恢复问题。
 
 不使用打包器时，可以通过 classic script 加载浏览器核心包，API 暴露在全局变量 `jpfun` 上：
 
@@ -69,9 +69,10 @@ compileScore(source, options?): CompileScoreResult
 
 | 字段 | 内容 | 常见用途 |
 | --- | --- | --- |
-| `lineStarts` | 每个逻辑行在源码中的起始偏移 | 把诊断位置换算成行列号 |
+| `lineStarts` | 每个原始行（含续行）在源码中的起始偏移 | 把诊断位置换算成行列号 |
 | `maskedSource` | 注释、续行符和字符串外 CRLF 中的 CR 经等长空格替换后的源码 | 按原始偏移检查有效源码字符 |
-| `diagnostics` | 解析、固化和布局阶段共享的诊断 | 展示语法、参数和排版问题 |
+| `diagnostics` | 解析和固化阶段共享的诊断 | 展示语法、参数和音乐时间问题 |
+| `layout.diagnostics` | 上述诊断的副本和本轮布局诊断 | 展示本次编译和排版的全部问题 |
 | `ast` | 完整 AST 根节点 | 源码工具、自定义分析 |
 | `lowering` | 音乐时间、轨道和关系对象 | 播放、MIDI 或时间分析 |
 | `layout` | 页面、对象位置和最终几何 | SVG、Canvas 或自定义渲染 |
@@ -96,14 +97,14 @@ const compiled = compileScore(source, {
 
 ## 处理诊断
 
-能够恢复的问题会进入 `compiled.diagnostics`，编译仍然返回可用的 AST 和布局。每条诊断都包含稳定的 `code`、说明文字 `message`、源码偏移 `span` 以及可选的结构化参数 `params`：
+能够恢复的问题会进入 `compiled.layout.diagnostics`，编译仍然返回可用的 AST 和布局。每条诊断都包含稳定的 `code`、说明文字 `message`、源码偏移 `span` 以及可选的结构化参数 `params`：
 
 ```ts
 import { ErrorDiagnostic, compileScore } from "jpfun";
 
 const compiled = compileScore(source);
 
-for (const diagnostic of compiled.diagnostics) {
+for (const diagnostic of compiled.layout.diagnostics) {
   const range = diagnostic.toLineCol(compiled.lineStarts);
   console.log({
     severity: diagnostic instanceof ErrorDiagnostic ? "error" : "warning",
@@ -115,7 +116,7 @@ for (const diagnostic of compiled.diagnostics) {
 }
 ```
 
-需要自定义多语言提示时，可在编译前替换静态格式化函数 `Diagnostic.format(code, message, params)`；完整的占位符说明与全部 `E_*` / `W_*` 列表见 [错误与警告码参考](../reference/diagnostics/)。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
+需要自定义多语言提示时，可在编译前替换静态格式化函数 `Diagnostic.format(code, message, params)`；完整的占位符说明与全部 `E_*` / `W_*` 列表见 [错误与警告码参考](../../reference/diagnostics/)。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
 
 无法恢复的错误会让 `compileScore`、`lowerScore` 和 `compilePlayback` 抛出中断编译的那条 `Diagnostic`，因此处理用户输入时还应包住调用。它的 `diagnostics` 依次包含中断前已收集的诊断，末尾是它自身；单独抛出、未经编译入口的诊断只包含自身。中断点之后的源码没有被检查，修复后再次编译才会报告。其他异常属于内部错误，应原样展示，不要假定它带有源码位置。`Diagnostic` 的 `toString()` 返回 `code: message`。
 
@@ -125,7 +126,7 @@ import { Diagnostic, compileScore } from "jpfun";
 try {
   const compiled = compileScore(source);
   showScore(compiled.layout);
-  showDiagnostics(compiled.diagnostics);
+  showDiagnostics(compiled.layout.diagnostics);
 } catch (error) {
   if (error instanceof Diagnostic) showDiagnostics(error.diagnostics);
   else showInternalError(error);

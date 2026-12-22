@@ -114,7 +114,7 @@ interface PlaybackNoteInput extends PlaybackSpanInput {
 
 反复结束线回到此前最近的反复开始线。例如 `|: 1 |: 2 :| 3 :|` 展开为 `1 2 2 3 2 3`，与 MuseScore 一致。
 
-`playbackMarks` 只能由进入时间流、拥有列位置的 Temporal 声明。attachment 可以通过 `playbackFlow(columnOf)` 用自身端点声明区间，但不能单独声明标记。
+`playbackMarks` 由 Temporal 声明，折叠成员的标记映射到宿主所在列。attachment 可以通过 `playbackFlow(columnOf)` 用自身端点声明区间，但不能单独声明标记。
 
 显式 flow 的 `range` 必须是时间列内的升序闭区间，`jump` 目标必须位于 `0..columns.length`，其中 `columns.length` 表示跳到文末。不符合要求时分别抛出 `E_PLAYBACK_FLOW_RANGE` 或 `E_PLAYBACK_FLOW_JUMP`。
 
@@ -186,7 +186,7 @@ emitter.scaleFollowingBpm(FERMATA_BPM_SCALE, 1, 2, { followConnections: true });
 
 系统对控制时刻与效果边界进行一次排序扫描，按 key 的活动区间数维护比例；同刻处理完成后，仅在 effective BPM 改变时生成 `tempo`。每个 `control` 回调只执行一次，`stateAt` 返回与内部时间线隔离的快照。反复回跳或前跳到目标列时按该列的 `column.bpm` 恢复基础速度。
 
-program 同样先由 `onTimeState` 保存到记谱位置，默认值为 0。它按 Track 流动，不进入全局 `PlaybackSystemState`。编译器按实际访问顺序维护每轨当前 program，只在变化时生成 `program-change`。
+program 同样先由 `onTimeState` 保存到记谱位置，默认值为 0。它按 Track 流动，不进入全局 `PlaybackSystemState`。编译器按实际访问顺序维护每轨当前 program，在首次读到该轨音色或音色变化时生成 `program-change`。
 
 反复回跳时，目标音符的快照会恢复对应音色，无需在全局系统状态中增加每轨状态表或跳转快照。目前尚不支持 ControlChange 和 PitchBend。
 
@@ -196,7 +196,7 @@ program 同样先由 `onTimeState` 保存到记谱位置，默认值为 0。它�
 
 ```ts
 interface PlaybackOrigin {
-    node: TemporalNodeBase;
+    readonly node: TemporalNodeBase;
 }
 ```
 
@@ -215,7 +215,7 @@ accent 原地修改 velocity；ornament 返回多个子音段，下一层 transf
 
 | 阶段与上下文 | 可读取的数据 | 可执行的修改 |
 | --- | --- | --- |
-| 结构：`PlaybackHookContext` | 此前发布的 `spans` 与有声子集 `notes`，两者共享对象 | 修改区间边界与音段属性，通过 `extend` 接续已有区间，或通过 `transform` 为已发布音段追加声音变换 |
+| 结构：`PlaybackHookContext` | 此前发布的 `spans` 与有声子集 `notes`，两者共享对象 | 修改区间边界与音段属性，通过 `emitter.extend` 接续已有区间，或通过 `transform` 为已发布音段追加声音变换 |
 | 关系：`PlaybackRelationContext` | 全部冻结的有声音段 `notes` | 通过 `connect(from, to)` 尝试建立连接 |
 | 声音：`PlaybackTransformContext` | 输入音段的副本，以及 `stateAt(time)` 返回的最终状态快照 | 修改或替换自己的音段列表，保持原起点且不超出原音段终点 |
 
@@ -262,7 +262,7 @@ note 根据已保存的音高、力度和当前演奏区间调用 `emitter.note`
 
 ### Meter
 
-meter 发布 TimeSignature。与其他 Temporal 一样，事件按实际控制流访问生成，因此反复段内的拍号每遍都会出现，反复段外的拍号只出现一次。
+meter 在分子和分母均为正时发布 TimeSignature。拍号事件按实际控制流访问生成，跳转后恢复目标列的拍号，连续相同的拍号只输出一次。
 
 core 保留任意正整数分母。Standard MIDI File 只能表示以 2 为幂的分母，MIDI 适配器在导出时检查这一限制。
 
@@ -290,12 +290,12 @@ ornament 用 `stateAt(note.start).effectiveBpm` 决定极端速度下的密度�
 
 `@tremolo(content, n=3)` 在结构阶段通过 `defer` 定位本次访问发布的音段，并通过 `context.transform` 挂载声音展开变换：
 
-- **单音震音**：将目标音段（含后续增时线或无修饰连音合并后的完整时值）按 $1/2^n$ 四分音符（至少 2 个子音）等分为同音重复子音。
-- **双音震音**：在第二个目标发布完成后，结合紧邻的前一目标将两段区间扩展到共同总窗口 $[t_0, t_2]$（第二段起点置于 $t_0 + \text{step}$），再分别以奇偶槽位展开为交替子音（至少 2 对交替）。
+- **单音震音**：将目标音段（含后续增时线或无修饰连音合并后的完整时值）以 $1/2^n$ 四分音符为目标间隔（子音数四舍五入并限制在 2～256），等分为同音重复子音。
+- **双音震音**：在第二个目标发布完成后，结合紧邻的前一目标将两段区间扩展到共同总窗口 $[t_0, t_2]$（第二段起点置于 $t_0 + \text{step}$），再分别以奇偶槽位展开为交替子音（交替次数四舍五入并限制在 2～128 对）。
 
 ### Gliss
 
-`@gliss(from, to)` 在两端均具有有效音高且起点为音符或延续音符的增时线时，通过 `defer` 与 `context.transform` 将起点（或所标增时线及其后续延音）区间按半音阶等分为 $|midi_{to} - midi_{from}|$ 个离散步进子音；标在增时线上时，增时线之前的本音部分与首个同音步进子音保持连续，不产生二次起音。
+`@gliss(from, to)` 在两端均具有有效音高、相差超过一个半音且起点为音符或延续音符的增时线时，通过 `defer` 与 `context.transform` 将起点（或所标增时线及其后续延音）区间按半音阶等分为 $|midi_{to} - midi_{from}|$ 个离散步进子音；标在增时线上时，增时线之前的本音部分与首个同音步进子音保持连续，不产生二次起音。
 
 ### Dyn
 
@@ -308,9 +308,9 @@ dyn 通过力度记号模块导出的 `dynamicMarkVelocity` 识别内置力度�
 - **终点无记号**：区间内增量按记谱时间从 0 线性变化到 `dv`；区间后保持完整增量，直到同轨下一个力度记号所在时刻，或下一次原始力度变化（兼顾其他写入力度的函数）。记号重写同一力度也会结束保持。
 - **终点同刻有记号**：以该记号为目标，从终点前一个音符的实际力度（含其他 dyn 的保持增量）线性过渡，区间后不再保持，`dv` 只决定楔形方向。
 
-增量叠加在每个音符已保存的力度上，区间内的力度记号仍独立生效，多条 dyn 的贡献按数值加法累计，最后统一限幅并取整。线性段与保持段都用差分数组累计，整体按音符数线性执行。
+增量叠加在每个音符已保存的力度上，区间内的力度记号仍独立生效，多条 dyn 的贡献按数值加法累计。按轨排序并用二分查找定位区间后，线性段与保持段都用差分数组累计。先结算终点无力度记号的渐变，再结算终点有记号的渐变，每轮限幅，最后取整。
 
-播放编译只根据 note 的 `playbackState.velocity` 发布 NoteOn。反复访问相同 Temporal 时，会重放同一条记谱力度曲线。
+播放编译以 note 的 `playbackState.velocity` 为基础，重音等修饰还会改变 NoteOn 的力度。反复访问相同 Temporal 时，会重放同一条记谱力度曲线。
 
 ### Dash
 
