@@ -159,6 +159,13 @@ test("automatic page-width DP breaks long lines and respects unbreakable beams a
     });
     assert.ok(scoped.next.startsWith("1 2 | 3 4 |\n\n% === 第二段 ==="));
     assert.ok(scoped.next.endsWith("5 6 |\n\n7 1' |"));
+
+    for (const relation of ["@tie(x,y)", "@volta(x,y,1)"]) {
+        const source = `|: 1@x |\n\n3 | 2@x |\n\n2@y :| ${relation}`;
+        const start = source.indexOf("2@x");
+        const { next } = runReflow(source, { barsPerLine: 1, ranges: [{ start, end: start + 3 }] });
+        assert.equal(next, source.replace("3 | ", "3 |\n\n"));
+    }
 });
 
 test("automatic breaks measure natural widths with the given notation", () => {
@@ -316,6 +323,13 @@ test("reflow counts lyric slots on the voice's own track only when splitting or 
     assert.deepEqual(runReflow(excess.next, { barsPerLine: 1 }).edits, []);
     assert.equal(runReflow(excess.next, { barsPerLine: 2 }).next, "N: 1 | 2 & 3 |\nL: a b c");
     assert.deepEqual(runReflow("N: 1 & 2 |\nL: a b\n\nN: 3 |\nL: c", { barsPerLine: 2 }).edits, []);
+});
+
+test("重排保留函数调用，按展开的音符分配歌词", () => {
+    const source = '@set(m=@fun({@n(@pitch) | @n(@pitch) |}, pitch)) N: @m("2")';
+    assert.equal(runReflow(source, { barsPerLine: 1 }).next, source);
+    const lyrics = "@set(m={1 2}) N: @m() | 3 4 |\nL: a b c d";
+    assert.equal(runReflow(lyrics, { barsPerLine: 1 }).next, "@set(m={1 2}) N: @m() |\nL: a b\n\nN: 3 4 |\nL: c d");
 });
 
 test("reflow splits and merges bracket ties across N: systems without losing pairing", () => {
