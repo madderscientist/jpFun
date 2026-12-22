@@ -447,6 +447,9 @@ test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () 
     expectLayoutError("@head(center={@page()})", "E_HEAD_INTERNAL_BREAK");
     const overflow = expectLayoutError("@page(height=36px, top=10px, bottom=10px) @page() 1", "E_PAGE_OVERFLOW");
     assert(overflow.span.start === overflow.span.end - 1, "page overflow must point to the unplaceable score content");
+    const empty = "@page(height=50px,top=10px,bottom=10px) 1@a @br() @br() 2@b" + " @tie(a,b)".repeat(5);
+    const start = empty.indexOf("@br()");
+    deepStrictEqual(expectCompileError(empty, "E_PAGE_OVERFLOW").span, { start, end: start + "@br()".length });
     assert(compileValid("{1 @page(justify=false) 2}").layout.pages.length === 2, "ordinary blocks support page");
     deepStrictEqual(compileScore("@pb() @pagebreak()").diagnostics.map(d => d.code), ["W_UNKNOWN_FUNCTION", "W_UNKNOWN_FUNCTION"]);
     for (const [source, code] of [["1 @page(justify=invalid) 2", "E_EXPR_SYNTAX"], ["1 @page(once=invalid) 2", "E_EXPR_SYNTAX"]]) {

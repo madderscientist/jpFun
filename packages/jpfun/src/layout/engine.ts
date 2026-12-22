@@ -194,15 +194,16 @@ export function layoutDocument(
         paginated = paginateLayoutLines(lines, i => ({ height: solutions[i].height, gap: gapOf(i, solutions[i]) }));
     } catch (error) {
         if (!(error instanceof PageLayoutError)) throw error;
-        // 用溢出的元素的 span 构成 Error
         let start = Infinity;
         let end = -Infinity;
         for (const { node } of lineHosts[error.line] ?? []) {
             start = Math.min(start, node.ast.sourceSpan.start);
             end = Math.max(end, node.ast.sourceSpan.end);
         }
-        if (Number.isFinite(start)) throw Diagnostic.error.PageOverflow(error.requiredHeight, error.availableHeight, { start, end });
-        throw error;
+        const span = Number.isFinite(start) ? { start, end }    // 有可见主体，标记整行内容
+            : lines[error.line].pageStart?.sourceSpan           // 空行由 @page() 开启，标记这个 page
+            ?? result.columns.find(column => lineOf(column[0]) === error.line)![0].ast.sourceSpan;  // 遍历时间列，找到该行的第一个事件，通常就是 @br()
+        throw Diagnostic.error.PageOverflow(error.requiredHeight, error.availableHeight, span);
     }
     const { pages, lineTops } = paginated;
     place(lineTops);
