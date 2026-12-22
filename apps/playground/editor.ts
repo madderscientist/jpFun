@@ -253,12 +253,12 @@ export function createSourceEditor(options: SourceEditorOptions): EditorView {
                 keymap.of([
                     { key: "Alt-z", run: toggleLineWrapping },
                     { key: "Enter", run: view => options.isAutoFormatEnabled() && insertFormattedNewline(view) },
+                    { key: "Mod-Enter", run: () => { options.onCompile(); return true; } },
                     ...closeBracketsKeymap,
                     ...defaultKeymap,
                     ...historyKeymap,
                     ...searchKeymap,
                     indentWithTab,
-                    { key: "Mod-Enter", run: () => { options.onCompile(); return true; } },
                 ]),
                 editorTheme,
                 EditorView.updateListener.of(update => {

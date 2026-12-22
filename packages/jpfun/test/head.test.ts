@@ -9,6 +9,7 @@ import { compilePlayback } from "../src/playback/compile.js";
 import {
     assert,
     commandsOfKind,
+    compileValid,
     expectLayoutError,
     expectLoweringError,
     layoutOf,
@@ -50,7 +51,7 @@ const textBoxes = (source: string | Layout) =>
     Object.fromEntries([...textObjects(source)].map(([text, object]) => [text, object.box]));
 
 test("head 三槽分别合列，所有行共用一个纵向分组，标题与同行正文共轴", () => {
-    const { lowering, layout } = compileScore(`@head(left={"L1" "L2"}, center={"T" "C"}, right="R") 1`);
+    const { lowering, layout } = compileValid(`@head(left={"L1" "L2"}, center={\n"T"\n"C"\n}, right="R") 1`);
     const columns = lowering.columns.filter(column => column[0].kind === "text");
     assert(columns.length === 3 && columns[0].length === 2 && columns[1].length === 2 && columns[2].length === 1,
         "同槽的文字对齐，不跨槽合列");

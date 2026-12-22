@@ -11,6 +11,7 @@ import {
     ASTBraceNode,
     ASTFunctionNode,
     ASTNodeBase,
+    ASTTextNode,
     type ASTFunctionClass, type FunctionDef,
     type FunctionArgs,
     type LengthValue,
@@ -461,7 +462,11 @@ H.tempo: 94
             ASTNodeBase | undefined, ASTNodeBase | undefined, ASTNodeBase | undefined, LengthValue,
         ];
         this.gap = ctx.length2px(gap);
-        const rows = (value: ASTNodeBase | undefined) => !value ? [] : value instanceof ASTBraceNode ? value.content : [value];
+        const rows = (value?: ASTNodeBase) => {
+            if (!value) return [];
+            const nodes = value instanceof ASTBraceNode ? value.content : [value];
+            return nodes.filter(node => !(node instanceof ASTTextNode) || /\S/.test(node.toString(ctx.source)));    // 为了源码完整性所以有后一个判断
+        };
         this.slots = [
             new HeadSlotNode(span, this, "left", rows(left)),
             new HeadSlotNode(span, this, "center", rows(center)),
