@@ -3,8 +3,7 @@ import type { CallArgumentInfo, CallInfo } from "../grammarType.js";
 import { Diagnostic } from "../../diagnostic.js";
 import { findClosingQuote } from "./string-utils.js";
 
-// 函数名：允许字母/下划线，以及符号别名（@/ @. @-）
-const CALL_NAME_CHAR_RE = /[A-Za-z0-9_./-]/;
+const CALL_NAME_CHAR_RE = /[\w./|$-]/;
 
 /**
  * 尝试在 `source` 的 `atPos` 位置读取一个以 `@` 开头的调用表达式，例如 `@name(...)`

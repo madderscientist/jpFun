@@ -37,7 +37,7 @@ const markdown = node?.def ? functionDoc(node.def) : undefined;
 - `callAt` / `argumentIndexAt`: query the active call and argument from syntax analysis.
 - `parameterDocAt`: returns `{ pos, doc }` or `null`; optionally accepts a custom function-definition map.
 - `functionNodeAt`: finds the innermost documented function in a compiled AST.
-- `completionsAt`: returns a UTF-16 replacement range, function/symbol/parameter/label candidates, and an optional prefix validation regex. Candidates include core metadata for lazy documentation rendering; the host handles filtering, snippets, and acceptance.
+- `completionsAt`: returns a UTF-16 replacement range, function/symbol/parameter/label/variable candidates, and an optional prefix validation regex. Candidates include core metadata for lazy documentation rendering; the host handles filtering, snippets, and acceptance.
 - `parameterCompletionEdit`: returns a core `SourceEdit` for accepting a parameter name, preserving an existing `=` and value. Recompute it against the current document when accepting cached suggestions.
 - `labelJumpAt`: resolves a reference to its target's source span, falling back to the declaration when no current AST is available.
 - `labelSymbolAt`: returns the label name, declaration name span, and reference name spans for definition/reference providers and renaming. Repeated declarations with the same name remain separate groups; returned name spans exclude `@`.
@@ -80,8 +80,8 @@ const nextSource = applySourceEditsToText(source, inserted.edits);
 - `createScoreEditIndex`: indexes editable stream targets (`note`, `dash`, `bar`, `meter`, `key`, `tempo`, `rest`), relation targets (`tie`, `gliss`, `tuplet`, `dyn`, `ottava`, `volta`, `beam`), and the default insertion slot with active meter/measure progress.
 - `editTargetAt` / `editHitAt` / `adjacentEditTarget` / `insertSlotAfter`: resolve targets or insertion slots from source spans or layout coordinates.
 - `applyScoreEditAction`: computes `SourceEdit[]` and the next selection/insertion anchor for note pitch/accidental/octave/rhythm/symbol/grace changes, step note insertion (with optional full-measure auto-barline), barline/meter/key/tempo edits, barline reflow, line-break reflow (`reflow-lines`), and deletion (with orphan `@label` cleanup).
-- `reflowLineBreaks`: pulls compatible systems onto a unified timeline, normalizes unlabeled `@tie` / `@beam` calls with conflict-free explicit `@label`s, converts `@voices` / `@voice` into `V:` / `N:` / `L:` sugar, and re-breaks lines by natural page width (dynamic programming) or a fixed `barsPerLine`, optionally scoped to selection `ranges`. Widths are measured with the remaining options, the same `compileScore` options as the preview (such as `textMeasurer` and `notation`); the `reflow-lines` action takes them too.
-- `applyRelationCommand`: builds multi-endpoint `@tie`, `@gliss`, `@beam`, `@tuplet`, `@dyn`, `@ottava`, and `@volta` edits from picked targets, reusing existing labels or allocating conflict-free labels automatically.
+- `reflowLineBreaks`: pulls compatible systems onto a unified timeline, normalizes unlabeled `@tie` / `@beam` calls with conflict-free explicit `@label`s, converts `@voices` / `@voice` into `V{}:` / `V[]:` / `V|:` / `N:` / `L:` sugar, and re-breaks lines by natural page width (dynamic programming) or a fixed `barsPerLine`, optionally scoped to selection `ranges`. Widths are measured with the remaining options, the same `compileScore` options as the preview (such as `textMeasurer` and `notation`); the `reflow-lines` action takes them too.
+- `applyRelationCommand`: builds multi-endpoint `@tie`, `@gliss`, `@beam`, `@dyn`, `@ottava`, and `@volta` edits from picked targets, reusing existing labels or allocating conflict-free labels automatically. `@tuplet` wraps the selected range directly.
 
 All utilities are also exported from the package root.
 

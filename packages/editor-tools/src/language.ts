@@ -306,6 +306,8 @@ export interface ScoreCompletions {
     validFor?: RegExp;
 }
 
+const FUNCTION_PREFIX = /^@[\w./|$-]*$/;
+
 export function completionsAt(
     source: string,
     analysis: SyntaxAnalysis,
@@ -318,10 +320,14 @@ export function completionsAt(
     if (activeToken && (activeToken.kind === "comment" || activeToken.kind === "string" && source[activeToken.span.start] !== "@")) {
         return null;
     }
+    // 左括号前的调用名仍可能是标签，表达式里的符号别名（如 @$）则可能还没有完整 token
+    const nameStart = activeToken?.kind === "function" || activeToken?.kind === "label" ? activeToken.span.start : pos - 2;
     let start = pos;
-    while (start > 0 && /[\w.]/.test(source[start - 1])) start--;
-    if (start > 0 && (source[start - 1] === "@" || source[start - 1] === "$")) start--;
-    else if (start === pos && pos >= 2 && source[pos - 2] === "@" && (source[pos - 1] === "-" || source[pos - 1] === "/")) start = pos - 2;
+    if (nameStart >= 0 && FUNCTION_PREFIX.test(source.slice(nameStart, pos))) start = nameStart;
+    else {
+        while (start > 0 && /[\w.]/.test(source[start - 1])) start--;
+        if (start > 0 && (source[start - 1] === "@" || source[start - 1] === "$")) start--;
+    }
     const word = source.slice(start, pos);
     const range = { start, end: pos };
     // `$` 补全只列内置符号表；SymbolNode.with 派生的符号表不在其中
@@ -346,7 +352,7 @@ export function completionsAt(
         for (const [name, definition] of definitions) {
             candidates.push({ label: `@${name}`, kind: "function", detail: definition.description, definition });
         }
-        return { range, candidates, validFor: /^@[\w./-]*$/ };
+        return { range, candidates, validFor: FUNCTION_PREFIX };
     }
     const { tokens, calls } = analysis;
     const call = callAt(calls, pos);
