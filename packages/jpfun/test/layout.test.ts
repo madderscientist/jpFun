@@ -399,7 +399,7 @@ test("同一行的轨像一条轨一样互相避让：占位不重复计宽，�
 test("同列同轨溢出元素按节点可查，且无锁乱序 hook 仍按末列与内层顺序执行", () => {
     const [a, b, other] = [new Track(), new Track(), new Track()];
     const make = (track: Track, T: Fraction, w: number) =>
-        layoutElement({ alpha_L: 0, alpha_R: 0 }, { x: 0, w, anchor: w / 2 }, { t: Fraction.ZERO, T, track });
+        layoutElement({ alpha_L: 0, alpha_R: 0 }, { x: 0, w, anchor: w / 2 }, { t: new Fraction(), T, track });
     // 单轨与多轨下，同列同轨较短元素落在溢出槽，按节点查询仍能各自命中
     for (const extra of [[], [make(b, Fraction.ONE, 40)]]) {
         const long = make(a, Fraction.ONE, 20);

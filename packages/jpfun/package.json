@@ -44,7 +44,7 @@
     "prepack": "node ../../scripts/copy-licenses.mjs && pnpm run build",
     "typecheck": "tsc -p test/tsconfig.json",
     "test": "node --import tsx --test \"test/*.test.ts\"",
-    "bench": "node --import tsx test/bench.ts"
+    "bench": "tsc -p tsconfig.json && node --import tsx test/bench.ts"
   },
   "keywords": [
     "numbered-musical-notation",
@@ -56,9 +56,9 @@
   "author": "madderscientist",
   "license": "Apache-2.0",
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }
