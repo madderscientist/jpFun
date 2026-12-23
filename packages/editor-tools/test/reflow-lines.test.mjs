@@ -20,20 +20,11 @@ function runReflow(source, options = {}) {
 }
 
 function playbackSignature(lowering) {
-    const plan = compilePlayback(lowering);
-    return plan.events.map(e => {
-        switch (e.kind) {
-            case "note-on":
-            case "note-off":
-                return `${e.kind}@${e.at.toString()}:t${e.track}:m${e.midi}`;
-            case "program-change":
-                return `prog@${e.at.toString()}:t${e.track}:p${e.program}`;
-            case "tempo":
-                return `tempo@${e.at.toString()}:${e.bpm}`;
-            case "time-signature":
-                return `meter@${e.at.toString()}:${e.numerator}/${e.denominator}`;
-        }
-    });
+    const { events, tempoMap } = compilePlayback(lowering);
+    return {
+        events: events.map(({ sourceSpans, ...event }) => event),
+        tempos: tempoMap.map(({ clock, ...point }) => point),
+    };
 }
 
 test("unlabeled @tie and bare @ placeholders receive fresh labels and become explicit calls", () => {

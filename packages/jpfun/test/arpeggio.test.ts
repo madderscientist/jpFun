@@ -78,8 +78,8 @@ test("不发声成员占用延迟槽，但系统状态仍在和弦时刻生效",
         assert(notes.map(note => note.start.toString()).join(",") === "0,1/4",
             `${source}: the silent middle member must still consume one arpeggio slot`);
         if (source.includes("@tempo")) {
-            const tempo = plan.events.find(event => event.kind === "tempo" && event.bpm === 80);
-            assert(tempo?.at.equals(0), "a merged system-state event must not inherit an arbitrary member slot");
+            const tempo = plan.tempoMap.find(point => point.bpm === 80);
+            assert(tempo?.performance === 0, "和弦中的定速应在琶音开始时生效");
         }
     }
 });

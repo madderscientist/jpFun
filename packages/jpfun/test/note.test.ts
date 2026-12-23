@@ -5,6 +5,7 @@ import { ASTTextNode, type ASTFunctionNode } from "../src/functions/ASTtypes.js"
 import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import { pathBounds } from "../src/layout/path.js";
 import { compileScore } from "../src/pipeline.js";
+import { compilePlayback } from "../src/playback/compile.js";
 import { transformNotes, type NoteTransform } from "../src/functions/note/index.js";
 import { applySourceEdits } from "../src/functions/note/source-transform.js";
 import { assert, compileValid, expectCompileError, layoutOf, lower, nearly, parse, recordCommands } from "./helpers.js";
@@ -309,9 +310,9 @@ test("tempo 与 key 自己上谱，set 纯词法，不可见事件不分配布�
         ast: ASTFunctionNode & { color: string };
     };
 
-    const noteColumn = loweredState.columns.find(column => column.includes(stateNote))!;
+    const [tempo] = compilePlayback(loweredState).score.timeline().bpm;
     assert(stateResult.hosts.length === 3, "tempo and key draw themselves; set stays purely lexical");
-    assert(noteColumn.bpm === 90, "tempo must be frozen into the column at its score position");
+    assert(tempo.at.equals(stateNote.t) && tempo.value === 90, "tempo must be set at the note's score position");
     assert(stateNote.resolvedMidi === 62, "key D4 must resolve jianpu 1 to MIDI 62");
     assert(stateNote.ast.color === "#f00", "set must solidify the note color during parsing");
     assert(invisibleStateEvents.every(event => stateResult.hostOf(event) === undefined),

@@ -77,6 +77,8 @@ interface Lane {
 interface TrackRegion {
     start: number;
     end: number;
+    /** 区间开头的全轨换音色，先于 @stack 分叉 */
+    program?: number;
     lanes: Lane[];
 }
 
@@ -288,16 +290,21 @@ function splitRegions(items: readonly QuantizedItem[], scoreEnd: number) {
 /** 新分叉子轨首次继承宿主音色，仅在实际变化或复用子轨失步时写入 @program */
 function assignLanePrograms(segments: readonly TrackRegion[], programs: ReadonlyMap<number, number>) {
     const entries = [...programs];
-    const lanePrograms: (number | undefined)[] = [DEFAULT_PROGRAM];
+    const lanePrograms: number[] = [];
     let next = 0;
     let active = DEFAULT_PROGRAM;
     for (const segment of segments) {
-        if (entries[next]?.[0] === segment.start) active = entries[next++][1];
+        if (entries[next]?.[0] === segment.start) {
+            active = entries[next++][1];
+            segment.program = active;
+        }
         const interior = next;
         while (next < entries.length && entries[next][0] < segment.end) next++;
         const exit = next > interior ? entries[next - 1][1] : active;
         for (const [laneIndex, lane] of segment.lanes.entries()) {
-            if ((lanePrograms[laneIndex] ?? active) !== active) (lane.programs ??= new Map()).set(segment.start, active);
+            if (laneIndex > 0 && (lanePrograms[laneIndex] ?? active) !== active) {
+                (lane.programs ??= new Map()).set(segment.start, active);
+            }
             for (let index = interior; index < next; index++) (lane.programs ??= new Map()).set(...entries[index]);
             lanePrograms[laneIndex] = exit;
         }
@@ -492,11 +499,11 @@ function renderTrack(
     scoreEnd: number,
     bars: ReadonlySet<number>,
     orderedBars: readonly number[],
-    lineBreaks: ReadonlySet<number>,
+    lineBreaks: ReadonlySet<number> | undefined,
     render: (region: TrackRegion, lane: Lane, regionBars: readonly number[], lineSpan: number) => string[],
     showName: boolean,
 ) {
-    const lineCount = lineBreaks.size + 1;
+    const lineCount = (lineBreaks?.size ?? 0) + 1;
     const outputs: string[][] = Array.from({ length: lineCount }, () => []);
     // segments 按时间递增且连续，小节线与行号可沿游标单向推进
     let barCursor = 0;
@@ -504,13 +511,14 @@ function renderTrack(
     for (const region of track.segments) {
         if (region.start > 0 && bars.has(region.start)) {
             outputs[lineCursor].push("|");
-            if (lineBreaks.has(region.start)) lineCursor++;
+            if (lineBreaks?.has(region.start)) lineCursor++;
         }
+        if (lineBreaks && region.program !== undefined) outputs[lineCursor].push(`@program(${region.program})`);
         while (barCursor < orderedBars.length && orderedBars[barCursor] <= region.start) barCursor++;
         const barStart = barCursor;
         let lineEnd = lineCursor;
         while (barCursor < orderedBars.length && orderedBars[barCursor] < region.end) {
-            if (lineBreaks.has(orderedBars[barCursor])) lineEnd++;
+            if (lineBreaks?.has(orderedBars[barCursor])) lineEnd++;
             barCursor++;
         }
         const regionBars = orderedBars.slice(barStart, barCursor);
@@ -749,7 +757,7 @@ export function convertMidiJsonToJpFun(
             scoreEnd,
             bars,
             orderedBars,
-            breaks,
+            lineBreaks,
             (region, lane, regionBars, lineSpan) => renderLane(
                 lane,
                 region.start,

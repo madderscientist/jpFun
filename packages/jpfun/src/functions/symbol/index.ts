@@ -1,10 +1,10 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { deepFreeze } from "../../freeze.js";
 import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
-import { MERGE_KEY_DEFAULT, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type {
-    PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook,
+    PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook, PlaybackState,
 } from "../../playback/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import {
@@ -70,7 +70,7 @@ export interface SymbolDefinition {
     /** 横向对齐点，使用符号自身坐标；默认采用完整图形的中心 */
     readonly anchor?: number;
     /** 写入本位置之后持续生效的状态，例如力度记号的 velocity */
-    readonly onTimeState?: (state: TimeState) => void;
+    readonly onPlaybackState?: (state: PlaybackState) => void;
     /** 发布系统控制，或注册对同一折叠序列后续音符的局部变换 */
     readonly emitPlayback?: (emitter: PlaybackEmitter) => void;
     /** 贴在所在列上的标记，供 D.S. 这类跳转回查 */
@@ -243,7 +243,7 @@ class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
         super();
         this.ast = ast;
         this.mergeKey = MERGE_KEY_DEFAULT;
-        this.onTimeState = ast.definition.onTimeState;
+        this.onPlaybackState = ast.definition.onPlaybackState;
         this.emitPlayback = ast.definition.emitPlayback;
         this.playbackMarks = ast.definition.playbackMarks;
         this.bounds = symbolBounds(ast.definition.shapes ?? []);

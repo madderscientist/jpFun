@@ -74,7 +74,7 @@ compileScore(source, options?): CompileScoreResult
 | `diagnostics` | 解析和固化阶段共享的诊断 | 展示语法、参数和音乐时间问题 |
 | `layout.diagnostics` | 上述诊断的副本和本轮布局诊断 | 展示本次编译和排版的全部问题 |
 | `ast` | 完整 AST 根节点 | 源码工具、自定义分析 |
-| `lowering` | 音乐时间、轨道和关系对象 | 播放、MIDI 或时间分析 |
+| `lowering` | 记谱时间、音高、轨道和关系对象 | 播放、MIDI 或时间分析 |
 | `layout` | 页面、对象位置和最终几何 | SVG、Canvas 或自定义渲染 |
 
 `maskedSource` 是预处理阶段的中间结果，与输入源码等长，所有字符偏移仍对应原始源码。预览可以借它判断一次源码点击是否落在已被掩码的注释内。保存文档时应使用原始源码。
@@ -180,23 +180,33 @@ renderLayoutPagesToCanvas(
 布局和播放并列消费 `lowering`。只需要播放、导出 MIDI 或分析演奏顺序时，用 `lowerScore` 跳过布局。它接受 `functions` 和 `variables`，返回上表中除 `layout` 外的字段；解析和时间固化的诊断仍会保留。
 
 ```ts
-import { compilePlayback, lowerScore } from "jpfun";
+import { compilePlayback, Fraction, lowerScore, performanceTimeToBpm, performanceTimeToSeconds } from "jpfun";
 
 const score = lowerScore(source);
 const plan = compilePlayback(score.lowering);
+const initial = plan.score.stateAt(new Fraction(0));
+console.log(initial.bpm, initial.timeSignature, initial.velocity, initial.program, initial.pitchShift);
 
 console.log(score.diagnostics, plan.diagnostics);
-console.log(plan.events);
 console.log(plan.durationSeconds);
+for (const event of plan.events) {
+  if (event.kind !== "note-on") continue;
+  const qn = event.at.toNumber();
+  const seconds = performanceTimeToSeconds(plan.tempoMap, qn);
+  const bpm = performanceTimeToBpm(plan.tempoMap, qn);
+  console.log(event.midi, event.velocity, seconds, bpm);
+}
 ```
 
 如果已经用 `compileScore` 显示谱面，直接复用 `compiled.lowering` 即可，不要再调用 `lowerScore`。两个入口都不会自动生成播放计划或发声。
 
-`PlaybackPlan` 包含按演奏时间排序的速度、拍号、音色、NoteOn 和 NoteOff 事件。编译器已经完成反复展开、完整延音、速度效果合并和装饰音展开；应用按这些最终事件调度声音，并通过 `scoreMap` 将播放位置映射回原谱。
+`plan.score.stateAt(time, track?)` 接受反复展开前的记谱位置（`Fraction`），返回该处的只读快照。速度、累计秒数与拍号全谱共享。连续力度、音色和以半音计的音高偏移取自指定轨道，省略轨道时取正文根轨。`plan.score.timeline(track?)` 可查询各属性的折点。实际起音力度见 NoteOn 的 `event.velocity`，其中已计入取整和重音等局部修饰。[演奏状态与插件示例](../playback/#读写演奏状态)
 
-`performanceDuration` 是总演奏时值，单位 QN；`durationSeconds` 是沿 Tempo 积分得到的秒数。休止符参与时值和速度效果计算，`tracks` 仅包含最终实际发声的轨道。编译期区间与音段留在核心内部，Web Audio、Web MIDI 和 MIDI 文件适配器共同消费 `events`。
+`plan.events` 按演奏位置排列拍号、音色、NoteOff 和 NoteOn 事件。`plan.tempoMap` 提供瞬时速度和时间换算。按秒定位时用 `secondsToPerformanceTime` 反查演奏位置。
 
-应用负责音频设备、实时调度和 MIDI 字节编码。可恢复问题保存在 `plan.diagnostics` 中；阻止编译的问题会抛出带源码位置的诊断，其 `diagnostics` 同样保留中断前的诊断，应用应分别处理这两种结果。
+`flowEnd` 是演奏路线终点，`performanceDuration` 是含休止与余音的总时值，两者都用 QN 表示。`durationSeconds` 是总秒数。`tracks` 只包含实际发声的轨道。播放器可用 `secondsToScoreTime(plan, seconds)` 显示谱面进度。Fine 后若有余音，播放进度停在路线终点。点击谱面时，`scoreTimeToSeconds(plan, qn)` 定位到最早演奏的一遍。
+
+应用负责音频设备、实时调度和 MIDI 字节编码。检查 `score.diagnostics` 中的谱面诊断，并合并 `plan.diagnostics` 中的演奏诊断。阻止编译的问题会抛出带源码位置的诊断，其 `diagnostics` 保留本阶段中断前的诊断。
 
 异常庞大的反复结构可以通过 `{ maxFlowSteps }` 显式提高默认的 65,536 列访问预算；超过预算会抛出错误，而不会返回截断的计划。时间映射、区间协议与事件结构见[播放](../playback/)，浏览器中的计划缓存和设备适配见[编辑器集成](../editor/)。
 

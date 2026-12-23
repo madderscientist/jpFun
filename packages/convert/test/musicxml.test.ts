@@ -739,9 +739,8 @@ test("MusicXML ending 生成 volta、覆盖延音并支持分支 tie 链", () =>
       && source.includes("^ @tempo(7.5)") && source.includes("^ @1(F4)"),
     `标准 mode、复合拍号与两类 tempo 应输出，中途 tempo/key 用 up 附着到首个生效音符：${source}`);
     const plan = compilePlayback(lower(source));
-    const tempos = plan.events.filter(event => event.kind === "tempo");
-    assert(plan.diagnostics.length === 0 && tempos.some(event => event.at.equals(0) && event.bpm === 90)
-      && tempos.some(event => event.at.equals(1) && event.bpm === 7.5),
+    assert(plan.diagnostics.length === 0 && plan.tempoMap.some(point => point.performance === 0 && point.bpm === 90)
+      && plan.tempoMap.some(point => point.performance === 1 && point.bpm === 7.5),
     `measure sound 与 64th metronome 应在正确时刻生效：${source}`);
   });
 

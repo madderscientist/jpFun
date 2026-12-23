@@ -7,7 +7,7 @@ import { trSymbol } from "../src/functions/symbol/symbols/tr.js";
 import { defaultFunctions, SymbolNode, symbols, type SymbolDefinition } from "../src/index.js";
 import { analyzeScoreSyntax, compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import { assert, compileValid, expectDiagnostic, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
+import { assert, compileValid, expectDiagnostic, expectTempos, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
 
 const notesOf = (source: string) => playedNotes(compilePlayback(lower(source)));
 const midisOf = (source: string) => notesOf(source).map(note => note.midi).join(" ");
@@ -117,22 +117,20 @@ test("延长记号调制速度，颤音和波音展开为点事件", () => {
 
 test("fermata 通过速度控制影响重叠声部、休止符、延音与连音", () => {
     for (const [source, expectedTempos, expectedSeconds] of [
-        [`1 ^ $fermata 2`, "0:60 1:120", 1.5],
-        [`N: 1 2/.^$fermata 3//\nN: 3 4/ 5/`, "0:120 1:60 7/4:120", undefined],
-        [`1 ^ $fermata ^ $fermata`, "0:60 1:120", undefined],
-        [`@stack({1 ^ $fermata}, {3 ^ $fermata})`, "0:60 1:120", 1],
-        [`1 1@tie ^ $fermata -`, "0:120 1:60 3:120", 2.5],
-        [`1@a 1@b ^ $fermata 1@c @tie(a,b,c)`, "0:120 1:60 3:120", undefined],
-        [`1 ^ $fermata 2 ^ $fermata`, "0:60 2:120", undefined],
-        [`|: 1 ^ $fermata 2 :|`, "0:60 1:120 2:60 3:120", undefined],
-        [`@stack({0 ^ $fermata}, {1})`, "0:60 1:120", 1],
-        [`0 ^ $fermata - 1`, "0:60 2:120", 2.5],
-        [`1 - ^ $fermata - 2`, "0:120 1:60 3:120", 3],
-        [`@tempo(30) @stack({1@a ^ $fermata 1@b @tie(a,b)}, {0 3 ^ $tr})`, "0:15 2:30", undefined],
+        [`1 ^ $fermata 2`, [[0, 60], [1, 120]], 1.5],
+        [`N: 1 2/.^$fermata 3//\nN: 3 4/ 5/`, [[0, 120], [1, 60], [7 / 4, 120]]],
+        [`1 ^ $fermata ^ $fermata`, [[0, 60], [1, 120]]],
+        [`@stack({1 ^ $fermata}, {3 ^ $fermata})`, [[0, 60], [1, 120]], 1],
+        [`1 1@tie ^ $fermata -`, [[0, 120], [1, 60], [3, 120]], 2.5],
+        [`1@a 1@b ^ $fermata 1@c @tie(a,b,c)`, [[0, 120], [1, 60], [3, 120]]],
+        [`1 ^ $fermata 2 ^ $fermata`, [[0, 60], [2, 120]]],
+        [`|: 1 ^ $fermata 2 :|`, [[0, 60], [1, 120], [2, 60], [3, 120]]],
+        [`@stack({0 ^ $fermata}, {1})`, [[0, 60], [1, 120]], 1],
+        [`0 ^ $fermata - 1`, [[0, 60], [2, 120]], 2.5],
+        [`1 - ^ $fermata - 2`, [[0, 120], [1, 60], [3, 120]], 3],
+        [`@tempo(30) @stack({1@a ^ $fermata 1@b @tie(a,b)}, {0 3 ^ $tr})`, [[0, 15], [2, 30]]],
     ] as const) {
-        const plan = compilePlayback(lower(source));
-        strictEqual(plan.events.filter(event => event.kind === "tempo")
-            .map(event => `${event.at}:${event.bpm}`).join(" "), expectedTempos, source);
+        const plan = expectTempos(source, expectedTempos);
         if (expectedSeconds !== undefined) assert(nearly(plan.durationSeconds, expectedSeconds), source);
     }
 

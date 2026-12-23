@@ -75,6 +75,10 @@ test("D.C./D.S. 跳回后各反复段只走最后一遍", () => {
 });
 
 test("反复让谱面进度回退，演奏时间继续前进", () => {
+    const sameTempo = compilePlayback(lower("@tempo(110) |: 1 :| 2"));
+    deepStrictEqual(secondsToScoreTime(sameTempo, 60 / 110), 0, "同速跳转的精确边界属于新一遍");
+    const tuplets = compilePlayback(lower("|: 1@a @tuplet({2 3@b 4},1) :| 5 @volta(a,a,2) @volta(b,b,2)"));
+    deepStrictEqual(scoreTimeToSeconds(tuplets, 4 / 3), 1, "三连音右端点落在第二遍首次可达的位置");
     const lowering = lower(`|: 1 2 :|`);
     const plan = compilePlayback(lowering);
     assert(lowering.duration.equals(2) && plan.performanceDuration.equals(4),

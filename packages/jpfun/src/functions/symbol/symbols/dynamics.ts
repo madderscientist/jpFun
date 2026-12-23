@@ -1,5 +1,6 @@
 import type { PaintStyle, PathCommand } from "../../../render/types.js";
-import type { TemporalNodeBase, TimeState } from "../../temporal.js";
+import type { PlaybackState } from "../../../playback/types.js";
+import type { TemporalNodeBase } from "../../temporal.js";
 import type { SymbolDefinition } from "../index.js";
 
 /**
@@ -152,16 +153,16 @@ const P_WEIGHT = 0.79341;
 const P_VELOCITIES = [49, 33, 16, 10, 5, 1] as const;
 const F_VELOCITIES = [96, 112, 126, 127] as const;
 
-/** 力度记号的 onTimeState 上挂力度值；符号节点直接引用定义里的回调，因而可按引用识别 */
+/** 力度记号的 onPlaybackState 上挂力度值；符号节点直接引用定义里的回调，因而可按引用识别 */
 const DYNAMIC_VELOCITY = Symbol("dynamic.velocity");
 
 /** 节点是力度记号时返回它设置的力度 */
 export function dynamicMarkVelocity(node: TemporalNodeBase): number | undefined {
-    return (node.onTimeState as { [DYNAMIC_VELOCITY]?: number } | undefined)?.[DYNAMIC_VELOCITY];
+    return (node.onPlaybackState as { [DYNAMIC_VELOCITY]?: number } | undefined)?.[DYNAMIC_VELOCITY];
 }
 
 function dynamic(name: string, velocity: number, description: string): SymbolDefinition {
-    const onTimeState = Object.assign((state: TimeState) => { state.velocity = velocity; }, { [DYNAMIC_VELOCITY]: velocity });
+    const onPlaybackState = Object.assign((state: PlaybackState) => { state.velocity = velocity; }, { [DYNAMIC_VELOCITY]: velocity });
     let dx = 0;
     const shapes = Array.from(name, (letter, index) => {
         const shape = { path: GLYPHS[letter], style: INK, dx };
@@ -173,7 +174,7 @@ function dynamic(name: string, velocity: number, description: string): SymbolDef
         description,
         shapes,
         weight: name.includes("f") ? 1 : P_WEIGHT,
-        onTimeState,
+        onPlaybackState,
     };
 }
 

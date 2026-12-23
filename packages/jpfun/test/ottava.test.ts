@@ -1,6 +1,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
+import { Fraction } from "../src/fraction.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { getLayoutBounds } from "../src/layout/host.js";
 import { transformNotes } from "../src/functions/note/index.js";
@@ -8,7 +9,7 @@ import { compilePlayback } from "../src/playback/compile.js";
 import { defaultTextMeasurer } from "../src/render/text.js";
 import {
     assert, attachmentCommands, compileValid, expectCompileError, expectLoweringError,
-    layoutContext, layoutOf, lower, nearly, playedNotes,
+    layoutContext, layoutOf, lower, nearly, playedNotes, playWithStateEdit,
 } from "./helpers.js";
 
 function pitches(source: string) {
@@ -43,6 +44,8 @@ test("八度号只影响同轨，和弦及倚音随宿主移调，休止与节�
     deepStrictEqual(pitches("@up(1@a,3,5) 2 @ottava(a,a,-1)"), [55, 52, 48, 62]);
     deepStrictEqual(pitches("1@a 0 8 9 2@b 3 @ottava(a,b,1)"), [72, 37, 74, 64]);
     deepStrictEqual(pitches("@grace(1,2)@a 3 @ottava(a,a,1)"), [74, 72, 64]);
+    deepStrictEqual(pitches("{2@a 3@b @ottava(a,a)}>1 4"), [74, 64, 60, 65]);
+    deepStrictEqual(pitches("1<{2@a 3@b @ottava(a,b)} 4"), [60, 74, 76, 65]);
 });
 
 test("八度号延续增时线，反复编译不叠加偏移", () => {
@@ -63,6 +66,29 @@ test("八度号的重叠偏移可叠加或抵消，区间结束后恢复原音�
         [72, 62, 76, 65]);
     deepStrictEqual(pitches("1@a 2@b 3@c 4 @ottava(a,c,3) @ottava(b,b,-2)"),
         [96, 74, 100, 65]);
+    for (const marks of ["@ottava(a,c) @ottava(b,d,-1)", "@ottava(b,d,-1) @ottava(a,c)"]) {
+        const plan = compilePlayback(lower("1@a 1@b 1@c 1@d 1 " + marks));
+        const shifts = [0, 1, 2, 3, 4].map(t => plan.score.stateAt(new Fraction(t)).pitchShift);
+        deepStrictEqual(shifts, [12, 0, 0, -12, 0]);
+        deepStrictEqual(playedNotes(plan).map(note => note.midi), shifts.map(shift => 60 + shift));
+    }
+});
+
+test("分叉不复制八度偏移，同值写回取消原恢复点，后续八度号仍能独立生效", () => {
+    const source = "1@a @stack({1 ^ $edit 1@b}, {1 1}) 1 1@c 1 @ottava(a,b) @ottava(c,c,-1)";
+    const { notes } = playWithStateEdit(source, state => {
+        deepStrictEqual(state.pitchShift, 12);
+        state.pitchShift = state.pitchShift;
+    });
+    deepStrictEqual(notes.filter(n => n.track === 0).map(n => n.midi), [72, 72, 72, 72, 60, 72]);
+    deepStrictEqual(notes.filter(n => n.track === 1).map(n => n.midi), [60, 60]);
+});
+
+test("插件预写的半音偏移同时作用于滑音目标和装饰音，打击音使用固定键", () => {
+    const { notes } = playWithStateEdit("1@a ^ $edit 1@b 1 ^ $prall 9 @gliss(a,b)", state => {
+        state.stateAt(state.time.add(1)).pitchShift = 2;
+    });
+    deepStrictEqual(notes.map(note => note.midi), [60, 61, 62, 62, 64, 62, 37]);
 });
 
 test("八度号同时移调装饰音，并按实际音高决定延音线连接", () => {

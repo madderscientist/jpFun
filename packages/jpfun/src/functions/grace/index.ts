@@ -2,7 +2,7 @@ import { ErrorDiagnostic } from "../../diagnostic.js";
 import { composeHost, getLayoutBounds } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPoint, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import type { LoweringAttachment } from "../../lowering/types.js";
+import type { LoweringAttachment, LoweringResult } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
 import { Track } from "../../lowering/track.js";
 import { TemporalNodeBase, type TimeState } from "../temporal.js";
@@ -203,6 +203,7 @@ export class GraceNode extends ASTFunctionNode {
             throw new ErrorDiagnostic("E_GRACE_INVALID_CONTENT", "@grace 的倚音不能换行或换页", grace.sourceSpan);
         }
 
+        ctx.deferFinalize(placeGraceMembers, -30);
         return [new GraceTemporal(this, hostNode, columns, root, attachments, ctx)];
     }
 
@@ -212,6 +213,19 @@ export class GraceNode extends ASTFunctionNode {
 }
 
 GraceNode satisfies ASTFunctionClass;
+
+/** 宿主时值确定后从外向内分配借时，和弦等折叠成员沿用宿主区间 */
+function placeGraceMembers({ timeOrder }: LoweringResult) {
+    for (const node of timeOrder) {
+        const parent = node.foldedInto;
+        if (parent?.playDuration && !node.playDuration) {
+            node.t.copyFrom(parent.t);
+            node.playDuration = parent.playDuration;
+        }
+        if (node instanceof GraceTemporal) node.placeMembers();
+    }
+    timeOrder.sort((a, b) => a.t.compare(b.t));
+}
 
 //==== 倚音线 ====
 // 固定形状的小钩，起点在最靠近宿主的那个倚音的 anchor、盒底边（后倚音镜像），
@@ -240,9 +254,10 @@ export class GraceTemporal extends TemporalNodeBase {
     private readonly attachments: readonly LoweringAttachment[];
     /**
      * 倚音内容的全部事件（含不可见的状态事件）按局部时间列展开，映射到已随时值减半的局部起点
-     * 成员的 t 与宿主同步，倚音之间的先后与相接看这里
+     * 成员的 t 包含借时，倚音之间的书写顺序与相接看这里
      */
     readonly starts: ReadonlyMap<TemporalNodeBase, Fraction>;
+    private readonly members: readonly TemporalNodeBase[];
 
     constructor(
         ast: GraceNode,
@@ -283,6 +298,7 @@ export class GraceTemporal extends TemporalNodeBase {
         this.graceColumns = graceColumns;
         this.graces = graceColumns.flat();
         this.starts = starts;
+        this.members = ast.side === "pre" ? [...starts.keys(), host] : [host, ...starts.keys()];
 
         // 承担节奏的倚音成员按声部与零时长标记切段；同段视觉上首尾相接，无条件连成一束减时线
         // 折叠成员不进全局时间列，autobeam 看不到它们，要手动调用且强制连接
@@ -315,12 +331,10 @@ export class GraceTemporal extends TemporalNodeBase {
         // 同步时间的修改。比如tuplet修改的是GraceTemporal.T，这里要把它传给成员
         this.host.T.copyFrom(this.T);
         let offset: Fraction | void = undefined;
-        const members = this.ast.side === "pre" ? [...this.starts.keys(), this.host] : [this.host, ...this.starts.keys()];
-        const hostAt = members.indexOf(this.host);
-        for (const [index, member] of members.entries()) {
-            member.t.copyFrom(this.t);
+        const hostAt = this.members.indexOf(this.host);
+        for (const [index, member] of this.members.entries()) {
             // 宿主与同列其他音同时，前倚音依次在它之前，后倚音依次在它之后
-            const result = state.accidentals.at(index - hostAt, () => member.onTimeState?.(state));
+            const result = state.accidentals.at(index - hostAt, () => state.visit(member));
             if (member === this.host) {
                 this.T.copyFrom(member.T);
                 offset = result;
@@ -334,30 +348,34 @@ export class GraceTemporal extends TemporalNodeBase {
     }
 
     /** 按最长声部的书写时长 × 1/4 借时，最多占宿主一半；前倚音借开头，后倚音借末尾。 */
-    override emitPlayback(emitter: PlaybackEmitter) {
+    placeMembers() {
+        const duration = this.playDuration ?? this.T;
         const written = new Fraction();
         const end = new Fraction();
         for (const [event, start] of this.starts) {
             end.copyFrom(start).add(event.T);
             if (end.compare(written) > 0) written.copyFrom(end);
         }
-        const total = emitter.end.clone().sub(emitter.start);
         const scale = new Fraction(1, 4);
         const steal = written.clone().mul(scale);
-        const limit = total.clone().divPow2();
+        const limit = duration.clone().divPow2();
         if (steal.compare(limit) > 0) {
             scale.copyFrom(limit).div(written);
             steal.copyFrom(limit);
         }
-        const hostDuration = total.sub(steal);
-        const pre = this.ast.side === "pre";
-        const base = pre ? emitter.start.clone() : emitter.start.clone().add(hostDuration);
-
-        if (!pre) emitter.play(this.host, emitter.start.clone(), hostDuration);
+        this.host.playDuration = duration.clone().sub(steal);
+        this.host.t.copyFrom(this.t);
+        const base = this.t.clone();
+        if (this.ast.side === "pre") this.host.t.add(steal);
+        else base.add(this.host.playDuration);
         for (const [event, start] of this.starts) {
-            emitter.play(event, start.clone().mul(scale).add(base), event.T.clone().mul(scale));
+            event.t.copyFrom(start).mul(scale).add(base);
+            event.playDuration = event.T.clone().mul(scale);
         }
-        if (pre) emitter.play(this.host, base.add(steal), hostDuration);
+    }
+
+    override emitPlayback(emitter: PlaybackEmitter) {
+        for (const member of this.members) emitter.play(member);
     }
 
     /**

@@ -3,8 +3,9 @@ import { unionLayoutBoxes } from "../../layout/host.js";
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LayoutHost, LayoutRegion, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import type { LoweringResult } from "../../lowering/types.js";
+import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
+import { nextIndex } from "../../playback/timeline.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
     type ParserContext, type SourceSpan,
@@ -41,43 +42,6 @@ export class OttavaNode extends ASTFunctionNode {
         ],
     };
 
-    private static loweringFinalize(result: LoweringResult) {
-        const ottavasByTrack = new Map<TemporalNodeBase["track"], { start: TemporalNodeBase["t"]; end: TemporalNodeBase["t"]; shift: number }[]>();
-        for (const attachment of result.attachments) {
-            if (!(attachment instanceof OttavaAttachment)) continue;
-            const [from, to] = attachment.endPoints;
-            const entry = { start: from.t, end: to.t.clone().add(to.T), shift: attachment.ast.shift * 12 };
-            const list = ottavasByTrack.get(from.track);
-            if (list) list.push(entry);
-            else ottavasByTrack.set(from.track, [entry]);
-        }
-        if (ottavasByTrack.size === 0) return;
-        for (const list of ottavasByTrack.values()) {
-            list.sort((left, right) => left.start.compare(right.start));
-        }
-        for (const nodes of result.astToTemporal.values()) {
-            for (const node of nodes) {
-                if (!node.playbackState) continue;
-                const host = node.rootHost;
-                const ottavas = ottavasByTrack.get(host.track);
-                if (!ottavas) continue;
-                let shift = 0;
-                for (const ottava of ottavas) {
-                    if (host.t.compare(ottava.start) < 0) break;
-                    if (host.t.compare(ottava.end) < 0) {
-                        shift += ottava.shift;
-                    }
-                }
-                if (shift !== 0) {
-                    node.playbackState = {
-                        ...node.playbackState,
-                        pitchShift: (node.playbackState.pitchShift ?? 0) + shift,
-                    };
-                }
-            }
-        }
-    }
-
     readonly from: ASTFunctionNode;
     readonly to: ASTFunctionNode;
     readonly shift: number;
@@ -98,17 +62,17 @@ export class OttavaNode extends ASTFunctionNode {
     }
 
     override loweringEnter(ctx: LoweringContext) {
-        const head = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
-        const tail = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!head?.visual || !tail?.visual) {
-            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("ottava", this.sourceSpan));
+        const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
+        const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
+        if (!from?.visual || !to?.visual) {
+            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint(this.callName, this.sourceSpan));
             return [];
         }
-        if (head.track !== tail.track) {
+        if (from.track !== to.track) {
             throw new ErrorDiagnostic("E_OTTAVA_CROSS_TRACK", "@ottava 的两个端点必须位于同一音轨", this.sourceSpan);
         }
-        ctx.addAttachment(new OttavaAttachment(this, head, tail));
-        ctx.deferFinalize(OttavaNode.loweringFinalize);
+        const reverse = (from.t.compare(to.t) || from.order - to.order) > 0;
+        ctx.addAttachment(new OttavaAttachment(this, reverse ? [to, from] : [from, to]));
         return [];
     }
 
@@ -124,18 +88,32 @@ OttavaNode satisfies ASTFunctionClass;
 class OttavaAttachment implements LayoutAttachment {
     readonly kind = "ottava";
     readonly layer = "foreground" as const;
-    readonly endPoints: readonly [TemporalNodeBase, TemporalNodeBase];
 
     constructor(
         readonly ast: OttavaNode,
-        from: TemporalNodeBase,
-        to: TemporalNodeBase,
-    ) {
-        this.endPoints = (from.t.compare(to.t) || from.order - to.order) > 0
-            ? [to, from] : [from, to];
-    }
+        readonly endPoints: readonly [TemporalNodeBase, TemporalNodeBase],
+    ) {}
 
     get sourceSpan() { return this.ast.sourceSpan; }
+
+    readonly playbackSetup: PlaybackSetup = (_, time) => {
+        time.edit(this.endPoints[0], state => this.shift(state));
+    };
+
+    private shift(state: PlaybackState) {
+        const [from, to] = this.endPoints;
+        const end = to.t.clone().add(to.playDuration ?? to.T);
+        if (from.t.compare(end) >= 0) return;
+        // 叠加区间内的偏移，保留各自的恢复点
+        const shifts = state.timeline.pitchShift;
+        const changes = shifts.slice(nextIndex(shifts, from.t));
+        changes.splice(nextIndex(changes, end), 0, { at: end, value: state.stateAt(end).pitchShift });
+        const delta = this.ast.shift * 12;
+        state.pitchShift += delta;
+        for (const { at, value } of changes) {
+            state.stateAt(at).pitchShift = at.compare(end) < 0 ? value + delta : value;
+        }
+    }
 
     /** 标号写在首端的 body.left 处 */
     private label(textMeasurer: TextMeasurer) {

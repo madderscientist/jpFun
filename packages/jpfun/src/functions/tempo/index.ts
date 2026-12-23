@@ -1,8 +1,8 @@
 import { WarningDiagnostic } from "../../diagnostic.js";
-import { TemporalNodeBase, type TimeState } from "../temporal.js";
+import { TemporalNodeBase } from "../temporal.js";
+import type { PlaybackState } from "../../playback/types.js";
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
-import type { PlaybackEmitter } from "../../playback/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { prepareQuarterNote, type PreparedQuarterNote } from "./glyph.js";
 
@@ -38,7 +38,7 @@ export class TempoNode extends ASTFunctionNode {
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [bpm, size] = this.getArgValue(args, ctx) as [number, LengthValue];
-        if (!(bpm > 0)) ctx.diagnostics.push(new WarningDiagnostic(
+        if (!Number.isFinite(bpm) || bpm <= 0) ctx.diagnostics.push(new WarningDiagnostic(
             "W_TEMPO_INVALID", "@tempo 的 bpm 必须是正数（当前为 {bpm}），播放时将保持原速度",
             sourceSpan, { bpm }
         ));
@@ -60,7 +60,6 @@ class TempoTemporalNode extends TemporalNodeBase {
     declare ast: TempoNode;
 
     /** 字号和 bpm 在解析时已经固化，字形、文本、样式随之不再变 */
-    private readonly bpm?: number;
     private readonly glyph: PreparedQuarterNote;
     private readonly text: string;
     private readonly style: TextStyle;
@@ -71,17 +70,12 @@ class TempoTemporalNode extends TemporalNodeBase {
         this.glyph = prepareQuarterNote(ast.size);
         this.text = `= ${ast.bpm}`;
         this.style = Object.freeze({ fontSize: ast.size, fontFamily: ast.font, fill: "#000" });
+    }
+
+    override onPlaybackState(state: PlaybackState) {
         // 非法值不入时间状态，也不告知播放系统，效果是保持上一个速度
-        if (Number.isFinite(ast.bpm) && ast.bpm > 0) this.bpm = ast.bpm;
-    }
-
-    override onTimeState(state: TimeState) {
-        if (this.bpm !== undefined) state.bpm = this.bpm;
-    }
-
-    override emitPlayback(emitter: PlaybackEmitter) {
-        const bpm = this.bpm;
-        if (bpm !== undefined) emitter.control(emitter.start, state => { state.bpm = bpm; });
+        const { bpm } = this.ast;
+        if (Number.isFinite(bpm) && bpm > 0) state.bpm = bpm;
     }
 
     override prepareLayout(host: LayoutHost<{ textX: number; textBaselineY: number }>, context: LayoutPrepareContext) {

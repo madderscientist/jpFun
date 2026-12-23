@@ -4,10 +4,11 @@ import { resolveRange } from "../../layout/range.js";
 import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
-import { sizeOf, type TemporalNodeBase } from "../temporal.js";
-import type { LoweringResult } from "../../lowering/types.js";
+import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import type { Painter } from "../../render/types.js";
+import { boundaryIndex, nextIndex } from "../../playback/timeline.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass, type FunctionDef,
@@ -17,69 +18,104 @@ import {
     type SourceSpan,
 } from "../ASTtypes.js";
 
-interface VelocityRecord {
-    node: TemporalNodeBase;
-    host: TemporalNodeBase;
-    velocity: number;
-}
-
-/**
- * 同轨按最终时间排序的力度快照与力度记号
- * increments 是已结算的增量；offset/slope 是待结算的 offset + slope × t 增量的差分数组
- */
-interface TrackVelocities {
-    records: VelocityRecord[];
-    marks: VelocityRecord[];
-    /** records[i] 之后第一个力度不同的下标 */
-    runEnd: Int32Array;
-    times: Float64Array;
-    increments: Float64Array;
-    offset: Float64Array;
-    slope: Float64Array;
+interface VelocityPoint {
+    at: Fraction;
+    offset: number;
+    slope: number;
 }
 
 const clampVelocity = (velocity: number) => Math.max(1, Math.min(127, velocity));
 
-function findRecordBoundary(records: readonly VelocityRecord[], time: Fraction, after = false): number {
-    let low = 0;
-    let high = records.length;
-    while (low < high) {
-        const middle = (low + high) >>> 1;
-        const cmp = records[middle].host.t.compare(time);
-        if (after ? cmp <= 0 : cmp < 0) low = middle + 1;
-        else high = middle;
+function offsetAt(point: VelocityPoint | undefined, time: Fraction) {
+    return point ? point.offset + point.slope * time.clone().sub(point.at).toNumber() : 0;
+}
+
+/** 同轨两个力度记号之间的渐变共用一次斜率排序 */
+function rampGroup(mark?: { at: Fraction; value: number }) {
+    const changes: { at: Fraction; from: Fraction; delta: number }[] = [];
+    let active: ((time: Fraction) => number) | undefined;
+    let targetFrom: Fraction | undefined;
+    let offset = 0;
+
+    // 倒序登记，累计每个起点之后的普通渐变在目标处贡献的力度
+    function schedule(from: Fraction, ramps: DynAttachment[]) {
+        while (ramps.at(-1)?.fromHost.t.equals(from)) {
+            const { toHost, dv } = ramps.pop()!;
+            const to = toHost.t;
+            if (mark?.at.equals(to)) targetFrom = from;
+            else {
+                const slope = dv / to.clone().sub(from).toNumber();
+                changes.push({ at: from, from, delta: slope }, { at: to, from, delta: -slope });
+                if (mark) offset += to.compare(mark.at) < 0 ? dv : slope * mark.at.clone().sub(from).toNumber();
+            }
+        }
+
+        const target = targetFrom && { from: targetFrom, offset };
+        return (state: PlaybackState) => {
+            if (!active) changes.sort((a, b) => a.at.compare(b.at));
+            // 组内共用一条曲线，插件接管后才从下一起点重开
+            const points = state.timeline.velocity;
+            if (!active || points[nextIndex(points, state.time) - 1]?.value !== active) {
+                active = curve(from, state.velocity, target);
+            }
+            state.velocity = active;
+        };
     }
-    return low;
-}
 
-function addIncrement(track: TrackVelocities, start: number, end: number, offset: number, slope = 0) {
-    if (start >= end) return;
-    track.offset[start] += offset;
-    track.offset[end] -= offset;
-    track.slope[start] += slope;
-    track.slope[end] -= slope;
-}
-
-/** 在 [from, endStart) 的音符上叠加从 0 线性变化到 delta 的增量 */
-function addRamp(track: TrackVelocities, dynamic: DynAttachment, endStart: number, delta: number) {
-    const from = dynamic.fromHost.t;
-    const slope = delta / dynamic.toHost.t.clone().sub(from).toNumber();
-    addIncrement(track, findRecordBoundary(track.records, from), endStart, -slope * from.toNumber(), slope);
-}
-
-/** 把差分数组结算进 increments，并按可听范围限幅 */
-function settle({ records, times, increments, offset, slope }: TrackVelocities) {
-    let a = 0;
-    let k = 0;
-    for (let i = 0; i < records.length; i++) {
-        a += offset[i];
-        k += slope[i];
-        const velocity = records[i].velocity;
-        increments[i] = clampVelocity(velocity + increments[i] + a + k * times[i]) - velocity;
+    function curve(start: Fraction, initial: number, target?: { from: Fraction; offset: number }) {
+        let next = boundaryIndex(changes, change => change.at.compare(start) < 0);
+        const points: VelocityPoint[] = [];
+        // 从最早的目标渐变起点补差一次，独立于音符采样密度
+        const slope = target && mark
+            ? (mark.value - clampVelocity(initial + target.offset)) / mark.at.clone().sub(target.from).toNumber()
+            : 0;
+        return (time: Fraction) => {
+            // 只累计读到的部分，已求出的折点支持回查
+            while (next < changes.length && changes[next].at.compare(time) <= 0) {
+                const { at, from, delta } = changes[next++];
+                if (from.compare(start) < 0) continue;
+                const last = points.at(-1);
+                points.push({ at, offset: offsetAt(last, at), slope: (last?.slope ?? 0) + delta });
+            }
+            const point = points[nextIndex(points, time) - 1];
+            const velocity = clampVelocity(initial + offsetAt(point, time));
+            // 终点同刻先于记号取样的成员仍读原力度
+            if (!target || !mark || time.compare(target.from) <= 0 || time.compare(mark.at) >= 0) return velocity;
+            return clampVelocity(velocity + slope * time.clone().sub(target.from).toNumber());
+        };
     }
-    offset.fill(0);
-    slope.fill(0);
+    return { at: mark?.at, schedule };
 }
+
+const prepareDynamics: PlaybackSetup = (result, time) => {
+    interface TrackRamps {
+        ramps: DynAttachment[];
+        group?: ReturnType<typeof rampGroup>;
+    }
+    const tracks = new Map<Track, TrackRamps>();
+    for (const item of result.attachments) {
+        // 倚音序列等局部时间轴上的渐变会投影到同一宿主时刻，只绘制
+        if (!(item instanceof DynAttachment) || item.fromHost.rootHost.t.equals(item.toHost.rootHost.t)) continue;
+        const lane = tracks.get(item.track);
+        if (lane) lane.ramps.push(item);
+        else tracks.set(item.track, { ramps: [item] });
+    }
+
+    // 同刻的最后一个成员确定初值，往前遇到的第一个固定记号作为下一组的目标
+    for (const { ramps } of tracks.values()) ramps.sort((a, b) => a.fromHost.t.compare(b.fromHost.t));
+    for (let i = result.timeOrder.length - 1; i >= 0; i--) {
+        const node = result.timeOrder[i];
+        const { track, t } = node.rootHost;
+        const lane = tracks.get(track);
+        if (!lane?.ramps.length) continue;
+        if (lane.ramps.at(-1)!.fromHost.t.equals(t)) {
+            lane.group ??= rampGroup();
+            time.edit(node, lane.group.schedule(t, lane.ramps));
+        }
+        const value = dynamicMarkVelocity(node);
+        if (value !== undefined && !lane.group?.at?.equals(t)) lane.group = rampGroup({ at: t, value });
+    }
+};
 
 export class DynNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -90,11 +126,11 @@ export class DynNode extends ASTFunctionNode {
 1 ^ $p 2@a 3 4@b
 @dyn(a, b, 24)
 ~~~
-端点须位于同一音轨、不同时间；变化量沿区间线性增加，叠加在每个音符原有力度上，并保持到下一个力度记号。本例从 \`a\` 到 \`b\` 渐强，终点增加 24 的力度。
+端点须位于同一音轨、不同时间。力度增量沿区间线性变化，终点后保持。本例从 \`a\` 到 \`b\` 渐强，终点增加 24 的力度。
 
-终点同一时刻有力度记号时，以该记号为目标线性过渡，不再叠加 \`dv\`。
+同轨的渐变可以叠加。中途写入力度记号会结束此前的所有渐变和保持值。起点之后的第一个力度记号恰在终点时，以该记号为目标，\`dv\` 只决定楔形方向。
 
-端点也可标在增时线上。终点没有力度时，取同轨、不晚于终点的最后一个原始力度作为保持基准；找不到时给出警告并仅绘制。增时线延续的音符保持起音时的力度。`,
+渐变从起点处本轨的力度出发，休止期间也随时间推进。端点也可标在增时线上，延续的音符保持起音时的力度。`,
         args: [
             { name: "from", description: "渐变起点的标签", type: "label" as const, default: null },
             { name: "to", description: "渐变终点的标签", type: "label" as const, default: null },
@@ -102,123 +138,26 @@ export class DynNode extends ASTFunctionNode {
         ],
     };
 
-    private static loweringFinalize(result: LoweringResult) {
-        const dynamics = result.attachments.filter(
-            (attachment): attachment is DynAttachment => attachment instanceof DynAttachment && attachment.orient(),
-        );
-        if (dynamics.length === 0) return;
-
-        // 仅收集存在 @dyn 的音轨上的记录，避免无关声部也分配包装对象与排序
-        const lists = new Map<Track, { records: VelocityRecord[]; marks: VelocityRecord[] }>(
-            dynamics.map(d => [d.track, { records: [], marks: [] }]),
-        );
-        for (const nodes of result.astToTemporal.values()) {
-            for (const node of nodes) {
-                const host = node.rootHost;
-                const list = lists.get(host.track);
-                if (!list) continue;
-                const velocity = node.playbackState?.velocity;
-                if (velocity !== undefined) list.records.push({ node, host, velocity });
-                const mark = dynamicMarkVelocity(node);
-                if (mark !== undefined) list.marks.push({ node, host, velocity: mark });
-            }
-        }
-        const byTime = (left: VelocityRecord, right: VelocityRecord) =>
-            left.host.t.compare(right.host.t) || left.node.order - right.node.order;
-        const tracks = new Map<Track, TrackVelocities>();
-        for (const [track, { records, marks }] of lists) {
-            records.sort(byTime);
-            marks.sort(byTime);
-            const length = records.length;
-            const runEnd = new Int32Array(length);
-            for (let i = length - 1; i >= 0; i--) {
-                runEnd[i] = i + 1 < length && records[i + 1].velocity === records[i].velocity ? runEnd[i + 1] : i + 1;
-            }
-            tracks.set(track, {
-                records,
-                marks,
-                runEnd,
-                times: Float64Array.from(records, record => record.host.t.toNumber()),
-                increments: new Float64Array(length),
-                offset: new Float64Array(length + 1),
-                slope: new Float64Array(length + 1),
-            });
-        }
-
-        // 先结算没有终点记号的渐变；以记号为目标的渐变要从这些增量生效后的力度出发
-        const targeted: [DynAttachment, number][] = [];
-        for (const dynamic of dynamics) {
-            const track = tracks.get(dynamic.track)!;
-            const { records, marks, runEnd } = track;
-            const to = dynamic.toHost.t;
-            const endStart = findRecordBoundary(records, to);
-            const afterEnd = findRecordBoundary(records, to, true);
-            if (afterEnd === 0) {
-                result.diagnostics.push(new WarningDiagnostic(
-                    "W_DYN_NO_VELOCITY",
-                    "@dyn 终点及此前同轨没有可用的力度基准，仅绘制渐变线",
-                    dynamic.sourceSpan,
-                ));
-                continue;
-            }
-            const mark = marks[findRecordBoundary(marks, to, true) - 1];
-            if (mark?.host.t.equals(to)) {
-                // 同刻的记号与折叠成员先后不定，以终点最后取样的力度为目标
-                const sampled = records[afterEnd - 1];
-                targeted.push([dynamic, sampled.host.t.equals(to) ? sampled.velocity : mark.velocity]);
-                continue;
-            }
-
-            // 保持到下一个力度记号（同值重写也算）或原始力度变化（兼顾其他写入力度的函数）
-            let stopIndex = runEnd[afterEnd - 1];
-            if (stopIndex < records.length) stopIndex = findRecordBoundary(records, records[stopIndex].host.t);
-            const nextMark = marks[findRecordBoundary(marks, to, true)];
-            if (nextMark) stopIndex = Math.min(stopIndex, findRecordBoundary(records, nextMark.host.t));
-            addRamp(track, dynamic, endStart, dynamic.dv);
-            addIncrement(track, endStart, stopIndex, dynamic.dv);
-        }
-        for (const track of tracks.values()) settle(track);
-
-        for (const [dynamic, target] of targeted) {
-            const track = tracks.get(dynamic.track)!;
-            const last = findRecordBoundary(track.records, dynamic.toHost.t) - 1;
-            if (last < 0) continue;
-            addRamp(track, dynamic, last + 1, target - track.records[last].velocity - track.increments[last]);
-        }
-        for (const track of tracks.values()) {
-            settle(track);
-            track.records.forEach((record, i) => {
-                // 容差吸收差分累加的浮点误差，避免半整数被算成略小于 .5
-                const velocity = Math.round(record.velocity + track.increments[i] + 1e-9);
-                if (velocity !== record.velocity) record.node.playbackState = { ...record.node.playbackState, velocity };
-            });
-        }
-    }
     readonly from: ASTFunctionNode;
     readonly to: ASTFunctionNode;
     readonly dv: number;
     readonly size: number;
 
     override loweringEnter(ctx: LoweringContext) {
-        const fromHost = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
-        const toHost = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!fromHost?.visual || !toHost?.visual) {
-            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("dyn", this.sourceSpan));
+        const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
+        const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
+        if (!from?.visual || !to?.visual) {
+            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint(this.callName, this.sourceSpan));
             return [];
         }
-        if (fromHost.track !== toHost.track) {
-            throw new ErrorDiagnostic(
-                "E_DYN_CROSS_TRACK",
-                "@dyn 的两个端点必须位于同一音轨",
-                this.sourceSpan,
-            );
+        if (from.track !== to.track) {
+            throw new ErrorDiagnostic("E_DYN_CROSS_TRACK", "@dyn 的两个端点必须位于同一音轨", this.sourceSpan);
         }
         // 此时的先后已可信（插入偏移只推后后续列）；同刻端点留到时间固化后再判断
-        const order = fromHost.t.compare(toHost.t);
-        ctx.addAttachment(order > 0
-            ? new DynAttachment(this, toHost, fromHost, false)
-            : new DynAttachment(this, fromHost, toHost, order === 0));
-        ctx.deferFinalize(DynNode.loweringFinalize);
+        const order = from.t.compare(to.t);
+        const attachment = order > 0 ? new DynAttachment(this, to, from) : new DynAttachment(this, from, to);
+        ctx.addAttachment(attachment);
+        if (order === 0) ctx.deferFinalize(() => attachment.orient());
         return [];
     }
 
@@ -259,26 +198,21 @@ DynNode satisfies ASTFunctionClass;
 class DynAttachment implements LayoutAttachment {
     readonly kind = "dyn";
     readonly layer = "foreground" as const;
+    readonly playbackSetup = prepareDynamics;
 
     constructor(
         private readonly ast: DynNode,
         public fromHost: TemporalNodeBase,
         public toHost: TemporalNodeBase,
-        /** lowering 时两端同刻，方向要等时间固化后才能确定 */
-        private readonly unordered: boolean,
     ) {}
 
-    /**
-     * 按最终时间确定方向，返回是否影响播放
-     * 倚音序列等局部时间轴上的渐变会投影到同一宿主时刻，只绘制
-     */
+    /** lowering 时两端同刻，方向要等时间固化后才能确定 */
     orient() {
-        const cmp = this.fromHost.t.compare(this.toHost.t);
-        if (cmp === 0 && this.unordered) {
+        const cmp = this.fromHost.rootHost.t.compare(this.toHost.rootHost.t);
+        if (cmp === 0) {
             throw new ErrorDiagnostic("E_DYN_ZERO_SPAN", "@dyn 的两个端点必须位于不同时间", this.sourceSpan);
         }
         if (cmp > 0) [this.fromHost, this.toHost] = [this.toHost, this.fromHost];
-        return cmp !== 0;
     }
 
     get sourceSpan() { return this.ast.sourceSpan; }

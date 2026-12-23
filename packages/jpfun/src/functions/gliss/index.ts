@@ -118,35 +118,35 @@ class GlissAttachment implements LayoutAttachment {
         this.direction = Math.sign(targetPitchNode.resolvedMidi - sourcePitchNode.resolvedMidi);
 
         const emit = endpoint.emitPlayback;
-        const targetMidi = targetPitchNode.resolvedMidi + (targetPitchNode.playbackState?.pitchShift ?? 0);
         endpoint.emitPlayback = emitter => {
             emit?.call(endpoint, emitter);
-            const { start: glissStart, end: glissEnd } = emitter;
-            emitter.defer(context => {
-                for (let i = context.notes.length - 1; i >= 0; i--) {
-                    const note = context.notes[i];
-                    if (note.track !== emitter.track) continue;
-                    if (!note.end.equals(glissEnd)) return;
-                    context.transform(note, (_ctx, owned) => {
-                        const item = owned.at(-1)!;
-                        const startFrom = glissStart.compare(item.start) > 0 ? glissStart : item.start;
-                        const steps = Math.abs(targetMidi - item.midi);
-                        if (item.end.compare(startFrom) <= 0 || steps <= 1) return;
-                        const dir = Math.sign(targetMidi - item.midi);
-                        const step = item.end.clone().sub(startFrom).div(steps);
-                        return [
-                            ...owned.slice(0, -1),
-                            ...Array.from({ length: steps }, (_, k) => ({
-                                ...item,
-                                start: k === 0 ? item.start.clone() : step.clone().mul(k).add(startFrom),
-                                end: step.clone().mul(k + 1).add(startFrom),
-                                midi: item.midi + k * dir,
-                            })),
-                        ];
-                    });
-                    return;
-                }
-            });
+            const targetMidi = targetPitchNode.resolvedMidi + emitter.stateAt(targetPitchNode).pitchShift;
+            const { start: glissStart, end: glissEnd, notes, track } = emitter;
+            // 起点可能是增时线，此时同轨最后一个音段刚被延长
+            for (let i = notes.length - 1; i >= 0; i--) {
+                const note = notes[i];
+                if (note.track !== track) continue;
+                if (!note.end.equals(glissEnd)) return;
+                emitter.transform(note, (_ctx, owned) => {
+                    const item = owned.at(-1)!;
+                    const startFrom = glissStart.compare(item.start) > 0 ? glissStart : item.start;
+                    const interval = targetMidi - item.midi;
+                    const steps = Math.abs(interval);
+                    if (item.end.compare(startFrom) <= 0 || steps <= 1) return;
+                    const dir = Math.sign(interval);
+                    const step = item.end.clone().sub(startFrom).div(steps);
+                    return [
+                        ...owned.slice(0, -1),
+                        ...Array.from({ length: steps }, (_, k) => ({
+                            ...item,
+                            start: k === 0 ? item.start.clone() : step.clone().mul(k).add(startFrom),
+                            end: step.clone().mul(k + 1).add(startFrom),
+                            midi: item.midi + k * dir,
+                        })),
+                    ];
+                });
+                return;
+            }
         };
     }
 

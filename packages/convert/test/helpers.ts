@@ -4,6 +4,7 @@ import {
     compilePlayback,
     compileScore,
     paintLayout,
+    performanceTimeToBpm,
     type DocumentLayoutResult,
     type PlaybackNoteOffEvent,
     type PlaybackNoteOnEvent,
@@ -34,11 +35,7 @@ export function playedNotes(plan: PlaybackPlan) {
     return plan.events.filter((event): event is PlaybackNoteOnEvent => event.kind === "note-on").map(note => {
         const off = noteOffs.get(note.noteId);
         ok(off, `Missing NoteOff for ${note.noteId}`);
-        let bpm = 120;
-        for (const event of plan.events) {
-            if (event.at.compare(note.at) > 0) break;
-            if (event.kind === "tempo") bpm = event.bpm;
-        }
+        const bpm = performanceTimeToBpm(plan.tempoMap, note.at.toNumber());
         return { ...note, start: note.at, end: off.at, duration: off.at.clone().sub(note.at), bpm };
     });
 }

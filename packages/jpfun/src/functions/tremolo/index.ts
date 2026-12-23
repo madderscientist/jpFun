@@ -77,25 +77,15 @@ function collectVisitSpans(
     return matched;
 }
 
-function singleTremoloTransform(n: number): PlaybackTransform {
-    const rate = 1 << n;
-    return (_context, owned) => {
-        const result: PlaybackNote[] = [];
-        for (const note of owned) {
-            const duration = note.end.clone().sub(note.start);
-            const count = Math.min(MAX_SUBNOTES, Math.max(2, Math.round(duration.toNumber() * rate)));
-            const step = duration.div(count);
-            for (let i = 0; i < count; i++) {
-                const start = step.clone().mul(i).add(note.start);
-                result.push({
-                    ...note,
-                    start,
-                    end: start.clone().add(step),
-                });
-            }
-        }
-        return result;
-    };
+/** 单音每格起奏，双音每隔一格起奏。占据末格的音承接增时线 */
+function strokes(note: PlaybackNote, duration: Fraction, slots: number, stride = 1) {
+    const step = duration.div(slots);
+    const result: PlaybackNote[] = [];
+    for (let i = 0; i < slots; i += stride) {
+        const start = step.clone().mul(i).add(note.start);
+        result.push({ ...note, start, end: i + 1 === slots ? note.end.clone() : start.clone().add(step) });
+    }
+    return result;
 }
 
 export class TremoloNode extends ASTFunctionNode {
@@ -214,15 +204,18 @@ class TremoloAttachment implements LayoutAttachment {
         }
         if (single) {
             const target = nodes[0];
-            const transform = singleTremoloTransform(owner.n);
+            const rate = 1 << owner.n;
+            const transform: PlaybackTransform = (_, notes) => notes.flatMap(note => {
+                const duration = note.end.clone().sub(note.start);
+                const slots = Math.min(MAX_SUBNOTES, Math.max(2, Math.round(duration.toNumber() * rate)));
+                return strokes(note, duration, slots);
+            });
             const emit = target.emitPlayback;
             target.emitPlayback = emitter => {
                 emit?.call(target, emitter);
-                emitter.defer(context => {
-                    for (const span of collectVisitSpans(context.spans, target)) {
-                        if (isAudibleNote(span)) context.transform(span, transform);
-                    }
-                });
+                for (const span of collectVisitSpans(emitter.spans, target)) {
+                    if (isAudibleNote(span)) emitter.transform(span, transform);
+                }
             };
             return;
         }
@@ -236,47 +229,33 @@ class TremoloAttachment implements LayoutAttachment {
         const emitSecond = second.emitPlayback;
         second.emitPlayback = emitter => {
             emitSecond?.call(second, emitter);
-            const { start: secondStart, end: t2 } = emitter;
-            emitter.defer(context => {
-                const firstSpans = collectVisitSpans(context.spans, first, secondStart);
-                const secondSpans = collectVisitSpans(context.spans, second);
-                if (firstSpans.length === 0 || secondSpans.length === 0) return;
+            const { spans, start: secondStart, end: pairEnd } = emitter;
+            const firstSpans = collectVisitSpans(spans, first, secondStart);
+            const secondSpans = collectVisitSpans(spans, second);
+            if (firstSpans.length === 0 || secondSpans.length === 0) return;
 
-                const t0 = firstSpans.reduce((min, s) => s.start.compare(min) < 0 ? s.start : min, firstSpans[0].start).clone();
-                const total = t2.clone().sub(t0);
-                const pairs = Math.min(
-                    MAX_SUBNOTES / 2,
-                    Math.max(2, Math.round(total.toNumber() * (1 << (owner.n - 1)))),
-                );
-                const step = total.clone().div(pairs * 2);
+            const pairStart = firstSpans.reduce((min, span) =>
+                span.start.compare(min) < 0 ? span.start : min, firstSpans[0].start).clone();
+            const total = pairEnd.clone().sub(pairStart);
+            const pairs = Math.min(
+                MAX_SUBNOTES / 2,
+                Math.max(2, Math.round(total.toNumber() * (1 << (owner.n - 1)))),
+            );
+            const step = total.div(pairs * 2);
 
-                const slice = (divisor: number, extendTail: boolean): PlaybackTransform => (_ctx, owned) => owned.flatMap(item => {
-                    const baseEnd = item.end.compare(t2) > 0 ? t2 : item.end;
-                    const sliceStep = baseEnd.clone().sub(item.start).div(divisor);
-                    const out: PlaybackNote[] = [];
-                    for (let k = 0; k < pairs; k++) {
-                        const start = sliceStep.clone().mul(2 * k).add(item.start);
-                        const end = extendTail && k === pairs - 1 && item.end.compare(t2) > 0
-                            ? item.end.clone()
-                            : start.clone().add(sliceStep);
-                        out.push({ ...item, start, end });
-                    }
-                    return out;
+            function alternate(spans: PlaybackSpan[], start: Fraction, slots: number) {
+                const transform: PlaybackTransform = (_, notes) => notes.flatMap(note => {
+                    const end = note.end.compare(pairEnd) > 0 ? pairEnd : note.end;
+                    return strokes(note, end.clone().sub(note.start), slots, 2);
                 });
-
-                const evenTransform = slice(pairs * 2, false);
-                const oddTransform = slice(pairs * 2 - 1, true);
-                for (const span of firstSpans) {
-                    span.start.copyFrom(t0);
-                    span.end.copyFrom(t2);
-                    if (isAudibleNote(span)) context.transform(span, evenTransform);
+                for (const span of spans) {
+                    span.start.copyFrom(start);
+                    span.end.copyFrom(pairEnd);
+                    if (isAudibleNote(span)) emitter.transform(span, transform);
                 }
-                for (const span of secondSpans) {
-                    span.start.copyFrom(t0).add(step);
-                    span.end.copyFrom(t2);
-                    if (isAudibleNote(span)) context.transform(span, oddTransform);
-                }
-            });
+            }
+            alternate(firstSpans, pairStart, pairs * 2);
+            alternate(secondSpans, pairStart.clone().add(step), pairs * 2 - 1);
         };
     }
 

@@ -14,7 +14,7 @@ Lowering 回答三个问题：**事件何时开始、持续多久、属于哪条
 | 起点 `t` | 0 | 1 | 1 | 2 | 2 |
 | 时长 `T` | 1 | 0 | 1 | 0 | 1 |
 
-换行、换页不占时值，但必须保留在时间列里：同一声部连写两次 `@page()`，即使音乐时间相同，布局也必须能读到两次。Lowering 不分配行号、页号，也不把 QN 换算为秒。
+换行、换页的时值为零。同一声部连写两次 `@page()`，布局需要读到两次指令。Lowering 保存这些时间列。行号和页号由布局分配，演奏状态和实际秒数由播放计划确定。
 
 ## 时间模型
 
@@ -35,20 +35,22 @@ Lowering 回答三个问题：**事件何时开始、持续多久、属于哪条
 
 | `LoweringResult` 字段 | 用途 |
 | --- | --- |
-| `columns`、`duration` | 归并后的时间列、反复展开前的谱面总时长。`column.bpm` 是进入该列时的基础速度 |
+| `columns`、`duration` | 归并后的时间列、反复展开前的谱面总时长 |
+| `timeOrder` | 含折叠成员，按最终起点排列，同刻保留读谱顺序 |
+| `forks` | 记录各节点前分出的新轨，播放编译据此确定继承父轨状态的时刻 |
 | `rootTrack`、`tracks` | 轨道树的根，以及按首次承载事件的顺序收集的轨道 |
 | `astToTemporal` | AST 到本轮事件的一对多索引，用于解析标签端点和编辑器定位 |
 | `attachments` | 不推进时间的关系或声明；布局和播放各按自己支持的接口消费 |
 | `diagnostics` | 与解析器共享的诊断数组 |
 
-折叠成员（如和弦里的音）不单独占全局列，但仍可作为关系端点。要找它在全谱时间流中的位置，取 `node.rootHost`；要找谱面行，等布局完成后用 `layout.lineOf(node)`。
+折叠成员仍可作为关系端点。`node.rootHost` 指向占据全局列的宿主。例如后倚音与宿主同列，`node.t` 在借时后落到宿主区间末段，`node.playDuration` 记录分到的发声时长。谱面行在布局完成后用 `layout.lineOf(node)` 查询。
 
 ## 处理流程
 
 1. **展开 AST。** 每个节点依次执行 `loweringEnter` → `timeFlowModel` → `loweringExit`。新事件补齐来源、轨道和创建顺序，加入索引，再交给活动分组修改，最后推进时间游标。
 2. **归并分支。** `sequence` 共用一个游标；`parallel` 从同一起点分别计时，在当前子树内合列、对齐锚点；返回 `null` 则不自动展开子节点。
-3. **固化时间状态。** 锚点可能移动事件，因此要等归并结束，才按列调用 `onTimeState(state)`。速度、调性全谱共享；力度、音色按轨道流动，新分支继承父轨状态。小节内的变音记忆按 `track.voiceRoot` 保存，整列登记后再结算，同刻的音互不影响。回调若插入时长，同列取最大偏移，只推迟后续列一次。
-4. **执行收尾回调。** `ctx.deferFinalize(fn, order)` 只在本轮用到时登记；相同回调去重，按 `order` 从小到大执行。例如 `@rest(3)` 先补两个不可见小节边界（`-10`），`@meter` 再做满拍校验（默认 `0`）。**收尾不是排版**：显式连梁是否跨行，要到 [Layout 的横向准备](../layout/#横向准备)时才知道。
+3. **确定音高与时值。** 引擎按记谱列调用 `onTimeState(state)`。节点可根据拍号确定时值，访问折叠成员，或返回非负 `Fraction` 插入时长。同列取最大偏移，只推迟后续列一次。
+4. **执行收尾回调。** `ctx.deferFinalize(fn, order)` 按函数引用去重，按 `order` 升序执行。倚音分配借时，`@rest(3)` 补两个不可见小节边界，`@meter` 再做满拍校验。
 
 ## 函数接入
 
@@ -58,9 +60,17 @@ Lowering 回答三个问题：**事件何时开始、持续多久、属于哪条
 | 修饰一段内容，不自己占列 | 用 `LoweringGroup` 观察组内事件或附件 | [`div`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts)、`dot`、`box` |
 | 并行展开，或把成员折叠成一个宿主 | 声明 `parallel` 分轨策略，或自行展开并隔离内层分组 | [`stack`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/stack/index.ts)、`voices`、`grace` |
 | 建立关系或读取最终时间流 | `addAttachment` 登记关系；只有依赖最终时序才用 `deferFinalize` | `tie`、`meter` |
+| 按记谱列处理音高、时值或折叠成员 | 实现 `onTimeState(state)` | `note`、`meter`、`up`、`grace`、`rest` |
+| 登记跨节点的演奏状态编辑 | 用 `ctx.addAttachment` 登记带 `playbackSetup` 的附件，在编译播放计划时执行 | `dyn`、`ottava` |
+
+关系函数用 `ctx.getTemporalNodes(ast)` 查询标签对应的事件，自行决定如何选取宿主和判断跨度。例如 `@ottava(a,a)` 覆盖一个音符。
+
+`onTimeState` 接收 `TimeState`。`state.meter` 是当前小节时长，`state.keySignature` 是调性，`state.accidentals` 按 `track.voiceRoot` 保存小节内的变音记忆，在每列结束时结算。复合节点按读谱顺序调用 `state.visit(member)`，并按需传递成员返回的插入时长。
 
 以 `@div({1 2}) 3` 为例：进入 `div` 时开启分组，在 `onTemporal` 里把两个音各缩短为半拍；离开时关闭分组。因为分组在游标推进**之前**修改 `T`，后面的 `3` 自然从 `t = 1 QN` 开始。`@tuplet` 则在 `loweringExit` 统一缩放，必须同时更新成员的 `t/T` 和结束游标 `timeOffset`。
 
 分组通过 `beginLoweringGroup` / `endLoweringGroup` 成对开关，由内到外接收事件。若外层还要包住内层附件，先结束自己的分组，再用 `addAttachment` 发布自己；折叠函数可用 `isolateFromLoweringGroups`，让外层只观察最终宿主。
 
-函数注册方式见[源码解析](../parser/#函数声明与参数绑定)。实现入口：[事件展开与归并](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/loweringContext.ts)、[结果类型](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/types.ts)、[轨道与分组策略](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/track.ts)。
+播放编译按记谱位置调用 `onPlaybackState(state)`，处理速度、拍号、力度、音色和移调。[读写演奏状态](../playback/#读写演奏状态) · [跨节点规划](../playback/#跨节点规划)
+
+函数注册方式见[源码解析](../parser/#函数声明与参数绑定)。[事件展开与归并](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/loweringContext.ts) · [结果类型](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/types.ts) · [轨道与分组策略](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/track.ts)

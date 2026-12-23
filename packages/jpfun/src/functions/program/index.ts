@@ -1,5 +1,5 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { TemporalNodeBase, type TimeState } from "../temporal.js";
+import { TemporalNodeBase } from "../temporal.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass, type FunctionDef,
@@ -39,8 +39,7 @@ export class ProgramNode extends ASTFunctionNode {
 
     override loweringEnter() {
         const node = new TemporalNodeBase();
-        node.playbackState = { program: this.program };
-        node.onTimeState = (state: TimeState) => { state.program = this.program; };
+        node.onPlaybackState = state => { state.program = this.program; };
         return [node];
     }
 

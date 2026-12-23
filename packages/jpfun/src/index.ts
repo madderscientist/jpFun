@@ -81,7 +81,11 @@ export * from "./lowering/track.js";
 export * from "./lowering/accidentalMemory.js";
 
 export * from "./playback/types.js";
-export * from "./playback/time.js";
+export {
+    performanceTimeToBpm, performanceTimeToSeconds, secondsToPerformanceTime,
+    performanceTimeToScoreTime, scoreTimeToPerformanceTime,
+    secondsToScoreTime, scoreTimeToSeconds,
+} from "./playback/time.js";
 export * from "./playback/compile.js";
 
 export * from "./layout/types.js";

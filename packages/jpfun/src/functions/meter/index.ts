@@ -2,10 +2,10 @@ import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
+import type { PlaybackState } from "../../playback/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
-import type { PlaybackEmitter } from "../../playback/types.js";
 import { paintSymbol } from "../symbol/shape.js";
 import { sanbanBounds, sanbanShapes } from "./shape.js";
 import {
@@ -179,22 +179,15 @@ class MeterTemporal extends TemporalNodeBase {
 
     override onTimeState(state: TimeState) {
         state.meter = this.ast.measureDuration;
-        const { measureDuration, numerator, denominator } = this.ast;
-        state.timeSignature = measureDuration && { numerator, denominator };
         const { start, end } = this.ast.sourceSpan;
         const change = (this.rootHost as MeterPosition)[METER_CHANGE] ??= { start, end, meter: this.ast };
         change.end = end;
         change.meter = this.ast;
     }
 
-    override emitPlayback(emitter: PlaybackEmitter) {
-        if (!this.ast.measureDuration) return;
-        emitter.emit({
-            kind: "time-signature",
-            at: emitter.start,
-            numerator: this.ast.numerator,
-            denominator: this.ast.denominator,
-        });
+    override onPlaybackState(state: PlaybackState) {
+        const { measureDuration, numerator, denominator } = this.ast;
+        state.timeSignature = measureDuration && { numerator, denominator };
     }
 
     override prepareLayout(host: LayoutHost<MeterLayout>, context: LayoutPrepareContext) {

@@ -80,7 +80,7 @@ Webview 通信只传 SVG、源码范围或其他普通数据，不直接传包�
 | 源码 / 谱面双向定位 | `node.ast.sourceSpan` + 主体内容框、`region.sourceSpan ?? attachment.sourceSpan` + 区域 | Webview 消息 + `TextEditor.selection` |
 | 分页、缩放与打印 | `layout.pages` + 前端页面组装 | Webview / Webview 打印 |
 | 实际播放 | `compilePlayback(lowering)` + Web Audio 适配器 | Webview |
-| MIDI 导出 | `PlaybackPlan.events` + SMF 适配器 | Webview 下载 |
+| MIDI 导出 | `PlaybackPlan.events`、`tempoMap`、`performanceDuration` + SMF 适配器 | Webview 下载 |
 | 注释/括号 | `languageData` | `language-configuration.json` |
 
 ## 工作台状态
@@ -329,11 +329,11 @@ MIDI 导出不需要谱面或音频设备。优先使用当前播放计划；没
 
 [tiny-synth.ts](https://github.com/madderscientist/jpFun/blob/HEAD/apps/playground/tiny-synth.ts) 按需加载远程 tinySynth，打开播放页时提供 128 个 GM 风格的旋律音色，点击播放时才创建并恢复 `AudioContext`。
 
-适配器沿 Tempo 事件将 QN 换算成秒，按 `noteId` 配对 NoteOn/NoteOff，得到待调度的音符。调度器每 100ms 补足约 1 秒的绝对 AudioContext 时间窗口。暂停时停止已排程节点；恢复播放、跳转或播放中调整速度倍率、移调、音色覆盖时，从当前位置重建窗口。
+适配器按 `noteId` 配对 NoteOn/NoteOff，用 `performanceTimeToSeconds(plan.tempoMap, qn)` 分别计算起音和收音的秒数。调度器每 100ms 补足约 1 秒的绝对 AudioContext 时间窗口。暂停时停止已排程节点。恢复播放、跳转或播放中调整速度倍率、移调、音色覆盖时，从当前位置重建窗口。
 
 `PlaybackPlan.tracks[index]`、混音设置与 tinySynth 的 `channel[index]` 一一对应。这里的 channel 标识浏览器内的混音输出，MIDI 通道编号由导出适配器另行分配。音量、Mute 和 Solo 直接作用于原声部的输出增益，无需重建计划。
 
-播放秒数通过 `scoreMap` 映射回原谱 QN。右侧 SVG/Canvas 共用 overlay，以半透明矩形标示当前时间列，并行声部合并成一个区域。跨行或跨页时，只在列变化时滚动。暂停保留矩形，停止或源码变化时清除矩形。
+`secondsToScoreTime(plan, seconds)` 先通过 `tempoMap` 反查演奏 QN，再通过 `scoreMap` 映射回原谱 QN。右侧 SVG/Canvas 共用 overlay，以半透明矩形标示当前时间列，并行声部合并成一个区域。跨行或跨页时，只在列变化时滚动。暂停保留矩形，停止或源码变化时清除矩形。
 
 播放标签激活时，点击右侧有正时值的谱面对象会将进度移到该对象的记谱位置，不跳回源码。
 
@@ -371,10 +371,14 @@ MIDI 导出不需要谱面或音频设备。优先使用当前播放计划；没
 | 按谱面 / 乐器覆盖 | 普通音使用谱面 program，或整声部覆盖；`X` 除外 | 同样决定旋律 Program Change；打击轨不写 program |
 | 声部音量 | 修改原声部输出增益 | 旋律写 CC7；打击音缩放 velocity |
 | Mute / Solo | 决定各声部是否听得到 | 忽略，不因静音或独奏筛除音符 |
-| 速度倍率 | 缩放播放时间，`X` 的短包络参数不变 | 忽略，保留计划中的 Tempo 和记谱时值 |
+| 速度倍率 | 缩放播放时间，`X` 的短包络参数不变 | 按 `tempoMap` 和记谱时值导出 |
 | 移调 | 只改变旋律音高 | 忽略，保留计划中的音符键号 |
 
-SMF 拍号分母只能是 2 的幂，分子必须在 `1..255`，三字节 Tempo 也有范围限制；超出范围时导出失败。音符键号和力度则由适配器整数化并限制到设备可接受的范围，不应把前述限制理解为所有数值都严格原样输出。
+导出器将音符、拍号、速度边界和曲末位置统一四舍五入到整数 tick。每个音至少保留 1 tick。极短音的起音若落在曲末，就提前 1 tick 起音。全曲时长为正且不足 1 tick 时按 1 tick 导出。
+
+导出器按 `tempoMap` 分段，变速段每 QN 取 16 步，单段最多 1,024 步。每步查询两端的累计秒数，用时间差算出等耗时恒速。落到同一 tick 的边界只取样一次。
+
+SMF 每个 Tempo 用三字节编码每个四分音符的微秒数。导出器逐步检查舍入后的值是否在 `1..16,777,215`，即使两个端点速度都能表示，段内速度越界仍会报错。拍号分母须为 2 的幂，分子须在 `1..255`。音符键号和力度由适配器整数化并限制到设备可接受的范围。
 
 打击乐目前支持播放和导出。MIDI/MusicXML 导入器仍跳过鼓通道，导出的 `X` 再导入后会丢失。
 

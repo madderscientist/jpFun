@@ -118,6 +118,11 @@ test("gliss plays discrete chromatic steps from the marked note or dash", () => 
     deepStrictEqual(pitches("|: 1@a 2@b @gliss(a,b) :|"), [60, 61, 62, 60, 61, 62]);
     deepStrictEqual(pitches("1@a 3@b @gliss(a,b) @gliss(a,b)"), [60, 61, 62, 63, 64]);
     deepStrictEqual(pitches("1@a ^ $prall 3@b @gliss(a,b)"), [60, 62, 60, 61, 62, 63, 64]);
+    // Both wrappers act on the second note. The slide subdivides its last tremolo attack
+    deepStrictEqual(notes("@tremolo({1 2@a}, n=1) 3@b @gliss(a,b)"), [
+        [60, "0", "1/2"], [62, "1/2", "1"], [60, "1", "3/2"],
+        [62, "3/2", "7/4"], [63, "7/4", "2"], [64, "2", "3"],
+    ]);
 });
 
 test("gliss requires two positional labels and does not accept named or extra options", () => {

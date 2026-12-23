@@ -254,7 +254,7 @@ export class NoteNode extends ASTFunctionNode {
 
 NoteNode satisfies ASTFunctionClass;
 
-import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, DEFAULT_VELOCITY, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import {
     acc2Offset,
@@ -386,10 +386,9 @@ class NoteTemporalNode extends TemporalNodeBase {
         if (glyph) painter.drawText(glyph, box.x + box.anchor, box.y + data.numberY, this.numberStyle);
     }
 
-    /** 固化记谱位置的音高、力度和音色，并保留基于该调性的相对移调能力 */
+    /** 固化记谱位置的音高，并保留基于该调性的相对移调能力 */
     override onTimeState(state: TimeState) {
         const keySignature = this.keySignature = state.keySignature;
-        this.playbackState = { velocity: state.velocity, program: state.program };
         this.resolvedMidi = resolveNoteMidi(this.name, this.acc, this.octave, keySignature);
         // 数字音名本身就是简谱显示形式，直接保留原始数字和相对八度
         if (this.name >= "0" && this.name <= "9") {
@@ -435,20 +434,22 @@ class NoteTemporalNode extends TemporalNodeBase {
     override emitPlayback(emitter: PlaybackEmitter) {
         const percussion = this.ast.name === "9";
         const midi = percussion ? 37 : this.resolvedMidi;
-        const shift = percussion ? 0 : this.playbackState?.pitchShift ?? 0;
-        const transpose = this.transposeDiatonic;
         if (emitter.end.compare(emitter.start) <= 0) return;
         // 休止符和占位符也要保留结构边界，速度效果与后续延长才能覆盖这段时间。
         if (midi === null) {
             emitter.span({ start: emitter.start, end: emitter.end });
             return;
         }
+        const state = emitter.stateAt();
+        const shift = percussion ? 0 : state.pitchShift;
+        const transpose = this.transposeDiatonic;
         // 这里只提供发声属性；轨道、来源和最终音符身份由核心统一补齐。
         emitter.note({
             start: emitter.start,
             end: emitter.end,
             midi: midi + shift,
-            velocity: this.playbackState?.velocity ?? DEFAULT_VELOCITY,
+            // 容差吸收差分累加的浮点误差，避免半整数被算成略小于 .5
+            velocity: Math.round(Math.max(1, Math.min(127, state.velocity)) + 1e-9),
             ...(percussion ? { percussion: true as const }
                 : { transpose: shift && transpose ? steps => transpose(steps) + shift : transpose }),
         });

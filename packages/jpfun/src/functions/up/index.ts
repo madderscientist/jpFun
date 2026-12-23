@@ -343,9 +343,8 @@ class FoldTemporal extends TemporalNodeBase {
             // 堆叠在一起的成员共享同一个时值，由第一个成员决定；
             // 本来就没有时长的成员（标注、小节线等）保持 0，不会被拉长
             if (!member.T.isZero() && !this.T.isZero()) member.T.copyFrom(this.T);
-            member.t.copyFrom(this.t);
             member.track = this.track;
-            offset = member.onTimeState?.(state);
+            offset = state.visit(member);
             durationChanged ||= !member.T.isZero() && !member.T.equals(duration);
         }
         const host = this.members[0];

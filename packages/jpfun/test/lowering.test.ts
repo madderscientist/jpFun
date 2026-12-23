@@ -6,7 +6,10 @@ import { ASTNodeBase } from "../src/functions/ASTtypes.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { LoweringContext } from "../src/lowering/loweringContext.js";
 import { Track } from "../src/lowering/track.js";
-import { assert, createLowering, layoutContext, layoutOf, lower, nearly, parse } from "./helpers.js";
+import { compilePlayback } from "../src/playback/compile.js";
+import {
+    assert, createLowering, expectDiagnostic, layoutContext, layoutOf, lower, nearly, parse, playWithStateEdit,
+} from "./helpers.js";
 
 test("dot 与 div 的嵌套顺序不影响时值和计数", () => {
     for (const [source, numerator, denominator, div, dot] of [
@@ -54,6 +57,87 @@ test("控制事件默认独占一列，不吞掉并行轨的同时刻音符", ()
     assert(nearly(upperNote.box.x, lowerNote.box.x),
         "a control event must not steal the parallel track's first note into its own column");
     assert(tempoMark.box.x < upperNote.box.x, "a control event sorts left of the notes at the same time");
+});
+
+test("子轨继承分叉处的力度和音色，主轨同拍改写仅影响自身，子轨改速影响全谱", () => {
+    const source = "@program(10) 1@a ^ $p 2 @stack({@program(20) 3 ^ $f 4@b}, {5 ^ $edit 6}) 7 @dyn(a,b,24)";
+    const { notes, programs } = playWithStateEdit(source, state => {
+        deepStrictEqual([state.velocity, state.program], [65, 10]);
+        const current = state.stateAt(state.time, state.track);
+        deepStrictEqual([current.velocity, current.program], [state.velocity, state.program]);
+        state.bpm = 90;
+    });
+    deepStrictEqual(notes.map(note => [note.track, note.velocity, note.bpm]), [
+        [0, 49, 120], [0, 57, 120], [0, 96, 90], [1, 65, 90], [0, 96, 90], [1, 65, 90], [0, 96, 90],
+    ]);
+    deepStrictEqual(programs.map(event => [event.track, event.program]), [[0, 10], [0, 20], [1, 10]]);
+});
+
+test("stateAt 预写的力度与音色分别受后续同属性写入截断", () => {
+    for (const [third, velocities, expectedPrograms] of [
+        ["3 ^ $f", [80, 80, 96, 96], [[0, 0], [3, 40]]],
+        ["@program(10) 3", [80, 80, 80, 75], [[0, 0], [2, 10]]],
+    ] as const) {
+        const { notes, programs } = playWithStateEdit(`1 2 ^ $edit ${third} 4`, state => {
+            const future = state.stateAt(state.time.clone().add(2));
+            future.velocity = 75;
+            future.program = 40;
+            deepStrictEqual([state.velocity, state.program, future.velocity, future.program], [80, 0, 75, 40]);
+        });
+        deepStrictEqual(notes.map(note => note.velocity), velocities);
+        deepStrictEqual(programs.map(event => [event.at.toNumber(), event.program]), expectedPrograms);
+    }
+});
+
+test("后倚音的 stateAt 从借时起点生效，已过去的位置只读", () => {
+    const lowering = lower("1<{$f 2} 3");
+    const { score } = compilePlayback(lowering);
+    const start = new Fraction(7, 8);
+    deepStrictEqual(score.stateAt(new Fraction()).velocity, 80);
+    const snapshot = score.stateAt(start, lowering.rootTrack);
+    deepStrictEqual(snapshot.velocity, 96);
+    Reflect.set(snapshot, "velocity", 70);
+    deepStrictEqual(score.stateAt(start).velocity, 96, "修改快照不能回写谱面状态");
+
+    playWithStateEdit("1<{$edit 2} 3", state => {
+        deepStrictEqual(state.time, start);
+        const past = state.stateAt(new Fraction(), state.track);
+        expectDiagnostic(() => { past.bpm = 100; }, "E_STATE_TIME");
+        expectDiagnostic(() => { past.velocity = 70; }, "E_STATE_TIME");
+        expectDiagnostic(() => { past.program = 40; }, "E_STATE_TIME");
+    });
+});
+
+test("长音内预写的音色和拍号在两次访问中都按原位置生效", () => {
+    const source = "@program(10) @program(20) @meter(2,4) |: 1 ^ $edit - :| 2 3";
+    const { plan, programs } = playWithStateEdit(source, state => {
+        const future = state.stateAt(new Fraction(1, 2));
+        future.program = 40;
+        future.timeSignature = { numerator: 3, denominator: 4 };
+    });
+    deepStrictEqual(programs.map(event => [event.at.toNumber(), event.program]), [[0, 20], [0.5, 40], [2, 20], [2.5, 40]]);
+    const meters = plan.events.filter(event => event.kind === "time-signature");
+    deepStrictEqual(meters.map(event => [event.at.toNumber(), event.numerator]), [[0, 2], [0.5, 3], [2, 2], [2.5, 3]]);
+});
+
+test("分叉前预写子轨只修改指定属性，全谱时钟由各声部共享", () => {
+    const source = "@program(10) 1 ^ $edit @program(20) 2 @stack({3 4},{5 6})";
+    const { notes, programs } = playWithStateEdit(source, state => {
+        state.bpm = q => ({ seconds: q + q * q, bpm: 60 / (1 + 2 * q) });
+        const child = state.track.groups[0].members[0];
+        const time = new Fraction(3);
+        const future = state.stateAt(time, child);
+        time.add(1);
+        future.velocity = 90;
+        future.program = 42;
+        future.bpm = 100;
+        const main = state.stateAt(new Fraction(3));
+        deepStrictEqual([main.bpm, main.velocity, main.program], [100, 80, 10]);
+    });
+    deepStrictEqual(notes.map(n => [n.track, n.bpm, n.velocity]), [
+        [0, 60, 80], [0, 20, 80], [0, 12, 80], [1, 12, 80], [0, 100, 80], [1, 100, 90],
+    ]);
+    deepStrictEqual(programs.map(event => [event.track, event.program]), [[0, 10], [0, 20], [1, 20], [1, 42]]);
 });
 
 test("关系语法糖只吞并左侧的一个操作数", () => {

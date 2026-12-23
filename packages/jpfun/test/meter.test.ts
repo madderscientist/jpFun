@@ -1,7 +1,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Fraction } from "../src/fraction.js";
+import { Fraction } from "../src/fraction.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { pathBounds } from "../src/layout/path.js";
@@ -20,7 +20,7 @@ test("folded meters validate global measures", () => {
     }
 });
 
-test("folded meter validation follows actual callback order", () => {
+test("同刻拍号按成员顺序覆盖，休止、校验和播放共用最后的拍号", () => {
     for (const content of [
         "@up(@meter(2,4),@meter(3,4))",
         "@down(@meter(2,4),@meter(3,4))",
@@ -32,8 +32,12 @@ test("folded meter validation follows actual callback order", () => {
     ]) {
         const result = compileScore(`@set(strict=true) ${content} @rest(2) |`);
         deepStrictEqual(result.diagnostics, []);
-        deepStrictEqual(compilePlayback(result.lowering).events
-            .filter(event => event.kind === "time-signature").map(event => event.numerator), [3, 2]);
+        const at = new Fraction();
+        const signature = { numerator: 2, denominator: 4 };
+        const plan = compilePlayback(result.lowering);
+        deepStrictEqual(plan.score.stateAt(at).timeSignature, signature);
+        deepStrictEqual(plan.events.filter(event => event.kind === "time-signature"),
+            [{ kind: "time-signature", at, ...signature }]);
         assert(result.lowering.duration.equals(4), "rest and validation must use the same final 2/4 meter");
         expectCompileError(`@set(strict=true) ${content} | 1 |`, "E_METER_MISMATCH");
     }

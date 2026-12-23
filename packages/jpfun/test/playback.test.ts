@@ -9,7 +9,7 @@ import {
     secondsToPerformanceTime,
     secondsToScoreTime,
 } from "../src/playback/time.js";
-import { assert, expectDiagnostic as expectPlaybackError, nearly, lower, playedNotes } from "./helpers.js";
+import { assert, expectDiagnostic as expectPlaybackError, expectTempos, nearly, lower, playedNotes } from "./helpers.js";
 
 test("playback 从已固化 lowering 生成音符与速度计划", () => {
     const plan = compilePlayback(lower(`@tempo(90) @1(D4) 1 0 8 9`));
@@ -22,8 +22,7 @@ test("playback 从已固化 lowering 生成音符与速度计划", () => {
     assert(note.velocity === 80 && note.track === 0, "首版默认力度与轨道编号必须稳定");
     assert(note.bpm === 90, "音符应记录它所在记谱位置生效的速度");
 
-    const tempos = plan.events.filter(event => event.kind === "tempo");
-    assert(tempos.length === 1 && tempos[0].bpm === 90, "起始 tempo 应覆盖默认 120 BPM");
+    deepStrictEqual(plan.tempoMap, [{ performance: 0, seconds: 0, bpm: 90 }], "起始定速应覆盖默认 120 BPM");
     assert(plan.performanceDuration.equals(4), "静音事件仍应推进整篇时间");
     assert(nearly(plan.durationSeconds, 8 / 3), `90 BPM 下 4 QN 应为 8/3 秒，实际为 ${plan.durationSeconds}`);
     assert(nearly(scoreTimeToSeconds(plan, 2), 4 / 3), "谱面位置应可换算为秒数，供点击谱面起播");
@@ -85,9 +84,8 @@ test("拍号按实际播放访问发布且不参与速度积分", () => {
     assert(signatures.map(event => `${event.at}:${event.numerator}/${event.denominator}`).join(" ")
         === "0:3/4 1:6/8 2:3/4 3:6/8",
     "反复段内的拍号应在每次实际访问时重新发布，回跳时恢复目标处生效的拍号");
-    assert(plan.events.slice(0, 4).map(event => event.kind).join(" ")
-        === "tempo time-signature program-change note-on",
-    "同刻事件应按 tempo、拍号、program-change、note-off、note-on 的系统顺序输出");
+    deepStrictEqual(plan.events.filter(event => event.at.isZero()).map(event => event.kind),
+        ["time-signature", "program-change", "note-on"], "起音前依次发布拍号和音色");
     assert(nearly(plan.durationSeconds, 8 / 3), "拍号事件不能改变 QN 到秒的速度积分");
 });
 
@@ -117,6 +115,12 @@ test("音色按音轨固化并在反复后恢复", () => {
     for (const source of [`@program(-1)`, `@program(1.5)`, `@program(128)`]) {
         expectPlaybackError(() => lower(source), "E_PROGRAM_INVALID");
     }
+});
+
+test("折叠成员的后倚音先于宿主发布时，音色仍按实际起奏时间去重和恢复", () => {
+    const plan = compilePlayback(lower("1 ^ {2<{@program(40) 3}} @program(0) 4"));
+    const programs = plan.events.filter(event => event.kind === "program-change");
+    deepStrictEqual(programs.map(event => [event.at.toString(), event.program]), [["0", 0], ["7/8", 40], ["1", 0]]);
 });
 
 test("音色按 Track 继承且互不回灌", () => {
@@ -177,6 +181,33 @@ test("up 由复合节点发出折叠成员且不重不漏", () => {
     // 成员从上到下、共享起点各发一次，后继音从和弦时值之后开始
     deepStrictEqual(playedNotes(compilePlayback(lower(`@up(1, 3) 4`))).map(note => `${note.midi}@${note.start}`),
         ["64@0", "60@0", "65@1"]);
+});
+
+test("emitter.stateAt 按成员读起音力度，按时间读该轨同刻编辑后的值", () => {
+    const score = lower("@stack({1 ^ $f}, {$p ^ 5})");
+    const [main, child] = score.timeOrder.filter(node => node.kind === "note");
+    const emit = child.emitPlayback!.bind(child);
+    child.emitPlayback = emitter => {
+        deepStrictEqual([
+            emitter.stateAt().velocity,
+            emitter.stateAt(child.t).velocity,
+            emitter.stateAt(main).velocity,
+            emitter.stateAt(child.t, main.track).velocity,
+        ], [80, 49, 96, 96]);
+        emit(emitter);
+    };
+    deepStrictEqual(playedNotes(compilePlayback(score)).map(note => note.velocity), [96, 80]);
+});
+
+test("同刻的力度记号也能按成员查询各自写入的值", () => {
+    const score = lower("$p $f 1");
+    const [p, f, note] = score.timeOrder;
+    const emit = note.emitPlayback!.bind(note);
+    note.emitPlayback = emitter => {
+        deepStrictEqual([emitter.stateAt(p).velocity, emitter.stateAt(f).velocity, emitter.stateAt(p.t).velocity], [49, 96, 96]);
+        emit(emitter);
+    };
+    deepStrictEqual(playedNotes(compilePlayback(score)).map(note => note.velocity), [96]);
 });
 
 test("增时线延长同轨上一组发声音符", () => {
@@ -287,6 +318,10 @@ test("tie 延续无修饰后继的装饰与断奏，有独立修饰的后继从�
         && midTrill.slice(1).every((note, i) => note.start.equals(i + 9, 8) && note.duration.equals(1, 8)),
     "中段颤音从中段延续到链尾");
 
+    const chain = playedNotes(compilePlayback(lower("1@a 1@b ^ $accent 1@c ^ $accent @tie(b,c) @tie(a,b)")));
+    assert(chain.length === 1 && chain[0].duration.equals(3) && chain[0].sourceSpans.length === 3,
+        "连续两次跨变换边界时，链头应接续到最后一音并保留全部来源");
+
     const prall = playedNotes(compilePlayback(lower(`1 ^ $prall 1 @tie()`)));
     assert(prall.length === 3 && prall.every(note => note.duration.equals(2, 3)) && prall[2].end.equals(2), "波音覆盖连音");
     const tailPrall = playedNotes(compilePlayback(lower(`1 1 ^ $prall @tie()`)));
@@ -334,7 +369,7 @@ test("秒数反查谱面位置时钳制到演奏计划边界", () => {
         { performance: 0, seconds: 0, bpm: 120 },
         { performance: 1, seconds: 0.5, bpm: 60 },
         { performance: 3, seconds: 2.5, bpm: 180 },
-    ], "速度表应沿最终 tempo 事件积分");
+    ], "每个速度段首应记录此前各段的累计耗时");
     for (const [performance, seconds] of [
         [-1, 0],
         [0, 0],
@@ -379,34 +414,24 @@ test("速度由记谱位置决定，复合节点 origin 支持关系连接，展
 });
 
 test("推迟起奏的嵌套成员不把中途变更的速度切回旧记谱位置的值", () => {
-    const temposOf = (source: string) => compilePlayback(lower(source)).events
-        .filter(event => event.kind === "tempo")
-        .map(event => `${event.at}:${event.bpm}`)
-        .join(" ");
-
     // 后倚音与前倚音宿主都晚于复合节点所在的记谱列起奏，不应重放列起点的旧 BPM
-    deepStrictEqual(temposOf(`@stack({1<2}, {1/ @tempo(60) 1/})`), "0:120 1/2:60");
-    deepStrictEqual(temposOf(`@stack({1<2}, {1/ @tempo(60) 1/}) 1`), "0:120 1/2:60");
-    deepStrictEqual(temposOf(`@stack({2>1}, {1//// @tempo(60) 1////})`), "0:120 1/16:60");
+    expectTempos("@stack({1<2}, {1/ @tempo(60) 1/})", [[0, 120], [1 / 2, 60]]);
+    expectTempos("@stack({1<2}, {1/ @tempo(60) 1/}) 1", [[0, 120], [1 / 2, 60]]);
+    expectTempos("@stack({2>1}, {1//// @tempo(60) 1////})", [[0, 120], [1 / 16, 60]]);
 
     // 写在后倚音内部的 @tempo 应在该倚音自身的演奏起点生效，而不是提前影响同列其他声部
-    deepStrictEqual(temposOf(`@stack({1<{@tempo(60) 2}}, {3/ 4/})`), "0:120 7/8:60");
+    expectTempos("@stack({1<{@tempo(60) 2}}, {3/ 4/})", [[0, 120], [7 / 8, 60]]);
 
     // 控制流跳到复合节点、增时线、整小节休止或仅含零时值标记的列时，均按目标列入口速度恢复
-    deepStrictEqual(temposOf(`@tempo(180) 1 |: 2>3 @tempo(60) 4 :|`), "0:180 2:60 3:180 4:60");
-    deepStrictEqual(temposOf(`@tempo(180) |: 1 ^ {2<{@tempo(60) 3}} 4 :|`), "0:180 7/8:60 2:180 23/8:60");
-    deepStrictEqual(temposOf(`|: @tempo(60) 1 @tempo(90) 2 :|`), "0:60 1:90 2:60 3:90");
-    deepStrictEqual(temposOf(`@tempo(180) 1 $segno - @tempo(60) 2 $ds`), "0:180 2:60 3:180 4:60");
-    const midSustainJump = compilePlayback(lower(`@tempo(180) @stack({1.}, {0 $segno}) 3 @tempo(60) 2 $ds`));
-    deepStrictEqual(
-        midSustainJump.events.filter(event => event.kind === "tempo").map(event => `${event.at}:${event.bpm}`).join(" "),
-        "0:180 5/2:60 7/2:180 5:60",
-    );
+    expectTempos("@tempo(180) 1 |: 2>3 @tempo(60) 4 :|", [[0, 180], [2, 60], [3, 180], [4, 60]]);
+    expectTempos("@tempo(180) |: 1 ^ {2<{@tempo(60) 3}} 4 :|", [[0, 180], [7 / 8, 60], [2, 180], [23 / 8, 60]]);
+    expectTempos("|: @tempo(60) 1 @tempo(90) 2 :|", [[0, 60], [1, 90], [2, 60], [3, 90]]);
+    expectTempos("@tempo(180) 1 $segno - @tempo(60) 2 $ds", [[0, 180], [2, 60], [3, 180], [4, 60]]);
+    const midSustainJump = expectTempos("@tempo(180) @stack({1.}, {0 $segno}) 3 @tempo(60) 2 $ds",
+        [[0, 180], [5 / 2, 60], [7 / 2, 180], [5, 60]]);
     assert(nearly(midSustainJump.durationSeconds, 10 / 3), "跳回无音符的标记列时，剩余半拍仍须按该列入口 180 BPM 积分");
-    deepStrictEqual(
-        temposOf(`@tempo(180) @meter(4,4) |: @rest(2) | @tempo(60) 1 2 3 4 :|`),
-        "0:180 8:60 12:180 20:60",
-    );
+    expectTempos("@tempo(180) @meter(4,4) |: @rest(2) | @tempo(60) 1 2 3 4 :|",
+        [[0, 180], [8, 60], [12, 180], [20, 60]]);
 });
 
 test("演奏计划按演奏时间排序", () => {

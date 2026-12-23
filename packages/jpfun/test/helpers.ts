@@ -3,6 +3,7 @@ import { deepStrictEqual, ok } from "node:assert/strict";
 import { ErrorDiagnostic } from "../src/diagnostic.js";
 import { ASTBraceNode } from "../src/functions/ASTtypes.js";
 import { defaultFunctions } from "../src/functions/default.js";
+import { SymbolNode, symbols } from "../src/functions/symbol/index.js";
 import { createLayoutResources } from "../src/layout/default.js";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { paintLayout } from "../src/render/paint.js";
@@ -10,11 +11,14 @@ import type { PlacedAttachment } from "../src/layout/types.js";
 import { LoweringContext } from "../src/lowering/loweringContext.js";
 import { ParserContext } from "../src/parser/parserContext.js";
 import { preprocessSource } from "../src/parser/preprocess.js";
-import { compileScore, type CompileScoreOptions } from "../src/pipeline.js";
+import { compileScore, lowerScore, type CompileScoreOptions } from "../src/pipeline.js";
+import { compilePlayback } from "../src/playback/compile.js";
+import { performanceTimeToBpm } from "../src/playback/time.js";
 import type {
     PlaybackNoteOffEvent,
     PlaybackNoteOnEvent,
     PlaybackPlan,
+    PlaybackState,
 } from "../src/playback/types.js";
 import { RecordingPainter, type RecordedPaintCommand } from "../src/render/recording.js";
 
@@ -57,6 +61,44 @@ export function lower(source: string) {
     return createLowering().lowerDocument(parse(source));
 }
 
+export function playbackOf(source: string) {
+    return compilePlayback(lower(source));
+}
+
+export function expectTempos(
+    score: string | ReturnType<typeof lower>,
+    expected: readonly (readonly number[])[],
+    message = typeof score === "string" ? score : undefined,
+) {
+    const plan = typeof score === "string" ? playbackOf(score) : compilePlayback(score);
+    deepStrictEqual(plan.tempoMap.map(point => [point.performance, point.bpm]), expected, message);
+    return plan;
+}
+
+type StateEdit = (state: PlaybackState) => void;
+
+/** 每条谱例只触发一次自定义记号，默认使用 $edit，也可按名称提供回调 */
+export function playWithStateEdit(source: string, edit: StateEdit | Record<string, StateEdit>) {
+    let calls = 0;
+    const handlers = typeof edit === "function" ? { edit } : edit;
+    const definitions = Object.entries(handlers).map(([name, apply]) => ({
+        name, description: name,
+        text: { content: name, fontFamily: "serif" },
+        onPlaybackState(state: PlaybackState) {
+            calls++;
+            apply(state);
+        },
+    }));
+    const Custom = SymbolNode.with([...symbols.core, ...definitions]);
+    const functions = [...defaultFunctions.filter(fn => fn !== SymbolNode), Custom];
+    const { lowering } = lowerScore(source, { functions });
+    deepStrictEqual(calls, 0, source);
+    const plan = compilePlayback(lowering);
+    deepStrictEqual(calls, 1, source);
+    const programs = plan.events.filter(event => event.kind === "program-change");
+    return { lowering, plan, notes: playedNotes(plan), programs };
+}
+
 /** 测试专用的事件配对视图；生产 API 仍只暴露 NoteOn/NoteOff */
 export function playedNotes(plan: PlaybackPlan) {
     const noteOffs = new Map<number, PlaybackNoteOffEvent>();
@@ -68,17 +110,12 @@ export function playedNotes(plan: PlaybackPlan) {
         .map(note => {
             const off = noteOffs.get(note.noteId);
             assert(off, `NoteOn ${note.noteId} 缺少 NoteOff`);
-            let bpm = 120;
-            for (const event of plan.events) {
-                if (event.at.compare(note.at) > 0) break;
-                if (event.kind === "tempo") bpm = event.bpm;
-            }
             return {
                 ...note,
                 start: note.at,
                 end: off.at,
                 duration: off.at.clone().sub(note.at),
-                bpm,
+                bpm: performanceTimeToBpm(plan.tempoMap, note.at.toNumber()),
             };
         });
 }

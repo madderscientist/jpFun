@@ -4,7 +4,7 @@ import { composeHost, getLayoutBounds } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
-import type { PlaybackEmitter, PlaybackOrigin } from "../../playback/types.js";
+import type { PlaybackEmitter } from "../../playback/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import {
@@ -147,10 +147,9 @@ class ArpeggioTemporal extends TemporalNodeBase {
     }
 
     override onTimeState(state: TimeState) {
-        this.host.t.copyFrom(this.t);
         this.host.T.copyFrom(this.T);
         this.host.track = this.track;
-        const offset = this.host.onTimeState?.(state);
+        const offset = state.visit(this.host);
         this.T.copyFrom(this.host.T);
         return offset;
     }
@@ -183,38 +182,27 @@ class ArpeggioTemporal extends TemporalNodeBase {
         composeHost(self, [{ host, x: hostX, y: -bounds.y }]);
     }
 
-    /**
-     * 先发布宿主，再将各成员的内部区间缩放到延迟后的剩余窗口
-     * 这里只调整结构区间，系统控制事件仍保留原来的声明时刻
-     */
+    /** 仅缩放宿主本次发布的区间，保留各成员内部节奏和宿主终点 */
     override emitPlayback(emitter: PlaybackEmitter) {
+        const { spans, start, end } = emitter;
+        const first = spans.length;
         emitter.play(this.host);
-        const total = emitter.end.clone().sub(emitter.start);
+        const total = end.clone().sub(start);
         if (total.compare(0) <= 0) return;
         const step = new Fraction(1, 8);
         // 短音段限制总延迟，让最后一个成员仍保留至少一半的宿主窗口。
         const maxStep = total.clone().div(2).div(this.slots.size - 1);
         if (step.compare(maxStep) > 0) step.copyFrom(maxStep);
-        const { slots } = this;
-        const owner = this;
-        emitter.defer(context => {
-            let rootOrigin: PlaybackOrigin | undefined;
-            // 宿主刚在上面发布，其全部子区间连续排在 spans 末尾；命中后处理完同组即停。
-            for (let index = context.spans.length - 1; index >= 0; index--) {
-                const note = context.spans[index];
-                const origin = note.origins.find(item => item.node === owner);
-                if (!origin || (rootOrigin && origin !== rootOrigin)) break;
-                rootOrigin = origin;
-                const member = note.origins.find(item => slots.has(item.node))?.node;
-                const slot = member ? slots.get(member) : undefined;
-                if (!slot) continue;
-                // 起止一起缩放再平移，保留宿主终点及成员内部节奏，避免只钳制尾部造成负时值。
-                const offset = step.clone().mul(slot).add(emitter.start);
-                const scale = emitter.end.clone().sub(offset).div(total);
-                note.start.sub(emitter.start).mul(scale).add(offset);
-                note.end.sub(emitter.start).mul(scale).add(offset);
-            }
-        });
+        for (let index = first; index < spans.length; index++) {
+            const span = spans[index];
+            const member = span.origins.find(item => this.slots.has(item.node))?.node;
+            const slot = member && this.slots.get(member);
+            if (!slot) continue;
+            const offset = step.clone().mul(slot).add(start);
+            const scale = end.clone().sub(offset).div(total);
+            span.start.sub(start).mul(scale).add(offset);
+            span.end.sub(start).mul(scale).add(offset);
+        }
     }
 
     override paint({ box, data: { host, commands } }: LayoutHost<ArpeggioLayout>, painter: Painter) {

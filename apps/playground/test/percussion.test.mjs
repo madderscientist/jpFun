@@ -244,6 +244,15 @@ async function exportedTracks(plan, settings = settingsFor(plan)) {
     return [...MidiTrackStub.exported];
 }
 
+test("MIDI keeps sub-tick notes paired inside the exported duration", async () => {
+    for (const [source, end] of [["@div(1,10)", 1], ["0/ @div(9,10)", 240]]) {
+        const [conductor, track] = await exportedTracks(planOf(source));
+        const notes = track.events.filter(event => event.code === 0x9);
+        assert.deepEqual(notes.map(event => [event.ticks, event.value[1]]), [[end - 1, 80], [end, 0]]);
+        assert.equal(conductor.events.find(event => event.code === 0xff01).ticks, end);
+    }
+});
+
 test("MIDI export without a valid layout neither installs a playback plan nor clears its error", async context => {
     const source = "@page(height=36px,top=10px,bottom=10px) 1 2 3 4";
     assert.throws(() => compileScore(source), error => error.code === "E_PAGE_OVERFLOW");

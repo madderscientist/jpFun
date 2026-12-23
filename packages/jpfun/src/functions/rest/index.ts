@@ -12,7 +12,7 @@ import {
 } from "../ASTtypes.js";
 import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
 
-// 同刻状态先固化，休止只与休止合列，普通音符随后进入
+// 同刻先确定拍号，休止只与休止合列，普通音符随后进入
 const REST_KEY = Number.MAX_VALUE;
 const REST_HOST = Symbol("rest.host");
 type RestHost = { [REST_HOST]?: RestTemporal };
@@ -131,7 +131,7 @@ export class RestNode extends ASTFunctionNode {
                 boundary.order = order++;
                 boundary.mergeKey = MERGE_KEY_ANCHOR;
                 result.astToTemporal.set(boundary.ast, [boundary]);
-                columns.push(new TimeColumn(boundary, column.bpm));
+                columns.push(new TimeColumn(boundary));
             }
         }
         result.columns = columns;

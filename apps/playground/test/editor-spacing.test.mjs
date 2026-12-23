@@ -151,11 +151,14 @@ test("line-break reflow on PLAYGROUND_EXAMPLE preserves playback and forms one u
     const reflowed = editor.state.doc.toString();
     const after = compileScore(reflowed);
     assert.equal(after.diagnostics.filter(d => d.severity === "error").length, 0);
-    const stripSpans = e => ({ ...e, sourceSpans: undefined });
-    assert.deepEqual(
-        compilePlayback(after.lowering).events.map(stripSpans),
-        compilePlayback(before.lowering).events.map(stripSpans),
-    );
+    function playbackSignature(lowering) {
+        const { events, tempoMap } = compilePlayback(lowering);
+        return {
+            events: events.map(({ sourceSpans, ...event }) => event),
+            tempos: tempoMap.map(({ clock, ...point }) => point),
+        };
+    }
+    assert.deepEqual(playbackSignature(after.lowering), playbackSignature(before.lowering));
     assert.deepEqual(reflowLineBreaks(reflowed, after), []);
 
     assert.equal(undo(editor), true);

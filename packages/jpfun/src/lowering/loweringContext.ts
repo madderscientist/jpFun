@@ -1,15 +1,8 @@
 import { Diagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
 import type { ASTNodeBase } from "../functions/ASTtypes.js";
-import {
-    MERGE_KEY_ANCHOR,
-    DEFAULT_BPM,
-    DEFAULT_PROGRAM,
-    DEFAULT_TONALITY,
-    DEFAULT_VELOCITY,
-    type TemporalNodeBase,
-    type TimeState,
-} from "../functions/temporal.js";
+import { DEFAULT_TONALITY, MERGE_KEY_ANCHOR, type TemporalNodeBase, type TimeState } from "../functions/temporal.js";
+import { AccidentalMemory } from "./accidentalMemory.js";
 import type {
     LoweringFinalizer,
     LoweringGroup,
@@ -17,7 +10,6 @@ import type {
     LoweringResult,
 } from "./types.js";
 import { Track } from "./track.js";
-import { AccidentalMemory } from "./accidentalMemory.js";
 
 /**
  * 把 AST 展开并固化为时间列和 attachment
@@ -33,13 +25,14 @@ import { AccidentalMemory } from "./accidentalMemory.js";
  * - [API] LoweringContext.addAttachment：注册不推进时间的附属对象；当前外层分组会收到该对象
  * - [API] LoweringContext.deferFinalize：在 enter/exit 中按需登记本轮收尾回调，支持通过 order 指定执行优先级
  * - [config] timeFlowModel：声明子节点按 sequence 或 parallel 推进时间；parallel 还要声明音轨复用键与纵向排列策略
- * - [hook] Temporal.onTimeState：锚点归并后固化调性、速度等状态
+ * - [hook] Temporal.onTimeState：锚点归并后固化调性、时值等状态
  */
 /** 文档级时间事件观察者（复用于 LoweringContext 内部登记，不额外暴露公开接口） */
 type TemporalObserver = Required<Pick<LoweringGroup, "onTemporal">>;
 
 export class LoweringContext {
     private activeFinalizers = new Map<LoweringFinalizer, number>();
+    private forks = new Map<TemporalNodeBase, Track[]>();
     private cnt = 0;  // 生成唯一id的计数器
     private usedTracks = new Set<Track>();
     private temporalObservers?: Map<Function, TemporalObserver>;
@@ -76,6 +69,7 @@ export class LoweringContext {
         this.cnt = 0;
         this.usedTracks.clear();
         this.activeFinalizers.clear();
+        this.forks = new Map();
         this.temporalObservers = undefined;
         this.currentScope = Symbol();
         this.attachments = [];
@@ -86,12 +80,15 @@ export class LoweringContext {
         const rootTrack = new Track();
         const duration = new Fraction();
         const columns = this.trackedEvents(node, duration, rootTrack);
-        this.solidifyColumns(columns, duration);
+        const timeOrder: TemporalNodeBase[] = [];
+        this.solidifyColumns(columns, duration, timeOrder);
         if (this.activeLoweringGroups.length > 0)
             throw new Error("Lowering groups must be closed before post-processing");
         const result: LoweringResult = {
             diagnostics: this.diagnostics,
             columns,
+            timeOrder,
+            forks: this.forks,
             attachments: this.attachments,
             astToTemporal: this.astToTemporal,
             duration,
@@ -107,60 +104,34 @@ export class LoweringContext {
     /**
      * 固化时间状态和最终时长
      */
-    private solidifyColumns(columns: TimeColumn[], duration: Fraction) {
+    private solidifyColumns(columns: TimeColumn[], duration: Fraction, timeOrder: TemporalNodeBase[]) {
         const state: TimeState = {
-            bpm: DEFAULT_BPM,
-            velocity: DEFAULT_VELOCITY,
             keySignature: DEFAULT_TONALITY,
-            program: DEFAULT_PROGRAM,
             accidentals: new AccidentalMemory(),
+            visit(node) {
+                if (node.foldedInto) node.t.copyFrom(node.foldedInto.t);
+                timeOrder.push(node);
+                return node.onTimeState?.(state);
+            },
         };
-        // 力度和音色按音轨各自流动，新分叉的声部继承分叉处父轨的值
-        const velocities = new Map<Track, number>();
-        const programs = new Map<Track, number>();
-        const velocityOf = (track: Track): number =>
-            velocities.get(track) ?? (track.parent ? velocityOf(track.parent) : DEFAULT_VELOCITY);
-        const programOf = (track: Track): number =>
-            programs.get(track) ?? (track.parent ? programOf(track.parent) : DEFAULT_PROGRAM);
         const timeOffset = new Fraction();
+        const end = new Fraction();
         for (const column of columns) {
             if (!timeOffset.isZero()) column.shiftTime(timeOffset);
-            column.bpm = state.bpm;
             let insertion: Fraction | undefined;
             for (let i = 0; i < column.length; i++) {
                 const node = column[i];
-                state.velocity = velocityOf(node.track);
-                state.program = programOf(node.track);
-                const offset = node.onTimeState?.(state);
-                if (offset && !offset.isZero() && (!insertion || offset.compare(insertion) > 0)) {
-                    (insertion ??= new Fraction()).copyFrom(offset);
-                }
-                velocities.set(node.track, state.velocity);
-                programs.set(node.track, state.program);
+                const offset = state.visit(node);
+                if (offset && offset.compare(insertion ?? 0) > 0) insertion = offset;
+                if (!offset && timeOffset.isZero()) continue;
+                // 插入时长只会推迟终点，沿途更新即可
+                end.copyFrom(node.t).add(node.T);
+                if (end.compare(duration) > 0) duration.copyFrom(end);
             }
-            // 与 bpm 不同，拍号取整列处理后的值，供跳转恢复
-            column.timeSignature = state.timeSignature;
             // 整列登记完再按时间先后结算变音，同一时刻的音互不影响
             state.accidentals.commit();
             // 同列声部一起开始，只在整列固化后累加一次偏移
             if (insertion) timeOffset.add(insertion);
-        }
-        if (timeOffset.isZero()) return;
-
-        // 偏移非负、同轨时序前进，只需各轨尾节点；programs 已记录全部全局轨道
-        const tracks = new Set(programs.keys());
-        const end = new Fraction();
-        duration.set(0);
-        for (let i = columns.length - 1; i >= 0 && tracks.size > 0; i--) {
-            const column = columns[i];
-            for (let j = column.length - 1; j >= 0; j--) {
-                const node = column[j];
-                if (!tracks.delete(node.track)) continue;
-                const T = node.T;
-                end.copyFrom(node.t);
-                if (!T.isZero()) end.add(T);
-                if (end.compare(duration) > 0) duration.copyFrom(end);
-            }
         }
     }
 
@@ -208,7 +179,7 @@ export class LoweringContext {
     }
 
     /**
-     * 注册不推进时间的排版对象
+     * 注册不推进时间的附属对象
      * 被 tie、beam、box 等函数使用
      */
     addAttachment(attachment: LoweringAttachment) {
@@ -280,10 +251,12 @@ export class LoweringContext {
 
                     const branches: TimeColumn[][] = [];
                     const ends: Fraction[] = [];
+                    const forks: Track[] = [];
                     for (let i = 0, member = memberOffset; i < children.length; i++) {
                         const c = children[i];
                         // 宿主成员就地留在当前轨，其余成员按书写顺序拿分支音轨
                         const branchTrack = i === hostIndex ? track : group.members[member++];
+                        const fresh = branchTrack !== track && !this.usedTracks.has(branchTrack);
                         // 每个分支从头开始
                         const branchTime = timeOffset.clone();
                         const branch = this.trackedEvents(c, branchTime, branchTrack);
@@ -293,9 +266,16 @@ export class LoweringContext {
                         }
                         branches.push(branch);
                         ends.push(branchTime);
+                        if (fresh) forks.push(branchTrack);
                     }
                     // 归并 局部归并以限制对齐作用域
+                    const first = columns.length;
                     const end = LoweringContext.anchorAlign(branches, ends, columns);
+                    if (forks.length) {
+                        // 先分叉再处理各声部的首个记号，嵌套分叉从外到内
+                        const head = columns[first][0];
+                        this.forks.set(head, forks.concat(this.forks.get(head) ?? []));
+                    }
                     if (end && end.compare(timeOffset) > 0) timeOffset.copyFrom(end);
                 } break;
             }
@@ -421,7 +401,7 @@ export class LoweringContext {
 }
 
 /**
- * 全局时间列：同一时刻且 mergeKey 相等的事件归并成一列，承载列级时间、拍号与入口速度
+ * 全局时间列：同一时刻且 mergeKey 相等的事件归并成一列
  *
  * 子类实例的原型不是 Array.prototype，V8 的 for...of、展开、push、some 等数组内建对它都走慢路径；
  * 逐列遍历的热路径改用下标读写。
@@ -431,13 +411,10 @@ export class TimeColumn extends Array<TemporalNodeBase> {
     static get [Symbol.species]() { return Array; }
 
     readonly mergeKey: number;
-    bpm: number;
-    timeSignature: TimeState["timeSignature"];
 
-    constructor(n: TemporalNodeBase, bpm = DEFAULT_BPM) {
+    constructor(n: TemporalNodeBase) {
         super(1);
         this.mergeKey = n.mergeKey;
-        this.bpm = bpm;
         this[0] = n;
     }
 

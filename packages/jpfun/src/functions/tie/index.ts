@@ -14,6 +14,7 @@ import type {
     Rect,
 } from "../../layout/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
+import { sameTrackAndPitch } from "../../playback/event.js";
 import type {
     PlaybackNote,
     PlaybackRelation,
@@ -222,12 +223,12 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         // 每段弧独立配对，@tie(a,b,c) 与 @tie(a,b) @tie(b,c) 的播放一致
         for (let i = 1; i < this.endPoints.length; i++) {
             let a = this.endPoints[i - 1], b = this.endPoints[i];
-            // 倚音与宿主的记谱时刻相同，按展开顺序区分前后
+            // 借时后的起点决定先后，同刻按展开顺序区分
             if ((a.t.compare(b.t) || a.order - b.order) > 0) [a, b] = [b, a];
             const targets = endpointNotes(context, b);
             for (const from of endpointNotes(context, a)) {
                 for (const to of targets) {
-                    if (from === to || from.track !== to.track || from.midi !== to.midi || from.percussion !== to.percussion) continue;
+                    if (from === to || !sameTrackAndPitch(from, to)) continue;
                     // 同音和弦逐个认领，已被其他成员占用时继续找
                     if (from.end.equals(to.start) && context.connect(from, to)) break;
                 }
