@@ -1,9 +1,11 @@
 import { test } from "node:test";
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import { assert, expectCompileError, expectDiagnostic, recordCommands } from "./helpers.js";
+import {
+    assert, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, notesOf, playedNotes, recordCommands,
+} from "./helpers.js";
 
 test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放计划", () => {
     const source = "@page(height=100px) 1 2";
@@ -13,43 +15,42 @@ test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放
     assert(!("layout" in result), "lowerScore must not return a layout");
     const plan = compilePlayback(result.lowering);
     deepStrictEqual(plan.diagnostics, []);
-    deepStrictEqual(plan.events.filter(event => event.kind === "note-on").map(event => event.midi), [60, 62]);
-    deepStrictEqual(plan.durationSeconds, 1);
+    deepStrictEqual(playedNotes(plan).map(note => note.midi), [60, 62]);
+    strictEqual(plan.durationSeconds, 1);
 });
 
 test("各阶段失败抛出的诊断附带中断前已收集的诊断", () => {
-    const codesOf = (run: () => unknown, fatal: string) => {
+    const expectFailure = (run: () => unknown, warning: string, fatal: string) => {
         const error = expectDiagnostic(run, fatal);
-        assert(error.diagnostics.at(-1) === error && Boolean(JSON.stringify(error)), "fatal diagnostic must come last and serialize");
-        return error.diagnostics.map(item => item.code);
+        strictEqual(error.diagnostics.at(-1), error);
+        assert(JSON.stringify(error), "fatal diagnostic must serialize");
+        deepStrictEqual(error.diagnostics.map(item => item.code), [warning, fatal]);
     };
-    deepStrictEqual(codesOf(() => lowerScore("@tmepo(1) 1 2 @meter() @key()"), "E_MISSING_REQUIRED_ARG"),
-        ["W_UNKNOWN_FUNCTION", "E_MISSING_REQUIRED_ARG"]);
-    deepStrictEqual(codesOf(() => compileScore("@tmepo(1) @page(height=100px) 1 2"), "E_PAGE_OVERFLOW"),
-        ["W_UNKNOWN_FUNCTION", "E_PAGE_OVERFLOW"]);
+    expectFailure(() => lowerScore("@tmepo(1) 1 2 @meter() @key()"), "W_UNKNOWN_FUNCTION", "E_MISSING_REQUIRED_ARG");
+    expectFailure(() => compileScore("@tmepo(1) @page(height=100px) 1 2"), "W_UNKNOWN_FUNCTION", "E_PAGE_OVERFLOW");
     const lowered = lowerScore("- 1").lowering;
     lowered.columns[1][0].emitPlayback = emitter => emitter.scaleFollowingBpm({}, 0);
-    deepStrictEqual(codesOf(() => compilePlayback(lowered), "E_PLAYBACK_BPM_SCALE"),
-        ["W_PLAYBACK_SUSTAIN_WITHOUT_TARGET", "E_PLAYBACK_BPM_SCALE"]);
+    expectFailure(() => compilePlayback(lowered), "W_PLAYBACK_SUSTAIN_WITHOUT_TARGET", "E_PLAYBACK_BPM_SCALE");
 });
 
 test("lowerScore 保留预处理偏移和解析诊断，并尊重替换的函数表", () => {
     const source = "% comment\n@note(1)";
     const result = lowerScore(source, { functions: [] });
     deepStrictEqual(result.lineStarts, [0, 10]);
-    deepStrictEqual(result.maskedSource, "         \n@note(1)");
+    strictEqual(result.maskedSource, "         \n@note(1)");
     deepStrictEqual(result.ast.sourceSpan, { start: 0, end: source.length });
     deepStrictEqual(result.diagnostics.map(item => item.code), ["W_UNKNOWN_FUNCTION"]);
-    assert(result.diagnostics === result.lowering.diagnostics, "parser and lowering must share diagnostics");
+    strictEqual(result.diagnostics, result.lowering.diagnostics);
 });
 
 test("compileScore forwards root variables without mutating the input", () => {
     const variables = { fontsize: 30, font: "Ordinary", numberfont: "Digits", strict: false, custom: "kept" };
-    const result = compileScore('@text("hello") 1 @set(font="Changed", custom="updated")', { variables });
-    const texts = recordCommands(result.layout).filter(command => command.kind === "text");
-    assert(texts.some(command => command.style.fontFamily === "Ordinary"), "ordinary font must be forwarded");
-    assert(texts.some(command => command.style.fontFamily === "Digits" && command.style.fontSize === 30), "numeric font and px size must be forwarded");
-    deepStrictEqual(variables, { fontsize: 30, font: "Ordinary", numberfont: "Digits", strict: false, custom: "kept" });
+    const original = { ...variables };
+    const { layout } = compileScore('@text("hello") 1 @set(font="Changed", custom="updated")', { variables });
+    const styles = commandsOfKind(layout, "text").map(command => command.style);
+    assert(styles.some(style => style.fontFamily === "Ordinary"));
+    assert(styles.some(style => style.fontFamily === "Digits" && style.fontSize === 30));
+    deepStrictEqual(variables, original);
 });
 
 test("desugaring preserves wrappers, typed defaults and tie endpoints", () => {
@@ -61,20 +62,17 @@ test("desugaring preserves wrappers, typed defaults and tie endpoints", () => {
         "N: 1 1 @tie(height=12px)",
         "@set(note.acc=#) 1",
     ]) {
-        const before = compileScore(source);
-        const replacement = before.ast.toString(source);
-        const after = compileScore(replacement);
-        deepStrictEqual(after.diagnostics, [], replacement);
-        assert(after.lowering.duration.equals(before.lowering.duration), "desugaring must preserve duration");
-        deepStrictEqual(recordCommands(after.layout), recordCommands(before.layout));
-        const notes = (result: typeof before) => compilePlayback(result.lowering).events
-            .filter(event => event.kind === "note-on").map(event => [event.midi, event.at.toString()]);
-        deepStrictEqual(notes(after), notes(before));
+        const before = compileValid(source);
+        const after = compileValid(before.ast.toString(source));
+        const notes = (result: typeof before) => notesOf(result.lowering).map(note => [note.midi, note.at.toString()]);
+        assert(after.lowering.duration.equals(before.lowering.duration), source);
+        deepStrictEqual(recordCommands(after.layout), recordCommands(before.layout), source);
+        deepStrictEqual(notes(after), notes(before), source);
     }
 });
 
 test("多声部跨行乐谱的轨道、歌词与连音线", () => {
-    const compiled = compileScore(`@voices(
+    const { layout, lowering } = compileScore(`@voices(
     @voice({1@a}, A),
     @voice({2}, B),
     @voice({3}, C, "春")
@@ -86,22 +84,11 @@ test("多声部跨行乐谱的轨道、歌词与连音线", () => {
     @voice({@stack({6},{7})}, C)
 )
 @tie(a,b)`);
-    assert(compiled.layout.lineCount === 2, "the integration score must contain two systems");
-    assert(
-        new Set(compiled.layout.hosts.map(host => host.node.track)).size === 4,
-        "the integration score must contain three voice lanes plus one temporary stack lane",
-    );
-    assert(
-        !compiled.layout.hosts.some(host => host.node.track === compiled.lowering.rootTrack),
-        "no voice may reuse the empty host track of a voices block",
-    );
-    const commands = recordCommands(compiled.layout);
-    assert(
-        commands.some(command => command.kind === "text" && command.text === "春"),
-        "the integration score must render lyrics",
-    );
-    assert(
-        commands.filter(command => command.kind === "path").length >= 2,
-        "the integration score must render a cross-system tie",
-    );
+    const tracks = new Set(layout.hosts.map(host => host.node.track));
+    strictEqual(layout.lineCount, 2);
+    strictEqual(tracks.size, 4, "三个声部和一条临时 stack 轨");
+    assert(!tracks.has(lowering.rootTrack));
+    const commands = recordCommands(layout);
+    assert(commands.some(command => command.kind === "text" && command.text === "春"));
+    assert(commands.filter(command => command.kind === "path").length >= 2, "跨行连音线");
 });

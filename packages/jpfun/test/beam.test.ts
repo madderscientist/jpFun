@@ -3,32 +3,39 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { divLinePortName } from "../src/functions/div/index.js";
 import { TemporalNodeBase } from "../src/functions/temporal.js";
-import { layoutDocument } from "../src/layout/engine.js";
+import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
+import type { LayoutHost, Rect } from "../src/layout/types.js";
 import {
-    assert,
-    attachmentCommands,
-    commandsOfKind,
-    expectLayoutError,
-    lower,
-    layoutContext,
-    layoutOf,
-    nearly,
-    recordCommands,
+    assert, assertNear, attachmentCommands, commandsOfKind, expectLayoutError,
+    expectSameHostXs, layoutContext, layoutOf, lower, recordCommands,
 } from "./helpers.js";
 
-function rectCount(layout: ReturnType<typeof layoutOf>) {
-    return recordCommands(layout).filter(command => command.kind === "rect").length;
-}
+const manual = "@set(div.autobeam=false)";
+const rectCount = (layout: DocumentLayoutResult) => commandsOfKind(layout, "rect").length;
 
 function expectBeams(cases: readonly (readonly [string, number])[]) {
     for (const [source, count] of cases) strictEqual(layoutOf(source).attachments.length, count, source);
 }
 
+/** 只数梁自身绘制的线，排除音符上的局部减时线。 */
+function layoutWithBeam(source: string, count: number) {
+    const layout = layoutOf(source);
+    strictEqual(layout.attachments.length, 1, source);
+    const lines = attachmentCommands(layout.attachments[0]).filter(command => command.kind === "rect");
+    strictEqual(lines.length, count, source);
+    return { layout, lines };
+}
+
+function expectEndpoints(line: Rect, start: LayoutHost, end: LayoutHost) {
+    assertNear(line.x, start.box.x + start.ports[divLinePortName(0, "left")].x);
+    assertNear(line.x + line.w, end.box.x + end.ports[divLinePortName(0, "right")].x);
+}
+
 test("相邻分割音符自动连梁，连梁内的音符间距更紧凑", () => {
-    const auto = layoutOf(`1/ 2// 3/`);
-    const disabled = layoutOf(`@set(div.autobeam=false) 1/ 2// 3/`);
-    assert(auto.attachments.length === 1 && disabled.attachments.length === 0,
-        "autobeam=false must keep separately written divs independent");
+    const source = "1/ 2// 3/";
+    const auto = layoutOf(source);
+    const disabled = layoutOf(`${manual} ${source}`);
+    deepStrictEqual([auto.attachments.length, disabled.attachments.length], [1, 0]);
     for (let i = 1; i < disabled.hosts.length; i++) {
         const gap = auto.hosts[i].box.x - auto.hosts[i - 1].box.x;
         assert(gap < disabled.hosts[i].box.x - disabled.hosts[i - 1].box.x, "连梁内侧应比独立分割音符更紧凑");
@@ -38,13 +45,11 @@ test("相邻分割音符自动连梁，连梁内的音符间距更紧凑", () =>
 });
 
 test("一个 div 作用域总是连成一条梁，层数决定线数，autobeam=false 不断开作用域内部", () => {
-    const scope = layoutOf(`@div({1 2 -}, 2)`);
-    assert(scope.attachments.length === 1 && scope.attachments[0].regions[0].w > 0,
-        "one multi-object div scope must always create one beam");
-    strictEqual(attachmentCommands(scope.attachments[0]).filter(command => command.kind === "rect").length, 2);
-    const disabled = layoutOf(`@set(div.autobeam=false) @div({1 2}, 1)`);
-    assert(disabled.attachments.length === 1 && rectCount(disabled) === 1,
-        "autobeam=false must not disable connections inside one div");
+    const { layout } = layoutWithBeam("@div({1 2 -}, 2)", 2);
+    assert(layout.attachments[0].regions[0].w > 0);
+    const disabled = layoutOf(`${manual} @div({1 2}, 1)`);
+    strictEqual(disabled.attachments.length, 1);
+    strictEqual(rectCount(disabled), 1);
 });
 
 test("autobeam 可以只关掉单个 div", () => expectBeams([
@@ -111,7 +116,7 @@ test("自动连梁的实际端点遵循拍号、切换位置及同列最终拍�
                 "automatic beam must expose its actual endpoints");
             return attachment.endPoints.map((node: unknown) => {
                 assert(node instanceof TemporalNodeBase, "beam endpoint must be a temporal node");
-                return node.t.numerator / node.t.denominator;
+                return node.t.toNumber();
             });
         });
         deepStrictEqual(groups, expected, source);
@@ -119,39 +124,38 @@ test("自动连梁的实际端点遵循拍号、切换位置及同列最终拍�
     }
 });
 
-test("显式 @beam 只连接相邻端点，否则报错", () => {
-    const explicit = layoutOf(`@set(div.autobeam=false) 1/@a 2/@b @beam(a,b)`);
-    assert(explicit.attachments.length === 1 && rectCount(explicit) === 1,
-        "explicit beam must replace local lines while auto beam is disabled");
+test("显式 @beam 只连接相邻端点，线宽随端点字号缩放", () => {
+    const [small, large] = [20, 40].map(size => {
+        const layout = layoutOf(`${manual} 1/@a 2/@b @beam(a,b)`, size);
+        const lines = commandsOfKind(layout, "rect");
+        strictEqual(layout.attachments.length, 1);
+        strictEqual(lines.length, 1);
+        return lines[0].h;
+    });
+    assertNear(large, small * 2);
     strictEqual(commandsOfKind(`@div({1@a 2@b @beam(a,b)}, 1)`, "rect").length, 1);
 
     for (const source of [
-        `@set(div.autobeam=false) 1/@a 2/ 3/@b @beam(a,b)`,
+        `${manual} 1/@a 2/ 3/@b @beam(a,b)`,
         `1/@a | 2/ 3/@b @beam(a,b)`,
         `1/@a | @text("barrier") 2/@b @beam(a,b)`,
         `1/@a | @br() 2/@b @beam(a,b)`,
         `1/@a | 2/@b @beam(b,a)`,
         `1/@a @up(3/, @bar()) 2/@b @beam(a,b)`,
-        `@set(div.autobeam=false) 1/@a @br() 2/@b @beam(a,b)`,
-        `@set(div.autobeam=false) @stack({1/@a}, {2/@b}) @beam(a,b)`,
+        `${manual} 1/@a @br() 2/@b @beam(a,b)`,
+        `${manual} @stack({1/@a}, {2/@b}) @beam(a,b)`,
     ]) {
         expectLayoutError(source, "E_NON_ADJACENT_BEAM");
     }
 
     // 其他轨上的事件不打断显式连梁的相邻关系
-    expectBeams([[`@set(div.autobeam=false) @stack({1/@a 2/@b @beam(a,b)}, {3})`, 1]]);
+    expectBeams([[`${manual} @stack({1/@a 2/@b @beam(a,b)}, {3})`, 1]]);
 });
 
 test("增时线可显式连梁，也参与最近两个端点的回退", () => {
     for (const relation of ["@beam(a,b)", "@beam()"]) {
-        const layout = layoutOf(`@set(div.autobeam=false) 1/ 2/@a -/@b ${relation}`);
-        assert(layout.attachments.length === 1, "one explicit beam must be created");
-        const lines = attachmentCommands(layout.attachments[0]).filter(command => command.kind === "rect");
-        const [, start, end] = layout.hosts;
-        assert(lines.length === 1
-            && nearly(lines[0].x, start.box.x + start.ports[divLinePortName(0, "left")].x)
-            && nearly(lines[0].x + lines[0].w, end.box.x + end.ports[divLinePortName(0, "right")].x),
-        "the beam must connect the second note and the dash");
+        const { layout, lines } = layoutWithBeam(`${manual} 1/ 2/@a -/@b ${relation}`, 1);
+        expectEndpoints(lines[0], layout.hosts[1], layout.hosts[2]);
     }
 });
 
@@ -159,41 +163,28 @@ test("显式 beam 跨小节线连接，保留小节线间距与自动分组边�
     for (const barrier of ["|", "||", "|||", "|:", ":|", "| ^ @text(A)"]) {
         const source = `1//@a ${barrier} 2//@b`;
         const automatic = layoutOf(source);
-        const explicit = layoutOf(`${source} @beam(a,b)`);
-        assert(automatic.attachments.length === 0, "bar lines must still break automatic beams");
-        assert(explicit.attachments.length === 1, "explicit beams must cross bar lines");
-        const lines = attachmentCommands(explicit.attachments[0]).filter(command => command.kind === "rect");
-        assert(lines.length === 2, "both div levels must connect across the bar line");
-        const first = explicit.hosts[0];
-        const last = explicit.hosts.at(-1)!;
+        const { layout: explicit, lines } = layoutWithBeam(`${source} @beam(a,b)`, 2);
+        strictEqual(automatic.attachments.length, 0, barrier);
+        const barX = explicit.hosts[1].box.x;
         for (const line of lines) {
-            assert(line.h > 0, "cross-bar beams must remain horizontal");
-            assert(line.x < explicit.hosts[1].box.x && line.x + line.w > explicit.hosts[1].box.x,
-                "beam lines must span the bar line");
+            assert(line.h > 0 && line.x < barX && barX < line.x + line.w, barrier);
         }
-        assert(nearly(lines[0].x, first.box.x + first.ports[divLinePortName(0, "left")].x),
-            "beam must start at the first note div port");
-        assert(nearly(lines[0].x + lines[0].w, last.box.x + last.ports[divLinePortName(0, "right")].x),
-            "beam must end at the last note div port");
-        for (let index = 0; index < explicit.hosts.length; index++) {
-            assert(nearly(explicit.hosts[index].box.x, automatic.hosts[index].box.x),
-                "cross-bar beams must preserve horizontal spacing");
-        }
+        expectEndpoints(lines[0], explicit.hosts[0], explicit.hosts.at(-1)!);
+        expectSameHostXs(explicit, automatic, barrier);
     }
 });
 
 test("写在 up 成员上的标签是合法的 beam 端点", () => expectBeams([
-    [`@set(div.autobeam=false) @up(1/@a, 3) 2/@b @beam(a,b)`, 1],
-    [`@set(div.autobeam=false) @up(1, 3/@a) 2/@b @beam(a,b)`, 1],
-    [`@set(div.autobeam=false) @up(@up(1/@a, 3), 5) 2/@b @beam(a,b)`, 1],
+    [`${manual} @up(1/@a, 3) 2/@b @beam(a,b)`, 1],
+    [`${manual} @up(1, 3/@a) 2/@b @beam(a,b)`, 1],
+    [`${manual} @up(@up(1/@a, 3), 5) 2/@b @beam(a,b)`, 1],
 ]));
 
 // 下八度点与最后一条减时线的间距由 decoration.test.ts 检查
 test("减时线在数字与下八度点之间保持水平", () => {
     const layout = layoutOf(`@div({1 2,}, 1)`);
-    const beamY = (node: typeof layout.hosts[number]) => node.box.y + node.ports[divLinePortName(0, "left")].y;
-    assert(nearly(beamY(layout.hosts[0]), beamY(layout.hosts[1])),
-        "same-level div lines must stay horizontal across lower-octave notes");
+    const beamY = (node: LayoutHost) => node.box.y + node.ports[divLinePortName(0, "left")].y;
+    assertNear(beamY(layout.hosts[0]), beamY(layout.hosts[1]));
     const commands = recordCommands(layout);
     const numberTexts = commands.filter(command => command.kind === "text");
     const lines = commands.filter(command => command.kind === "rect");
@@ -211,16 +202,15 @@ test("折叠宿主的减时线被连梁接管后只绘制一次", () => {
         `@up({1^3},5)/ 2/`,
         `{@set(fontsize=40px) 1^3}/ 2/`,
         `{1^3}/ {@set(fontsize=40px) 2/}`,
-        `@set(div.autobeam=false) {1^3}/@a 2/@b @beam(a,b)`,
+        `${manual} {1^3}/@a 2/@b @beam(a,b)`,
         `{{1^3} 2}>4`,
     ]) {
-        const layout = layoutOf(source);
-        const lines = recordCommands(layout).filter(command => command.kind === "rect");
-        strictEqual(layout.attachments.length, 1, source);
-        const beamLines = attachmentCommands(layout.attachments[0]).filter(command => command.kind === "rect");
+        const { layout, lines: [beam] } = layoutWithBeam(source, 1);
+        const lines = commandsOfKind(layout, "rect");
         // 被接管的折叠减时线不能再画一条本地线，剩下的唯一线段覆盖整条梁
-        assert(beamLines.length === 1 && lines.length === 1
-            && nearly(lines[0].x, beamLines[0].x) && nearly(lines[0].w, beamLines[0].w), source);
+        strictEqual(lines.length, 1, source);
+        assertNear(lines[0].x, beam.x, source);
+        assertNear(lines[0].w, beam.w, source);
     }
 });
 
@@ -235,14 +225,8 @@ test("折叠与倚音相互嵌套时共享宿主的减时线接管状态", () =>
 test("折叠宿主保留未被连梁接管的减时线级别", () => {
     for (const [source, count] of [
         [`{1^3}/`, 1],
-        [`@set(div.autobeam=false) {1^3}/ 2/`, 2],
+        [`${manual} {1^3}/ 2/`, 2],
         // 只有共享层被接管，折叠宿主多出的一层仍在本地绘制
         [`{1^3}// 2/`, 2],
     ] as const) strictEqual(commandsOfKind(source, "rect").length, count, source);
-});
-
-test("连梁线宽随端点字号缩放", () => {
-    const [small, large] = [20, 40].map(size =>
-        commandsOfKind(`@set(div.autobeam=false) 1/@a 2/@b @beam(a,b)`, "rect", size)[0]);
-    assert(nearly(large.h, small.h * 2), "beam stroke width must scale with the largest endpoint font size");
 });

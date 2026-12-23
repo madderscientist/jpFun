@@ -1,22 +1,22 @@
 import { test } from "node:test";
-import { deepStrictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
-import { assert, expectCompileError, parse, sameAs } from "./helpers.js";
-
-const codes = (source: string) => compileScore(source).diagnostics.map(d => d.code);
+import { assert, compileValid, expectCompileError, expectDiagnostics, parse, sameAs } from "./helpers.js";
 
 test("@if 只对命中的一支求值：乐谱中展开内容值，参数中原样取值", () => {
     sameAs("@set(c=true, m={1 2}) @if(@c, @m, {3}) @if(!@c, {4}, {5}) @if(false, {6}, {})", "{1 2} {5}");
     sameAs('@text(@if(1 < 2, "是", "否"))', '@text("是")');
     // 未命中的分支不求值：未定义的名字、语法错误和无限递归都不触发
     sameAs("@set(loop=@fun(@loop())) @if(true, {1}, @nope +) @if(false, @loop(), {})", "{1}");
-    deepStrictEqual(codes("@if(true, 1, 2)"), ["W_UNUSED_VALUE"]);
-    deepStrictEqual(codes("@if(true, {1}, {2}, {3}, x={4})"), ["W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG"]);
+    expectDiagnostics("@if(true, 1, 2)", "W_UNUSED_VALUE");
+    expectDiagnostics("@if(true, {1}, {2}, {3}, x={4})", "W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG");
     expectCompileError("@if(1, {1}, {2})", "E_VALUE_TYPE");
     // 三个参数都必填，没有“无值”；空参数也算缺少，与条件无关
-    for (const source of ["@if()", "@if(true)", "@if(false, {1})", "@if(true, , {2})", "@if(false, , {2})"]) expectCompileError(source, "E_MISSING_REQUIRED_ARG");
-    deepStrictEqual(codes("@div(1, @if(true, 2))"), ["E_MISSING_REQUIRED_ARG"]);
+    for (const args of ["", "true", "false, {1}", "true, , {2}", "false, , {2}"]) {
+        expectCompileError(`@if(${args})`, "E_MISSING_REQUIRED_ARG");
+    }
+    expectDiagnostics("@div(1, @if(true, 2))", "E_MISSING_REQUIRED_ARG");
 });
 
 test("@fun 加 @if 可以递归：阶乘、斐波那契、互递归与乐谱递归", () => {
@@ -41,7 +41,7 @@ test("调用用户函数：实参在调用处求值，名字与设置按调用�
     const [, first, second] = parse(source).children;
     assert(first !== second && first.toString(source) === second.toString(source), "each call must build fresh nodes");
     const set = "@set(f=@fun(@x, x, y={1}))";
-    deepStrictEqual(parse(set).children[0].toString(set), set);
+    strictEqual(parse(set).children[0].toString(set), set);
 });
 
 test("调用都有值：产生乐谱的调用固定节点类，放置时才解析实参", () => {
@@ -52,12 +52,12 @@ test("调用都有值：产生乐谱的调用固定节点类，放置时才解�
     sameAs("@set(a={1 2}, b={@a() @note(3)}) @a() @b() @voice({@a() @note(3)})", "{1 2} {{1 2} @note(3)} @voice({{1 2} 3})");
     sameAs("@box(@note(2) 3)", "@box({2 3})");
     sameAs("@set(m={1 2}) @box(@m())", "@box({1 2})");
-    deepStrictEqual(codes("@set(m={1 2}) @box(@m)"), ["W_LABEL_WITHOUT_TARGET"]);
+    expectDiagnostics("@set(m={1 2}) @box(@m)", "W_LABEL_WITHOUT_TARGET");
     sameAs('@set(seq=@fun(@if(@k > 0, { @seq(@k - 1) @note("" + @k) }, {}), k)) @seq(3)', "{1 2 3}");
     sameAs('@set(f=@fun({@note(@k)}, k)) @set(a=@f("1"), b=@f("2")) @b() @a()', "{2} {1}");
-    deepStrictEqual(codes("@set(m={1}) @set(x=@m(2))"), ["W_TOO_MANY_POS_ARGS"]);
-    deepStrictEqual(codes("@set(a=@note(1, zz=2))"), []);
-    deepStrictEqual(codes("@set(a=@zz(), b=@fontsize())"), ["E_UNKNOWN_FUNCTION", "E_NOT_A_FUNCTION"]);
+    expectDiagnostics("@set(m={1}) @set(x=@m(2))", "W_TOO_MANY_POS_ARGS");
+    compileValid("@set(a=@note(1, zz=2))");
+    expectDiagnostics("@set(a=@zz(), b=@fontsize())", "E_UNKNOWN_FUNCTION", "E_NOT_A_FUNCTION");
 });
 
 test("内置函数可以作为一等值传递与调用", () => {
@@ -72,21 +72,20 @@ test("内置函数可以作为一等值传递与调用", () => {
     sameAs("@text(@note)", '@text("@note")');
     // @set 序列化内置函数与内容值；含捕获形参时保留原赋值式
     const s1 = "@set(f=@n, g=@if, m=@f(1))";
-    deepStrictEqual(parse(s1).children[0].toString(s1), "@set(f=@note, g=@if, m=@f(1))");
+    strictEqual(parse(s1).children[0].toString(s1), "@set(f=@note, g=@if, m=@f(1))");
     const s2 = '@set(apply=@fun(@f(@x), f, x)) @set(m=@apply(@note, "2")) @m()';
-    deepStrictEqual(parse(s2).children[1].toString(s2), '@set(m=@apply(@note, "2"))');
+    strictEqual(parse(s2).children[1].toString(s2), '@set(m=@apply(@note, "2"))');
     // 同一惰性节点调用多次展开须有独立 sourceSpan
     const dupCall = "@set(a=@note(1)) @a() @a()";
     const [, firstCall, secondCall] = parse(dupCall).children;
     assert(firstCall.children![0].sourceSpan !== secondCall.children![0].sourceSpan, "bound call expansions must not share sourceSpan");
     // 重复槽位：不展开被覆盖的位置实参，按胜出实参的源码顺序展开；胜出的可选命名实参失败时退回默认值，不复活被覆盖的位置实参
-    const overriddenGrace = compileScore("@grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)");
-    deepStrictEqual(overriddenGrace.diagnostics.map(d => d.code), ["W_UNKNOWN_LABEL"]);
-    deepStrictEqual(overriddenGrace.layout.attachments.filter(a => a.kind === "tie").length, 0);
-    expectCompileError("@set(strict=true) @grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)", "E_UNKNOWN_LABEL");
-    deepStrictEqual(codes("4@dup 5@x @grace(1, {@tie(dup, x) 2}, host=3@dup)"), []);
-    const fallbackDiv = compileScore("@div(1, 2, n=bad)");
-    deepStrictEqual(fallbackDiv.diagnostics.map(d => d.code), ["E_EXPR_SYNTAX"]);
+    const grace = "@grace(1@ghost, 2, host=3) 4@x @tie(ghost, x)";
+    const { layout } = expectDiagnostics(grace, "W_UNKNOWN_LABEL");
+    strictEqual(layout.attachments.filter(a => a.kind === "tie").length, 0);
+    expectCompileError(`@set(strict=true) ${grace}`, "E_UNKNOWN_LABEL");
+    compileValid("4@dup 5@x @grace(1, {@tie(dup, x) 2}, host=3@dup)");
+    const fallbackDiv = expectDiagnostics("@div(1, 2, n=bad)", "E_EXPR_SYNTAX");
     assert(fallbackDiv.lowering.duration.equals(1, 2), "invalid winning named arg should fall back to declared default");
     // 带 target 字段的自定义 BuiltinFunction 不被误判为 ContentValue
     const taggedFn = Object.assign({
@@ -97,14 +96,14 @@ test("内置函数可以作为一等值传递与调用", () => {
 });
 
 test("用户函数的诊断", () => {
-    deepStrictEqual(codes("@set(f=@fun({1}, a)) @f(1, 2, b=3)"), ["W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG"]);
+    expectDiagnostics("@set(f=@fun({1}, a)) @f(1, 2, b=3)", "W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG");
     for (const params of ["note", "N", "fontsize", "a, a", "a, A=1", "1a", "a b", "__proto__"]) {
-        deepStrictEqual(codes(`@set(f=@fun({1}, ${params}))`), ["E_FUN_PARAM"], params);
+        expectDiagnostics(`@set(f=@fun({1}, ${params}))`, "E_FUN_PARAM");
     }
-    deepStrictEqual(codes("@set(f=@fun(, a))"), ["E_MISSING_REQUIRED_ARG"]);
-    deepStrictEqual(codes("@set(f=@fun({1}, a=))"), ["E_EXPR_INCOMPLETE"]);
-    deepStrictEqual(codes("@set(f=@fun(1)) @f() @fun({1})"), ["W_UNUSED_VALUE", "W_UNUSED_VALUE"]);
-    deepStrictEqual(codes("@set(f=@fun(1)) @div(1, @f)"), ["E_VALUE_TYPE"]);
+    expectDiagnostics("@set(f=@fun(, a))", "E_MISSING_REQUIRED_ARG");
+    expectDiagnostics("@set(f=@fun({1}, a=))", "E_EXPR_INCOMPLETE");
+    expectDiagnostics("@set(f=@fun(1)) @f() @fun({1})", "W_UNUSED_VALUE", "W_UNUSED_VALUE");
+    expectDiagnostics("@set(f=@fun(1)) @div(1, @f)", "E_VALUE_TYPE");
     expectCompileError("@set(f=@fun({1}, a)) @f()", "E_MISSING_REQUIRED_ARG");
 });
 
@@ -119,7 +118,7 @@ test("执行预算：递归过深或调用过多时终止编译，可选参数�
 
 test("嵌套只受调用栈限制：普通乐谱不计预算，栈耗尽时报 E_EXPANSION_TOO_DEEP 而不崩溃", () => {
     const deep = (open: string, close: string, n: number) => open.repeat(n) + "1" + close.repeat(n);
-    deepStrictEqual(codes(deep("@box(", ")", 130)), []);
+    compileValid(deep("@box(", ")", 130));
     const box = deep("@box(", ")", 10000);
     expectCompileError(box, "E_EXPANSION_TOO_DEEP");
     deepStrictEqual(analyzeScoreSyntax(box).diagnostics.map(d => d.code), ["E_EXPANSION_TOO_DEEP"]);

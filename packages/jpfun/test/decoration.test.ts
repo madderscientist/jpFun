@@ -1,12 +1,12 @@
 import { test } from "node:test";
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { DIV_ADDON_KEY, divLineWidth } from "../src/functions/div/index.js";
 import { GraceTemporal } from "../src/functions/grace/index.js";
-import { sizeOf } from "../src/functions/temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { getLayoutBounds, reserveHost } from "../src/layout/host.js";
 import type { LayoutHost } from "../src/layout/types.js";
-import { assert, compileValid, layoutContext, lower, nearly, recordCommands } from "./helpers.js";
+import { assert, assertNear, axisY, commandsOfKind, compileValid, layoutContext, lower, nearly, recordCommands } from "./helpers.js";
 
 function octaveGeometry(layout: DocumentLayoutResult) {
     const commands = recordCommands(layout);
@@ -18,24 +18,28 @@ function octaveGeometry(layout: DocumentLayoutResult) {
     return { dots, lines, size: number.style.fontSize, top: dots[0].cy - dots[0].r - number.y };
 }
 
-/** 在首个可见节点的 prepareLayout 之后追加测试装饰 */
-function decorate(source: string, extend: (host: LayoutHost) => void) {
+/** 在主体准备完成后追加测试装饰，返回可重复排版的函数。 */
+function decorate(source: string, extend: (host: LayoutHost) => void, select = (node: TemporalNodeBase) => node) {
     const lowered = lower(source);
-    const node = lowered.columns[0][0];
-    assert(node.visual, "the host must be visual");
+    const node = select(lowered.columns[0][0]);
+    assert(node.visual, source);
     const prepare = node.prepareLayout!;
     node.prepareLayout = (host, context) => {
         prepare.call(node, host, context);
         extend(host);
     };
-    return { lowered, node };
+    return () => {
+        const layout = layoutDocument(lowered, layoutContext);
+        const host = layout.hostOf(node)!;
+        return { host, layout, content: getLayoutBounds(host, true), occupied: getLayoutBounds(host) };
+    };
 }
 
 const TEXT_HOST = '@text("1", size=22px)';
 
 test("above 和 below 由内向外排列，纯留白不进入内容边界", () => {
     const positions: number[] = [];
-    const { lowered, node } = decorate(TEXT_HOST, host => {
+    const measure = decorate(TEXT_HOST, host => {
         host.decorations.push(
             { above: { order: 100, gap: 1, height: 4, place: y => positions.push(y) }, paint() {} },
             { above: { order: 0, gap: 2, height: 3, place: y => positions.push(y) }, paint() {} },
@@ -43,25 +47,21 @@ test("above 和 below 由内向外排列，纯留白不进入内容边界", () =
         );
         reserveHost(host, { top: 30, bottom: 40 });
     });
-    const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
+    const { host, content, occupied } = measure();
     deepStrictEqual(positions, [-5, -10, 23]);
-    const content = getLayoutBounds(host, true);
-    const occupied = getLayoutBounds(host);
-    const axis = host.box.y + host.box.visualAxis;
+    const axis = axisY(host);
     assert(nearly(content.y, host.box.y - 10) && nearly(content.h, 36), "only painted slots extend content");
     assert(nearly(occupied.y, axis - 30) && nearly(occupied.y + occupied.h, axis + 40), "both sides reach the reserved distance from the axis");
     positions.length = 0;
-    const again = layoutDocument(lowered, layoutContext).hostOf(node)!;
+    deepStrictEqual(measure().occupied, occupied);
     deepStrictEqual(positions, [-5, -10, 23]);
-    deepStrictEqual(getLayoutBounds(again), occupied);
 });
 
 test("一列上八度点只有一个 above 装饰，数字端口仍以正文为基准", () => {
-    const { layout } = compileValid("1''/ 2,,/");
-    const [upper, lower] = layout.hosts;
-    assert(upper.decorations.filter(decoration => decoration.above).length === 1, "upper dots share one decoration");
-    assert(lower.decorations.filter(decoration => decoration.below).length === 2, "lower dots follow div");
-    assert(upper.ports["shoulder"].y === 0, "the shoulder stays at the number's top");
+    const [upper, lower] = compileValid("1''/ 2,,/").layout.hosts;
+    strictEqual(upper.decorations.filter(decoration => decoration.above).length, 1);
+    strictEqual(lower.decorations.filter(decoration => decoration.below).length, 2);
+    strictEqual(upper.ports.shoulder.y, 0);
     assert(getLayoutBounds(upper, true).y < upper.box.y, "content bounds include upper dots");
 });
 
@@ -69,25 +69,23 @@ test("无减时线的下八度点贴近数字，有减时线时保留避让间�
     for (const size of [10, 22, 40]) {
         for (const count of [1, 3]) {
             const note = `1${",".repeat(count)}`;
-            const firstDotTops: number[] = [];
-            for (let level = 0; level < 3; level++) {
-                const { layout } = compileValid(note + "/".repeat(level), { variables: { fontsize: size } });
+            const [plain, single, double] = [0, 1, 2].map(level => {
+                const source = note + "/".repeat(level);
+                const { layout } = compileValid(source, { variables: { fontsize: size } });
                 const { dots, lines, top } = octaveGeometry(layout);
-                const host = layout.hosts[0];
-                assert(dots.length === count && lines.length === level, "all octave dots and div levels must be painted");
-                firstDotTops.push(top);
-                if (level === 0) assert(nearly(top, size * 0.12), "unlined dots must sit close to the number baseline");
-                else assert(nearly(dots[0].cy - dots[0].r - (lines.at(-1)!.y + lines.at(-1)!.h), size * 0.08),
-                    "octave dots must retain their gap below the last div stroke");
-                for (let dot = 1; dot < dots.length; dot++) {
-                    assert(nearly(dots[dot].cy - dots[dot - 1].cy, size * 0.23), "octave dot spacing must stay unchanged");
-                }
-                const lastDot = dots.at(-1)!;
-                assert(nearly(host.box.y + host.box.h, lastDot.cy + lastDot.r), "the note box must end at its last dot");
-            }
-            assert(nearly(firstDotTops[1] - firstDotTops[0], size * 0.08 + divLineWidth(size)),
-                "the first div line must visibly move lower-octave dots away from the number");
-            assert(nearly(firstDotTops[2] - firstDotTops[1], size * 0.14), "each extra div level must reserve one line gap");
+                strictEqual(dots.length, count, source);
+                strictEqual(lines.length, level, source);
+                const line = lines.at(-1);
+                if (line) assertNear(dots[0].cy - dots[0].r - line.y - line.h, size * 0.08, source);
+                for (let i = 1; i < dots.length; i++) assertNear(dots[i].cy - dots[i - 1].cy, size * 0.23, source);
+                const last = dots.at(-1)!;
+                const { box } = layout.hosts[0];
+                assertNear(box.y + box.h, last.cy + last.r, source);
+                return top;
+            });
+            assertNear(plain, size * 0.12, note);
+            assertNear(single - plain, size * 0.08 + divLineWidth(size), note);
+            assertNear(double - single, size * 0.14, note);
         }
     }
 });
@@ -97,7 +95,7 @@ test("显式音符、零层减时与折叠宿主使用相同的下八度点间�
         for (const suffix of ["", "/"]) {
             const { top, size } = octaveGeometry(compileValid(source + suffix).layout);
             const expected = suffix ? size * 0.2 + divLineWidth(size) : size * 0.12;
-            assert(nearly(top, expected), `${source + suffix}: lower-octave spacing must match a plain note`);
+            assertNear(top, expected, `${source + suffix}: lower-octave spacing must match a plain note`);
         }
     }
 });
@@ -113,7 +111,7 @@ test("八度点只跟随实际 decoration，不依赖 div 语义，重复布局�
         for (let pass = 0; pass < 2; pass++) {
             const { top } = octaveGeometry(layoutDocument(lowered, context));
             assert(node.addon?.[DIV_ADDON_KEY] === 1, "div semantics must remain unchanged");
-            assert(nearly(top - original, space ? space.gap + space.height : 0),
+            assertNear(top - original, space ? space.gap + space.height : 0,
                 "only the actual decoration gap and height may move octave dots");
         }
     }
@@ -121,7 +119,7 @@ test("八度点只跟随实际 decoration，不依赖 div 语义，重复布局�
 
 test("宿主可以提供下方装饰起点，上方排列与主体绘制位置不变", () => {
     const positions: number[] = [];
-    const { lowered, node } = decorate(TEXT_HOST, host => {
+    const measure = decorate(TEXT_HOST, host => {
         host.ports["decoration.below"] = { x: host.box.anchor, y: 18 };
         host.decorations.push(
             { above: { order: 0, gap: 1, height: 2, place: y => positions.push(y) }, paint() {} },
@@ -130,41 +128,37 @@ test("宿主可以提供下方装饰起点，上方排列与主体绘制位置�
     });
     for (let pass = 0; pass < 2; pass++) {
         positions.length = 0;
-        const layout = layoutDocument(lowered, layoutContext);
-        const host = layout.hostOf(node)!;
-        const commands = recordCommands(layout);
+        const { host, layout } = measure();
+        const [number] = commandsOfKind(layout, "text");
         deepStrictEqual(positions, [-3, 20]);
-        const number = commands.find(command => command.kind === "text");
-        assert(number?.kind === "text" && nearly(number.y - host.box.y, sizeOf(node) * 0.8),
-            "the decoration origin must not shift the number baseline");
+        assertNear(number.y - host.box.y, sizeOf(host.node) * 0.8, "装饰起点不能移动数字基线");
     }
 });
 
 test("纯留白是到视觉轴的最小距离：始终包围完整内容，不受下方装饰起点影响", () => {
     for (const source of ["1", "1,", "1/", "1,/"]) {
         let reach = 0;
-        const { lowered, node } = decorate(source, host => {
+        const measure = decorate(source, host => {
             if (reach) reserveHost(host, { bottom: reach });
         });
-        const plain = layoutDocument(lowered, layoutContext).hostOf(node)!;
-        const content = getLayoutBounds(plain, true);
-        const occupied = getLayoutBounds(plain);
+        const plain = measure();
         for (reach of [1, 60]) for (let pass = 0; pass < 2; pass++) {
-            const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
-            const bottom = Math.max(occupied.y + occupied.h, host.box.y + host.box.visualAxis + reach);
-            deepStrictEqual(getLayoutBounds(host, true), content, "pure spacing must not change content");
-            const bounds = getLayoutBounds(host);
-            assert(nearly(bounds.y, occupied.y) && nearly(bounds.y + bounds.h, bottom), `${source}: reserve ${reach} reaches max(content, axis + reach)`);
+            const { host, occupied, content } = measure();
+            const bottom = Math.max(plain.occupied.y + plain.occupied.h, axisY(host) + reach);
+            deepStrictEqual(content, plain.content, source);
+            assertNear(occupied.y, plain.occupied.y, source);
+            assertNear(occupied.y + occupied.h, bottom, `${source}, reach=${reach}`);
         }
     }
 });
 
 test("下方装饰保留负 gap 的既有占高，不能额外补回正文高度", () => {
-    const { lowered, node } = decorate(TEXT_HOST, host => {
+    const single = decorate(TEXT_HOST, host => {
         host.decorations.push({ below: { order: 0, gap: -2, height: 1 }, paint() {} });
     });
-    const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
-    assert(nearly(host.box.h, 21) && nearly(getLayoutBounds(host).h, 21), "negative gaps preserve legacy height");
+    const { host, occupied } = single();
+    assertNear(host.box.h, 21);
+    assertNear(occupied.h, 21);
     // 负 gap 退回的游标不能吞掉前一个装饰的下沿
     const positions: number[] = [];
     const stacked = decorate(TEXT_HOST, host => {
@@ -174,15 +168,15 @@ test("下方装饰保留负 gap 的既有占高，不能额外补回正文高度
         );
     });
     deepStrictEqual(positions, []);
-    const overlapped = layoutDocument(stacked.lowered, layoutContext).hostOf(stacked.node)!;
+    const { host: overlapped } = stacked();
     deepStrictEqual(positions, [22, 24]);
-    assert(nearly(overlapped.box.h, 32), "the box must keep the lowest placed decoration");
+    assertNear(overlapped.box.h, 32, "the box must keep the lowest placed decoration");
 });
 
 test("上下装饰独立排序，但绘制仍保留注册顺序", () => {
     const order: string[] = [];
     const positions: [string, number][] = [];
-    const { lowered, node } = decorate(TEXT_HOST, host => {
+    const measure = decorate(TEXT_HOST, host => {
         host.decorations.push(
             {
                 above: { order: 100, height: 2, place: y => positions.push(["first.above", y]) },
@@ -196,52 +190,45 @@ test("上下装饰独立排序，但绘制仍保留注册顺序", () => {
             },
         );
     });
-    const result = layoutDocument(lowered, layoutContext);
+    const { layout, occupied } = measure();
     deepStrictEqual(positions, [["second.above", -4], ["first.above", -6], ["first.below", 22], ["second.below", 25]]);
-    assert(nearly(getLayoutBounds(result.hostOf(node)!).h, 36), "both sides reserve their complete extent");
-    recordCommands(result);
+    assertNear(occupied.h, 36, "both sides reserve their complete extent");
+    recordCommands(layout);
     deepStrictEqual(order, ["first", "second"]);
 });
 
 test("上方负间距越过正文时，两侧仍独立排列并保留各自边界", () => {
     for (const [gap, height] of [[0, 3], [-20, 1]] as const) {
         const positions: number[] = [];
-        const { lowered, node } = decorate(TEXT_HOST, host => {
+        const measure = decorate(TEXT_HOST, host => {
             host.decorations.push(
                 { above: { order: 0, gap: -30, height: 4, place: y => positions.push(y) }, paint() {} },
                 { below: { order: 0, gap, height, place: y => positions.push(y) }, paint() {} },
             );
         });
-        const host = layoutDocument(lowered, layoutContext).hostOf(node)!;
+        const { host, occupied } = measure();
         deepStrictEqual(positions, [26, 22 + gap]);
-        assert(nearly(getLayoutBounds(host).h, 30), "occupied bounds contain both sides");
-        assert(nearly(host.box.h, 30), "negative below gaps retain cursor height unless above content extends it");
+        assertNear(occupied.h, 30);
+        assertNear(host.box.h, 30);
     }
 });
+
 test("倚音钩线使用内容下沿，不包含下方纯留白", () => {
     for (const source of ["2>1", "1<2"]) {
-        const lowered = lower(source);
-        const node = lowered.columns[0][0];
-        assert(node instanceof GraceTemporal, "the composite must be a grace note");
-        const grace = node.graces[0];
-        const prepare = grace.prepareLayout!;
-        grace.prepareLayout = (host, context) => {
-            prepare.call(grace, host, context);
-            host.decorations.push(
-                { above: { order: 0, height: 8 }, paint() {} },
-            );
+        const measure = decorate(source, host => {
+            host.decorations.push({ above: { order: 0, height: 8 }, paint() {} });
             reserveHost(host, { bottom: 40 });
-        };
-        const result = layoutDocument(lowered, layoutContext);
-        const host = result.hostOf(grace)!;
-        const content = getLayoutBounds(host, true);
-        const occupied = getLayoutBounds(host);
-        const hook = recordCommands(result).find(command => command.kind === "path");
-        assert(hook?.kind === "path", "the grace hook must be drawn");
+        }, node => {
+            assert(node instanceof GraceTemporal, source);
+            return node.graces[0];
+        });
+        const { layout, host, content, occupied } = measure();
+        const [hook] = commandsOfKind(layout, "path");
         const start = hook.commands[0];
         assert(start.op === "M", "the hook starts with a move");
-        assert(nearly(content.y + content.h, host.box.y + host.box.h), "content bottom is the box bottom");
-        assert(nearly(start.y, content.y + content.h), "the hook uses the content bottom");
-        assert(nearly(occupied.y + occupied.h, host.box.y + host.box.visualAxis + 40) && start.y < occupied.y + occupied.h - 1, "pure spacing stays outside the hook");
+        assertNear(content.y + content.h, host.box.y + host.box.h, "content bottom is the box bottom");
+        assertNear(start.y, content.y + content.h, "the hook uses the content bottom");
+        assertNear(occupied.y + occupied.h, axisY(host) + 40);
+        assert(start.y < occupied.y + occupied.h - 1, "pure spacing stays outside the hook");
     }
 });

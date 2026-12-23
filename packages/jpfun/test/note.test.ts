@@ -1,36 +1,45 @@
 import { test } from "node:test";
-import strictAssert from "node:assert/strict";
+import { deepEqual, doesNotMatch, equal, match, throws } from "node:assert/strict";
 
-import { ASTTextNode, type ASTFunctionNode } from "../src/functions/ASTtypes.js";
-import type { TemporalNodeBase } from "../src/functions/temporal.js";
+import { ASTTextNode, type SourceSpan } from "../src/functions/ASTtypes.js";
+import type { KeyNode } from "../src/functions/key/index.js";
+import { NoteNode, transformNotes, type NoteTemporalNode, type NoteTransform } from "../src/functions/note/index.js";
+import { applySourceEdits } from "../src/functions/note/source-transform.js";
 import { pathBounds } from "../src/layout/path.js";
 import { compileScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
-import { transformNotes, type NoteTransform } from "../src/functions/note/index.js";
-import { applySourceEdits } from "../src/functions/note/source-transform.js";
-import { assert, compileValid, expectCompileError, layoutOf, lower, nearly, parse, recordCommands } from "./helpers.js";
+import {
+    anchorX, assert, assertNear, axisY, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, expectDiagnostics,
+    layoutOf, lower, nearly, parse, recordCommands,
+} from "./helpers.js";
 
-function transformed(source: string, operation: NoteTransform, ranges?: { start: number; end: number }[]) {
+function transformed(source: string, operation: NoteTransform, ranges?: readonly SourceSpan[]) {
     return applySourceEdits(source, transformNotes(source, lower(source), operation, ranges, lower));
 }
 
-function noteFacts(source: string) {
+/** 按源码顺序读取记谱音高，包括折叠成员与不发声的音符。 */
+function writtenNotes(source: string) {
     return [...lower(source).astToTemporal.values()].flat()
-        .filter(node => "resolvedMidi" in node)
-        .sort((left, right) => left.ast.sourceSpan.start - right.ast.sourceSpan.start)
-        .map(node => ({ midi: (node as typeof node & { resolvedMidi: number | null }).resolvedMidi,
-            time: node.t.toString(), duration: node.T.toString() }));
+        .filter((node): node is NoteTemporalNode => node.ast instanceof NoteNode)
+        .sort((left, right) => left.ast.sourceSpan.start - right.ast.sourceSpan.start);
 }
 
-const C = "@set(note.carry=true) ";
-const midis = (source: string) => noteFacts(source).map(note => note.midi);
+const noteFacts = (source: string) => writtenNotes(source).map(note => ({
+    midi: note.resolvedMidi, time: note.t.toString(), duration: note.T.toString(),
+}));
+const carry = "@set(note.carry=true) ";
+const midis = (source: string) => writtenNotes(source).map(note => note.resolvedMidi);
+
+function expectMidis(cases: [string, number[]][], prefix = "") {
+    for (const [source, expected] of cases) deepEqual(midis(prefix + source), expected, source);
+}
 
 test("note source transformations preserve pitches, timing and selections", () => {
-    strictAssert.deepEqual(midis('@set(note.acc=#) 1 C4 #1 C#4 b1 Cb4 n1 Cn4 @n(1) @n(C4)'),
+    deepEqual(midis('@set(note.acc=#) 1 C4 #1 C#4 b1 Cb4 n1 Cn4 @n(1) @n(C4)'),
         [60, 60, 61, 61, 59, 59, 60, 60, 61, 61]);
-    strictAssert.equal(transformed("123", "to-absolute", [{ start: 1, end: 2 }]), "1D4 3");
-    strictAssert.equal(transformed("3 7 B4 E4", "semitone-up"), "4 1' C5 F4");
-    strictAssert.equal(transformed("1 4 C4 F4", "semitone-down"), "7, 3 B3 E4");
+    equal(transformed("123", "to-absolute", [{ start: 1, end: 2 }]), "1D4 3");
+    equal(transformed("3 7 B4 E4", "semitone-up"), "4 1' C5 F4");
+    equal(transformed("1 4 C4 F4", "semitone-down"), "7, 3 B3 E4");
 
     for (const sample of [
         "1234567 #1 b3 7' 1,, 0 Z 8 9 X C0 C-1 F#4 Bb3",
@@ -38,16 +47,17 @@ test("note source transformations preserve pitches, timing and selections", () =
         'N: C4 D4 | E4 F4\nL: "C4 D4"\nN: G3 A3 | B3 C4',
     ]) {
         const facts = noteFacts(sample);
-        for (const operation of ["to-absolute", "to-relative", "semitone-up", "semitone-down"] as const) {
+        for (const [operation, delta] of [
+            ["to-absolute", 0], ["to-relative", 0], ["semitone-up", 1], ["semitone-down", -1],
+        ] as const) {
             const result = transformed(sample, operation);
-            const delta = operation === "semitone-up" ? 1 : operation === "semitone-down" ? -1 : 0;
-            strictAssert.deepEqual(noteFacts(result), facts.map(note => ({ ...note,
-                midi: note.midi === null ? null : note.midi + delta })), `${operation}: ${sample}`);
+            const expected = facts.map(note => ({ ...note, midi: note.midi === null ? null : note.midi + delta }));
+            deepEqual(noteFacts(result), expected, `${operation}: ${sample}`);
         }
     }
 
     for (const invalid of ["1 @note(C, octave=bad)", "@note(C, octave=0.5)", "1 @note()"]) {
-        strictAssert.throws(() => transformNotes(invalid, compileScore(invalid).lowering, "semitone-up"), invalid);
+        throws(() => transformNotes(invalid, compileScore(invalid).lowering, "semitone-up"), invalid);
     }
 });
 
@@ -56,23 +66,21 @@ test("rhythm suffixes skip ignored text nodes", () => {
         { midi: 60, time: "0", duration: "1/2" },
         { midi: 62, time: "1/2", duration: "3/2" },
     ];
-    strictAssert.deepEqual(noteFacts("1 text/ 2 text."), expected);
-    strictAssert.deepEqual(noteFacts("1\n/ 2\n."), expected);
-    strictAssert.deepEqual(parse("1 text/").children?.map(node => node instanceof ASTTextNode ? "text" : "function"),
+    deepEqual(noteFacts("1 text/ 2 text."), expected);
+    deepEqual(noteFacts("1\n/ 2\n."), expected);
+    deepEqual(parse("1 text/").children?.map(node => node instanceof ASTTextNode ? "text" : "function"),
         ["function", "text"]);
 });
 
 test("音名的绝对八度完整传入，后置升降号只在无歧义时兼容", () => {
-    for (const [source, expected] of [
+    expectMidis([
         [`C0 @note("C2")`, [12, 36]],
         [`@note("C2#")`, [37]],
         [`A3# A3#2`, [58, 57, 63]],   // A3# -> A#3，A3#2 -> A3 和 #2
         [`2#3`, [62, 65]],            // 2 和 #3，而不是 #2 和 3
         [`2'#3`, [74, 65]],
         [`6#,, #6#`, [46, 70]],       // 6#,, -> #6,,，#6# 不能合并成 ##6
-    ] as const) {
-        strictAssert.deepEqual(midis(source), expected, source);
-    }
+    ]);
     expectCompileError(`@note("#6#")`, "E_WRONG_NOTE_NAME");
 });
 
@@ -100,54 +108,42 @@ test("升降号贴在数字左上角，与附点一起悬在节奏范围之外",
 });
 
 test("升降号不移动对齐中心，也不改变核心范围", () => {
-    const [plainNumber, accidentalNumber] = layoutOf(`@stack({1}, {#1})`).hosts;
-    const coreLeft = (object: typeof plainNumber) => object.box.anchor - (object.ports["body.left"]?.x ?? 0);
-    const coreRight = (object: typeof plainNumber) =>
-        (object.ports["body.right"]?.x ?? object.box.w) - object.box.anchor;
-
-    assert(nearly(plainNumber.box.x + plainNumber.box.anchor, accidentalNumber.box.x + accidentalNumber.box.anchor),
-        "accidentals must not move the aligned number center");
-    assert(nearly(plainNumber.box.w - plainNumber.box.anchor, accidentalNumber.box.w - accidentalNumber.box.anchor),
-        "accidentals must only extend the box to the left of the number anchor");
-    assert(accidentalNumber.box.w > plainNumber.box.w, "accidentals must be included in the complete LayoutBox width");
-    assert(nearly(coreLeft(plainNumber), coreLeft(accidentalNumber)), "accidentals must not change the core left extent");
-    assert(nearly(coreRight(plainNumber), coreRight(accidentalNumber)), "accidentals must not change the core right extent");
+    const [plain, sharp] = layoutOf("@stack({1}, {#1})").hosts;
+    const coreLeft = ({ box, ports }: typeof plain) => box.anchor - (ports["body.left"]?.x ?? 0);
+    const coreRight = ({ box, ports }: typeof plain) => (ports["body.right"]?.x ?? box.w) - box.anchor;
+    assertNear(anchorX(sharp), anchorX(plain));
+    assertNear(sharp.box.w - sharp.box.anchor, plain.box.w - plain.box.anchor);
+    assert(sharp.box.w > plain.box.w, "升降号应向左撑开记谱盒");
+    assertNear(coreLeft(sharp), coreLeft(plain));
+    assertNear(coreRight(sharp), coreRight(plain));
 });
 
 test("附点优先使用宿主端口，缺失时才退回右边界", () => {
-    const dottedNoteCommands = recordCommands(layoutOf(`1.`));
-    const dottedNumber = dottedNoteCommands.find(command => command.kind === "text");
-    const augmentationDot = dottedNoteCommands.find(command => command.kind === "circle");
-    assert(dottedNumber?.kind === "text" && augmentationDot?.kind === "circle", "dotted note must emit number text and one dot");
-    assert(
-        nearly(augmentationDot.cy, dottedNumber.y - dottedNumber.style.fontSize * 0.16),
-        "augmentation dot must use its named port instead of the visual alignment axis",
-    );
+    const commands = recordCommands("1.");
+    const number = commands.find(command => command.kind === "text");
+    const dot = commands.find(command => command.kind === "circle");
+    assert(number && dot, "附点音符应绘制数字与附点");
+    assertNear(dot.cy, number.y - number.style.fontSize * 0.16);
 
-    const defaultDotResult = layoutOf(`@dot(@text("x"), 1)`);
-    const defaultDot = recordCommands(defaultDotResult).find(command => command.kind === "circle");
-    const defaultDotTarget = defaultDotResult.hosts[0];
-    assert(defaultDot?.kind === "circle", "a target without a dot port must still emit an augmentation dot");
-    assert(defaultDotTarget.ports["dot"] === undefined, "the generic dot fallback must not mutate target ports");
-    assert(
-        nearly(defaultDot.cy, defaultDotTarget.box.y + defaultDotTarget.box.visualAxis),
-        "a missing dot port must fall back to the target right edge and visual axis",
-    );
+    const layout = layoutOf('@dot(@text("x"), 1)');
+    const [fallback] = commandsOfKind(layout, "circle");
+    const { box, ports } = layout.hosts[0];
+    assert(fallback, "没有端口时仍应绘制附点");
+    equal(ports.dot, undefined);
+    assertNear(fallback.cy, box.y + box.visualAxis);
 });
 
 test("X 与数字 9、Z 与数字 0 分别使用相同的记号语义", () => {
     for (const [alias, digit, glyph] of [["X", "9", "X"], ["Z", "0", "0"]]) {
         const source = `${alias} @note(${alias}) ${digit}`;
         const result = layoutOf(source);
-        const glyphs = recordCommands(result)
-            .filter(command => command.kind === "text")
-            .map(command => command.text);
+        const glyphs = commandsOfKind(result, "text").map(command => command.text);
         const notes = result.hosts;
-        const nodes = notes.map(note => note.node as TemporalNodeBase & { resolvedMidi: number | null });
+        const nodes = notes.map(note => note.node as NoteTemporalNode);
 
-        strictAssert.deepEqual(glyphs, [glyph, glyph, glyph], source);
+        deepEqual(glyphs, [glyph, glyph, glyph], source);
         assert(nodes.every(note => note.resolvedMidi === null), `${alias} 和 ${digit} 都不具有旋律音高`);
-        assert(nodes.every(note => note.ast.toString(source).startsWith(`@n(${digit},`)),
+        assert(nodes.every(note => note.ast.toString().startsWith(`@n(${digit},`)),
             `${alias}、@note(${alias}) 和 ${digit} 的去糖写法必须归一为 ${digit}`);
         assert(nearly(notes[0].box.w, notes[2].box.w) && nearly(notes[0].box.h, notes[2].box.h),
             `${alias} 和 ${digit} 必须使用相同的记谱盒`);
@@ -160,17 +156,14 @@ test("numberweight controls note, meter and rest with default 700 and lexical sc
         `{ @set(numberweight=400) @meter(3, 4) 2 3 4 | @rest(1) | { @set(numberweight=0) 5 } }`,
         `6`,
     ].join(" ");
-    const weights = recordCommands(layoutOf(source))
-        .filter(command => command.kind === "text")
-        .map(command => command.style.fontWeight);
-    strictAssert.deepEqual(weights, [700, 700, 700, 700, 400, 400, 400, 400, 400, 400, 700, 700]);
+    const weights = commandsOfKind(source, "text").map(command => command.style.fontWeight);
+    deepEqual(weights, [700, 700, 700, 700, 400, 400, 400, 400, 400, 400, 700, 700]);
 
     const annotations = `@set(numberweight=400) @key(C) @tuplet({1@a 2@b 3}, 2) @volta(a, b, 1) @ottava(a, b, 1)`;
-    const annotationWeights = recordCommands(layoutOf(annotations))
-        .filter(command => command.kind === "text")
+    const annotationWeights = commandsOfKind(annotations, "text")
         .filter(command => !["1", "2", "3"].includes(command.text))
         .map(command => [command.text, command.style.fontWeight]);
-    strictAssert.deepEqual(annotationWeights, [
+    deepEqual(annotationWeights, [
         ["1=", undefined],
         ["C", undefined],
         ["1.", undefined],
@@ -179,183 +172,145 @@ test("numberweight controls note, meter and rest with default 700 and lexical sc
 });
 
 test("小节线与音符共享视觉中心轴，并加强附近的弹簧", () => {
-    const barAlignmentResult = layoutOf(`1 | 2/ 3, |`);
-    const visualAxes = barAlignmentResult.hosts.map(object => object.box.y + object.box.visualAxis);
+    const layout = layoutOf("1 | 2/ 3, |");
+    const visualAxes = layout.hosts.map(axisY);
     assert(visualAxes.every(axis => nearly(axis, visualAxes[0])), "bar and note-like objects must share one visual center axis");
-    const [noteBeforeBar, firstBar, noteAfterBar] = barAlignmentResult.hosts;
+    const [before, bar, after] = layout.hosts.map(host => host.springConfig);
     // 朝向小节线的两侧弹簧用 4 倍 mu，背离一侧保持基础值
-    strictAssert.deepEqual([noteBeforeBar.springConfig.mu_L, noteBeforeBar.springConfig.mu_R,
-        firstBar.springConfig.mu_L, firstBar.springConfig.mu_R, noteAfterBar.springConfig.mu_L], [16, 64, 64, 64, 64]);
+    deepEqual([before.mu_L, before.mu_R, bar.mu_L, bar.mu_R, after.mu_L], [16, 64, 64, 64, 64]);
 
-    const barAlignmentCommands = recordCommands(barAlignmentResult);
-    const alignedNumberCenters = barAlignmentCommands
+    const commands = recordCommands(layout);
+    const numbers = commands
         .filter(command => command.kind === "text")
         .filter(command => /^[0-9]$/.test(command.text))
         .map(command => command.y - command.style.fontSize * 0.3);
-    const alignedBarCenters = barAlignmentCommands
+    const bars = commands
         .filter(command => command.kind === "rect")
         .filter(command => command.style?.fill === "#000" && command.h > command.w)
         .map(command => command.y + command.h / 2);
 
-    strictAssert.equal(alignedNumberCenters.length, 3);
-    strictAssert.equal(alignedBarCenters.length, 2);
-    assert(
-        [...alignedNumberCenters, ...alignedBarCenters].every(center => nearly(center, alignedNumberCenters[0])),
-        "bar geometry centers must align with number visual centers",
-    );
+    equal(numbers.length, 3);
+    equal(bars.length, 2);
+    for (const center of [...numbers, ...bars]) assertNear(center, numbers[0]);
 });
 
 test("反复线落在指定线条的 anchor 上，adjust 扩位不移动墨迹", () => {
     const geometry = (source: string) => {
         const result = layoutOf(source);
-        const anchor = result.hosts[0].box.x + result.hosts[0].box.anchor;
+        const anchor = anchorX(result.hosts[0]);
         const commands = recordCommands(result);
         return {
-            anchor,
-            lines: commands.filter(command => command.kind === "rect"),
-            dots: commands.filter(command => command.kind === "circle"),
+            lines: commands.filter(c => c.kind === "rect").map(c => ({ x: c.x - anchor, size: c.w })),
+            dots: commands.filter(c => c.kind === "circle").map(c => ({ x: c.cx - anchor, size: c.r })),
         };
     };
 
     let radius: number | undefined;
     for (const type of [3, 4, 5]) {
-        const base = geometry(`@bar(${type})`);
-        const wider = geometry(`@adjust(@bar(${type}), dl=10px, dr=10px)`);
-        assert(base.dots.length > 0, `bar type ${type} must draw repeat dots`);
-        const expectedRadius = radius ?? base.dots[0].r;
-        radius = expectedRadius;
-        assert(base.dots.every(dot => nearly(dot.r, expectedRadius)), "repeat bar dots must share one radius");
-        const anchorLine = base.lines.reduce((left, right) => type === 3
-            ? (left.w > right.w ? left : right)
-            : (left.w < right.w ? left : right));
-        assert(nearly(anchorLine.x + anchorLine.w / 2, base.anchor),
-            `bar type ${type} designated line must sit on its anchor`);
-        assert(base.lines.length === wider.lines.length && base.dots.length === wider.dots.length,
-            `bar type ${type} must preserve all ink when resized`);
-        for (let i = 0; i < base.lines.length; i++) {
-            assert(nearly(base.lines[i].x - base.anchor, wider.lines[i].x - wider.anchor)
-                && nearly(base.lines[i].w, wider.lines[i].w),
-            `bar type ${type} lines must stay fixed relative to the anchor`);
-        }
-        for (let i = 0; i < base.dots.length; i++) {
-            assert(nearly(base.dots[i].cx - base.anchor, wider.dots[i].cx - wider.anchor)
-                && nearly(base.dots[i].r, wider.dots[i].r),
-            `bar type ${type} dots must stay fixed relative to the anchor`);
+        const source = `@bar(${type})`;
+        const base = geometry(source);
+        const wider = geometry(`@adjust(${source}, dl=10px, dr=10px)`);
+        assert(base.dots.length > 0, source);
+        radius ??= base.dots[0].size;
+        for (const dot of base.dots) assertNear(dot.size, radius, source);
+
+        // 第 3 类锚定粗线，其余锚定细线。
+        const widths = base.lines.map(line => line.size);
+        const width = type === 3 ? Math.max(...widths) : Math.min(...widths);
+        const line = base.lines[widths.lastIndexOf(width)];
+        assertNear(line.x + width / 2, 0, source);
+        for (const kind of ["lines", "dots"] as const) {
+            equal(wider[kind].length, base[kind].length, source);
+            for (const [i, mark] of base[kind].entries()) {
+                assertNear(wider[kind][i].x, mark.x, source);
+                assertNear(wider[kind][i].size, mark.size, source);
+            }
         }
     }
 });
 
 test("双竖线使用两条细线，三竖线使用原终止线样式", () => {
-    const linesOf = (source: string) => recordCommands(layoutOf(source))
-        .filter(command => command.kind === "rect");
-    const double = linesOf("||");
-    const final = linesOf("|||");
-
-    assert(double.length === 2 && nearly(double[0].w, double[1].w),
-        "|| must render as two equally thin lines");
-    assert(final.length === 2 && final[1].w > final[0].w,
-        "||| must render as a thin line followed by a thick final line");
-    assert(layoutOf("|||").hosts.length === 1,
-        "||| must parse as one final bar rather than || followed by |");
+    const double = commandsOfKind("||", "rect");
+    const layout = layoutOf("|||");
+    const final = commandsOfKind(layout, "rect");
+    equal(double.length, 2);
+    assertNear(double[0].w, double[1].w);
+    equal(final.length, 2);
+    assert(final[1].w > final[0].w);
+    equal(layout.hosts.length, 1);
 });
 
 test("不规范的调性先按音高归一化，读不懂才退回 C4，严格模式一律报错", () => {
-    /** 源码里数字 1 解析出的 MIDI，说明最终生效的到底是哪个调 */
-    const tonicOf = (tonality: string) => {
-        const compiled = compileScore(`@1(${tonality}) 1`);
-        const key = compiled.layout.hosts[0].node.ast as { tonality?: string };
-        const note = compiled.layout.hosts[1].node as TemporalNodeBase & { resolvedMidi: number };
-        return { tonality: key.tonality, midi: note.resolvedMidi, diagnostics: compiled.lowering.diagnostics };
-    };
-
-    // parseNoteName 比 tonality2Midi 宽松得多，这些以前会一路蒙混到 lowering 才崩
-    const cases: [string, number][] = [
-        ["C##", 62],    // 超过一个变音记号：按音高换字母 -> D4
-        ["Cbb", 58],    // 一路降到上一个八度 -> Bb3
-        ["B#4", 72],    // 升到下一个八度 -> C5
-        ["Cn", 60],     // 还原号
-        ["c", 60],      // 小写
-        ["5", 67],      // 数字音名 -> G4
-        ["5'", 79],     // 数字音名加相对八度 -> G5
-    ];
-    for (const [tonality, midi] of cases) {
-        const { midi: actual, diagnostics } = tonicOf(tonality);
-        assert(actual === midi, `调性 "${tonality}" 应归一化到 MIDI ${midi}，实际 ${actual}`);
-        assert(diagnostics.some(item => item.code === "W_KEY_TONALITY"),
-            `调性 "${tonality}" 归一化后应报 W_KEY_TONALITY`);
-        expectCompileError(`@set(strict=true) @1(${tonality}) 1`, "E_KEY_TONALITY");
+    // 以数字 1 的实际音高验证重升、重降、跨八度和无法识别的调性。
+    for (const [tonality, midi] of [
+        ["C##", 62], ["Cbb", 58], ["B#4", 72], ["Cn", 60], ["c", 60],
+        ["5", 67], ["5'", 79], ["X", 60], ["H4", 60], ["C4junk", 60], ["C4#", 61],
+    ] as const) {
+        const source = `@1(${tonality}) 1`;
+        const { layout } = expectDiagnostics(source, "W_KEY_TONALITY");
+        equal((layout.hosts[1].node as NoteTemporalNode).resolvedMidi, midi, source);
+        expectCompileError(`@set(strict=true) ${source}`, "E_KEY_TONALITY");
     }
 
-    for (const tonality of ["X", "H4"]) {
-        assert(tonicOf(tonality).midi === 60, `读不懂的调性 "${tonality}" 应退回 C4`);
-        expectCompileError(`@set(strict=true) @1(${tonality}) 1`, "E_KEY_TONALITY");
-    }
-
-    for (const [tonality, expected] of [["C4", "C4"], ["F#3", "F#3"], ["C", "C4"], ["Bb", "Bb4"]] as const) {
-        const result = tonicOf(tonality);
-        assert(result.tonality === expected, `合法调性 "${tonality}" 应归一化为 "${expected}"，实际 "${result.tonality}"`);
-        assert(!result.diagnostics.some(item => item.code === "W_KEY_TONALITY"),
-            `合法调性 "${tonality}" 不应报警`);
+    for (const [tonality, expected] of [["C4", "C4"], ["C#4", "C#4"], ["F#3", "F#3"], ["C", "C4"], ["Bb", "Bb4"]]) {
+        const { layout } = compileValid(`@key(${tonality}) 1`);
+        equal((layout.hosts[0].node.ast as KeyNode).tonality, expected, tonality);
     }
 });
 
 test("tempo 与 key 自己上谱，set 纯词法，不可见事件不分配布局资源", () => {
-    const { lowering: loweredState, layout: stateResult } =
-        compileValid(`@tempo(90) @1(D4) @program(1) @set(note.color=#f00) 1 @br()`);
-    const invisibleStateEvents = loweredState.columns
-        .flat()
-        .filter(event => !event.visual);
-    const stateNote = stateResult.hosts[2].node as TemporalNodeBase & {
-        resolvedMidi: number;
-        ast: ASTFunctionNode & { color: string };
-    };
-
-    const [tempo] = compilePlayback(loweredState).score.timeline().bpm;
-    assert(stateResult.hosts.length === 3, "tempo and key draw themselves; set stays purely lexical");
-    assert(tempo.at.equals(stateNote.t) && tempo.value === 90, "tempo must be set at the note's score position");
-    assert(stateNote.resolvedMidi === 62, "key D4 must resolve jianpu 1 to MIDI 62");
-    assert(stateNote.ast.color === "#f00", "set must solidify the note color during parsing");
-    assert(invisibleStateEvents.every(event => stateResult.hostOf(event) === undefined),
-    "invisible state events must not allocate box, springs, ports or decorations");
-    strictAssert.deepEqual(invisibleStateEvents.map(event => event.addon), [undefined, { breakBefore: { gap: 18, minGap: 7.2 } }],
-        "only the boundary control needs addon; an ordinary program state event must not allocate it");
+    const { lowering, layout } = compileValid("@tempo(90) @1(D4) @program(1) @set(note.color=#f00) 1 @br()");
+    const hidden = lowering.columns.flat().filter(event => !event.visual);
+    const [tempo] = compilePlayback(lowering).score.timeline().bpm;
+    equal(layout.hosts.length, 3);
+    const note = layout.hosts[2].node as NoteTemporalNode;
+    assert(tempo.at.equals(note.t));
+    equal(tempo.value, 90);
+    equal(note.resolvedMidi, 62);
+    equal(note.ast.color, "#f00");
+    assert(hidden.every(event => layout.hostOf(event) === undefined));
+    deepEqual(hidden.map(event => event.addon), [undefined, { breakBefore: { gap: 18, minGap: 7.2 } }]);
 });
 
 test("carry：数字音名按本小节前文读谱，同列互不影响，八度、小节线、转调与声部各自独立", () => {
-    strictAssert.deepEqual(midis(`${C}#1 1 1' 1 | 1`), [61, 61, 72, 61, 60]);
-    strictAssert.deepEqual(midis(`${C}#1 1 n1 1`), [61, 61, 60, 60]);
-    strictAssert.deepEqual(midis(`${C}1 ^ #1 1`), [60, 61, 61]);
-    strictAssert.deepEqual(midis(`${C}#4 4 @key(F4) 4`), [66, 66, 70]);
-    strictAssert.deepEqual(midis(`${C}\nN: #1 1 |\nN: 1 1 |`), [61, 61, 60, 60]);
-    strictAssert.deepEqual(midis("#1 1"), [61, 60], "默认关闭，与现状一致");
-    strictAssert.deepEqual(midis("#1 @n(1, carry=true) 1! @n(1, carry=true)"), [61, 61, 60, 60], "局部启用 carry 时前面 carry=false 的显式记号和 force 仍写入记忆");
+    expectMidis([
+        ["#1 1 1' 1 | 1", [61, 61, 72, 61, 60]],
+        ["#1 1 n1 1", [61, 61, 60, 60]],
+        ["1 ^ #1 1", [60, 61, 61]],
+        ["#4 4 @key(F4) 4", [66, 66, 70]],
+        ["\nN: #1 1 |\nN: 1 1 |", [61, 61, 60, 60]],
+    ], carry);
+    deepEqual(midis("#1 1"), [61, 60], "默认关闭，与现状一致");
+    deepEqual(midis("#1 @n(1, carry=true) 1! @n(1, carry=true)"), [61, 61, 60, 60], "局部启用 carry 时前面 carry=false 的显式记号和 force 仍写入记忆");
 });
 
 test("carry：倚音主线与宿主共享记忆，额外声部隔离，按时间先后生效", () => {
-    strictAssert.deepEqual(midis(`${C}{#1 1}>2 1`), [61, 61, 62, 61]);
-    strictAssert.deepEqual(midis(`${C}#1 1>2`), [61, 61, 62]);
-    strictAssert.deepEqual(midis(`${C}2<{#1} 1`), [62, 61, 61]);
-    strictAssert.deepEqual(midis(`${C}#1<{1}`), [61, 61]);
-    strictAssert.deepEqual(midis(`${C}{1 & #1}>2 1`), [60, 61, 62, 60]);
-    strictAssert.deepEqual(midis(`${C}#1>1>2 1`), [61, 61, 62, 61]);
-    strictAssert.deepEqual(midis(`${C}{2>1} ^ #1`), [62, 60, 61]);
-    strictAssert.deepEqual(midis(`${C}1 ^ {#1>2} 1`), [61, 61, 62, 61], "前倚音早于同列的和弦音");
-    strictAssert.deepEqual(midis(`${C}1 ^ {2<#1} 1`), [60, 62, 61, 61], "后倚音晚于同列的和弦音");
-    strictAssert.deepEqual(midis(`${C}#1 ^ {2<1} 1`), [61, 62, 61, 61], "后倚音读得到同列和弦音的写入");
-    strictAssert.deepEqual(midis(`${C}{#1 @key(C) 1}>2 1`), [61, 60, 62, 60], "倚音内的转调只影响之后的成员");
+    expectMidis([
+        ["{#1 1}>2 1", [61, 61, 62, 61]],
+        ["#1 1>2", [61, 61, 62]],
+        ["2<{#1} 1", [62, 61, 61]],
+        ["#1<{1}", [61, 61]],
+        ["{1 & #1}>2 1", [60, 61, 62, 60]],
+        ["#1>1>2 1", [61, 61, 62, 61]],
+        ["{2>1} ^ #1", [62, 60, 61]],
+        ["1 ^ {#1>2} 1", [61, 61, 62, 61]], // 前倚音早于同列的和弦音
+        ["1 ^ {2<#1} 1", [60, 62, 61, 61]], // 后倚音晚于同列的和弦音
+        ["#1 ^ {2<1} 1", [61, 62, 61, 61]], // 后倚音读得到同列和弦音的写入
+        ["{#1 @key(C) 1}>2 1", [61, 60, 62, 60]], // 倚音内的转调只影响之后的成员
+    ], carry);
 });
 
 test("carry：字母音名按记忆省略或补记显示记号，转相对后音高不变", () => {
-    strictAssert.equal(transformed(`${C}C#4 C#4 C4 C#4`, "to-relative"), `${C}#1 1 n1 #1`);
-    strictAssert.equal(transformed(`${C}C#4 | C#4@tie() C4`, "to-relative"), `${C}#1 | #1@tie() n1`);
-    const absolute = transformed(`${C}#1 1 n1 1`, "to-absolute");
-    strictAssert.deepEqual(midis(absolute), [61, 61, 60, 60]);
-    strictAssert.equal(transformed(absolute, "to-relative"), `${C}#1 1 n1 1`);
-    strictAssert.equal(transformed("C#4 C#4", "to-relative"), "#1 #1", "默认关闭，与现状一致");
+    equal(transformed(`${carry}C#4 C#4 C4 C#4`, "to-relative"), `${carry}#1 1 n1 #1`);
+    equal(transformed(`${carry}C#4 | C#4@tie() C4`, "to-relative"), `${carry}#1 | #1@tie() n1`);
+    const absolute = transformed(`${carry}#1 1 n1 1`, "to-absolute");
+    deepEqual(midis(absolute), [61, 61, 60, 60]);
+    equal(transformed(absolute, "to-relative"), `${carry}#1 1 n1 1`);
+    equal(transformed("C#4 C#4", "to-relative"), "#1 #1", "默认关闭，与现状一致");
 });
 
 test("carry：升降半音为保持其他音高不变做最少补记", () => {
-    const at = (start: number, end = start + 1) => [{ start: C.length + start, end: C.length + end }];
+    const at = (start: number, end = start + 1) => [{ start: carry.length + start, end: carry.length + end }];
     for (const [source, operation, ranges, expected] of [
         ["1 1", "semitone-up", at(0), "#1 n1"],
         ["#1 1", "semitone-down", at(3), "#1 n1"],
@@ -365,58 +320,51 @@ test("carry：升降半音为保持其他音高不变做最少补记", () => {
         ["{n1 ^ 1} 1", "semitone-up", at(6), "{n1 ^ #1} 1"],
         ["@grace(1, {1 1}, side=pre)", "semitone-up", at(11), "@grace(1, {#1 n1}, side=pre)"],
     ] as const) {
-        const before = midis(C + source);
-        const result = transformed(C + source, operation, ranges && [...ranges]);
-        strictAssert.equal(result, C + expected, source);
-        const changed = before.filter((_, index) => midis(result)[index] !== before[index]);
-        strictAssert.equal(changed.length, ranges ? 1 : before.length, `${source} 只改变选中音`);
+        const before = midis(carry + source);
+        const result = transformed(carry + source, operation, ranges);
+        equal(result, carry + expected, source);
+        const after = midis(result);
+        const changed = before.filter((midi, index) => after[index] !== midi);
+        equal(changed.length, ranges ? 1 : before.length, `${source} 只改变选中音`);
     }
-    strictAssert.throws(() => transformNotes(`${C}1 1`, lower(`${C}1 1`), "semitone-up"),
-        (error: { code?: string }) => error.code === "E_NOTE_TRANSFORM");
-    const apply = (source: string, ranges?: { start: number; end: number }[]) =>
+    const apply = (source: string, ranges?: SourceSpan[]) =>
         applySourceEdits(source, transformNotes(source, lower(source), "semitone-up", ranges));
-    strictAssert.equal(apply(`${C}C4 C4`, at(0, 2)), `${C}C#4 C4`, "只有字母音名时不需要 relower");
-    strictAssert.equal(apply("1 1"), "#1 #1", "默认关闭时不需要 relower");
+    expectDiagnostic(() => apply(`${carry}1 1`), "E_NOTE_TRANSFORM");
+    equal(apply(`${carry}C4 C4`, at(0, 2)), `${carry}C#4 C4`, "只有字母音名时不需要 relower");
+    equal(apply("1 1"), "#1 #1", "默认关闭时不需要 relower");
 });
 
 test("carry、force 为 false 时去糖后显式保留，避免继承外层的 true", () => {
-    const note = (source: string) => compileScore(source).ast.content
-        .find(node => "carry" in node) as ASTFunctionNode & { carry: boolean; force: boolean };
+    const note = (source: string) => compileScore(source).ast.content.find(node => node instanceof NoteNode)!;
     for (const flag of ["carry", "force"] as const) {
         const set = `@set(note.${flag}=true) `;
-        const source = `${set}@n(1, ${flag}=false)`;
-        const text = note(source).toString(source);
-        strictAssert.match(text, new RegExp(`${flag}=false`));
-        strictAssert.equal(note(set + text)[flag], false);
+        const text = note(`${set}@n(1, ${flag}=false)`).toString();
+        match(text, new RegExp(`${flag}=false`));
+        equal(note(set + text)[flag], false);
     }
-    strictAssert.doesNotMatch(note("@n(1)").toString("@n(1)"), /carry|force/);
-    strictAssert.equal(note(note("C4!").toString("C4!")).force, true, "! 去糖为 force=true");
+    doesNotMatch(note("@n(1)").toString(), /carry|force/);
+    equal(note(note("C4!").toString()).force, true, "! 去糖为 force=true");
 });
 
 test("force / !：强制显示实际生效的变音号，不改变音高", () => {
-    const shown = (source: string) => [...lower(source).astToTemporal.values()].flat()
-        .filter(node => "resolvedMidi" in node)
-        .sort((left, right) => left.ast.sourceSpan.start - right.ast.sourceSpan.start)
-        .map(node => {
-            const note = node as typeof node & { name: string; acc: string; displayAcc?: string; resolvedMidi: number | null };
-            return `${note.displayAcc ?? note.acc}${note.name}:${note.resolvedMidi}`;
-        });
-    strictAssert.deepEqual(shown("C4! C#4! #1! 1! 0! 8! 9!"), ["n1:60", "#1:61", "#1:61", "n1:60", "0:null", "8:null", "9:null"]);
-    strictAssert.deepEqual(shown(`${C}C#4 C#4! C4! C4`), ["#1:61", "#1:61", "n1:60", "1:60"]);
-    strictAssert.deepEqual(shown(`${C}#1 1! 1 | 1!`), ["#1:61", "#1:61", "1:61", "n1:60"]);
-    strictAssert.deepEqual(shown("1#,! 6#!3 C!4"), ["#1:49", "#6:70", "3:64", "n1:60", "4:65"], "! 只能写在音名末尾");
-    strictAssert.deepEqual(shown('@n("C#4!") @n(C!, #, 4) @n(1, #, 0, #000, true) {@set(note.force=true) C4 @n(1, force=false)} C4'),
+    const shown = (source: string) => writtenNotes(source)
+        .map(note => `${note.displayAcc ?? note.acc}${note.name}:${note.resolvedMidi}`);
+    deepEqual(shown("C4! C#4! #1! 1! 0! 8! 9!"), ["n1:60", "#1:61", "#1:61", "n1:60", "0:null", "8:null", "9:null"]);
+    deepEqual(shown(`${carry}C#4 C#4! C4! C4`), ["#1:61", "#1:61", "n1:60", "1:60"]);
+    deepEqual(shown(`${carry}#1 1! 1 | 1!`), ["#1:61", "#1:61", "1:61", "n1:60"]);
+    deepEqual(shown("1#,! 6#!3 C!4"), ["#1:49", "#6:70", "3:64", "n1:60", "4:65"], "! 只能写在音名末尾");
+    deepEqual(shown('@n("C#4!") @n(C!, #, 4) @n(1, #, 0, #000, true) {@set(note.force=true) C4 @n(1, force=false)} C4'),
         ["#1:61", "#1:61", "#1:61", "n1:60", "1:60", "1:60"]);
     expectCompileError("@n(C!, force=false)", "E_NOTE_FORCE_CONFLICT");
     expectCompileError('@n(C!, "", 4, #000, false)', "E_NOTE_FORCE_CONFLICT");
 
-    strictAssert.equal(transformed("C#4 C4! D4!", "to-relative"), "#1 n1! n2!");
-    strictAssert.equal(transformed(`${C}1 1!`, "semitone-up", [{ start: C.length, end: C.length + 1 }]), `${C}#1 n1!`);
-    strictAssert.equal(transformed('@n("1!") @n(1!, #)', "semitone-up"), '@n("#1!") @n(2!, "")');
-    strictAssert.equal(transformed("@n(C, force=true) {@set(note.force=true) C4}", "to-relative"),
+    equal(transformed("C#4 C4! D4!", "to-relative"), "#1 n1! n2!");
+    equal(transformed(`${carry}1 1!`, "semitone-up", [{ start: carry.length, end: carry.length + 1 }]), `${carry}#1 n1!`);
+    equal(transformed('@n("1!") @n(1!, #)', "semitone-up"), '@n("#1!") @n(2!, "")');
+    equal(transformed("@n(C, force=true) {@set(note.force=true) C4}", "to-relative"),
         "@n(n1, force=true) {@set(note.force=true) n1}", "force 实参和 @set 不改写");
     // 具名空值 reset 作为胜出槽位参与改写，不误改先前已被覆盖的同名实参
     const rewritten = transformed("@note(C, octave=5, octave=)", "semitone-down");
-    strictAssert.equal(rewritten, "@note(B, octave=5, octave=3)");
-    strictAssert.deepEqual(shown(rewritten), ["7:59"]);
+    equal(rewritten, "@note(B, octave=5, octave=3)");
+    deepEqual(shown(rewritten), ["7:59"]);
 });

@@ -44,14 +44,14 @@ class AudioContextStub {
 class TinySynthStub {
     static instrument = Array.from({ length: 128 }, (_, index) => `Instrument ${index}`);
     static wave = Array.from({ length: 128 }, () => []);
-    static instances = [];
+    static current;
     channel = [];
     calls = [];
     stops = 0;
 
     constructor(context) {
         this.audioContext = context;
-        TinySynthStub.instances.push(this);
+        TinySynthStub.current = this;
     }
 
     addChannel(at, instrument, gain = 1) {
@@ -64,6 +64,7 @@ class TinySynthStub {
         this.calls.push({ ...options, instrument: this.channel[options.id].instrument });
     }
 
+    get instruments() { return this.calls.map(call => call.instrument); }
     stopAll() { this.stops++; }
 }
 
@@ -73,6 +74,8 @@ globalThis.window = {
     setInterval: () => 1,
     clearInterval() {},
     setTimeout,
+    cancelAnimationFrame() {},
+    requestAnimationFrame: () => 1,
 };
 globalThis.document = {
     createElement: () => new EventTarget(),
@@ -87,11 +90,13 @@ function settingsFor(plan) {
     return plan.tracks.map(() => ({ program: 0, overrideProgram: false, volume: 100, muted: false, solo: false }));
 }
 
-function playerFor(context, plan, settings = settingsFor(plan)) {
+function playerFor(context, source) {
+    const plan = planOf(source);
+    const settings = settingsFor(plan);
     const player = new TinySynthPlayer({ onStateChange() {}, onError: error => { throw error; } });
     context.after(() => player.destroy());
     player.setPlan(plan, settings);
-    return player;
+    return { player, settings, plan };
 }
 
 test("percussion timbre registration is idempotent and hidden from the program menu", async () => {
@@ -120,7 +125,7 @@ class ElementStub extends EventTarget {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function controllerFor(context) {
+async function controllerFor(context, source) {
     const documentBefore = globalThis.document;
     const elements = new Map();
     const created = [];
@@ -136,51 +141,48 @@ function controllerFor(context) {
             return element;
         },
     };
-    window.cancelAnimationFrame = () => {};
-    window.requestAnimationFrame = () => 1;
     const controller = createPlaybackController({
         requestPlan: () => false, showDiagnostics() {}, getFileName: () => "score.jpfun", onScorePosition() {},
     });
     context.after(() => { controller.destroy(); globalThis.document = documentBefore; });
+    if (source) {
+        controller.setActive(true);
+        await tick();
+        controller.setPlan(planOf(source));
+        await tick();
+    }
     const control = label => created.findLast(element => element.attributes["aria-label"] === label);
     return { controller, elements, control };
 }
 
 test("playback recovers after an initial compile failure and preserves a paused plan", async context => {
-    const { controller, elements } = controllerFor(context);
-    const toggle = document.querySelector("#playbackToggle");
-    controller.setActive(true);
-    await tick();
-    controller.setPlan(planOf("1 2 3 4"));
-    await tick();
+    const { controller, elements } = await controllerFor(context, "1 2 3 4");
+    const toggle = elements.get("#playbackToggle");
     assert.equal(toggle.disabled, false);
-    toggle.dispatchEvent(new Event("click"));
+    toggle.click();
     await tick();
-    const synth = TinySynthStub.instances.at(-1);
+    const synth = TinySynthStub.current;
     const starts = synth.calls.length;
     controller.pause();
     assert.equal(controller.hasPlan, true);
     assert.equal(elements.get("#playbackTotalTime").textContent, "00:02");
-    toggle.dispatchEvent(new Event("click"));
+    toggle.click();
     await tick();
     assert.ok(synth.calls.length > starts);
 });
 
 test("mixer settings survive re-planning, even after a voice is briefly removed", async context => {
-    const { controller, control } = controllerFor(context);
-    controller.setActive(true);
-    await tick();
-    controller.setPlan(planOf("@stack({1}, {2})"));
-    await tick();
-    control("声部 2 乐器").value = "41";
-    control("声部 2 乐器").dispatchEvent(new Event("change"));
+    const { controller, control } = await controllerFor(context, "@stack({1}, {2})");
+    const instrument = control("声部 2 乐器");
+    instrument.value = "41";
+    instrument.dispatchEvent(new Event("change"));
     controller.setPlan(planOf("1"));
     controller.setPlan(planOf("@stack({1}, {2})"));
     assert.equal(control("声部 2 乐器").value, "41");
 });
 
 test("pause cancels audio startup without discarding the plan", async context => {
-    const player = playerFor(context, planOf("1 2"));
+    const { player } = playerFor(context, "1 2");
     const pending = player.play();
     player.pause();
     await pending;
@@ -191,14 +193,12 @@ test("pause cancels audio startup without discarding the plan", async context =>
 });
 
 test("mixed notes reuse one channel while percussion ignores program and transpose", async context => {
-    const plan = planOf("@program(24) 1 9 - 2");
-    const settings = settingsFor(plan);
-    const player = playerFor(context, plan, settings);
+    const { player, settings } = playerFor(context, "@program(24) 1 9 - 2");
     await player.setRate(4);
     await player.setTranspose(12);
     await player.play();
-    const synth = TinySynthStub.instances.at(-1);
-    assert.deepEqual(synth.calls.map(call => call.instrument), [24, 128, 24]);
+    const synth = TinySynthStub.current;
+    assert.deepEqual(synth.instruments, [24, 128, 24]);
     assert.deepEqual(synth.calls.map(call => call.id), [0, 0, 0]);
     assert.equal(synth.calls[0].f, 440 * 2 ** ((72 - 69) / 12));
     assert.equal(synth.calls[1].f, 440 * 2 ** ((37 - 69) / 12));
@@ -206,15 +206,13 @@ test("mixed notes reuse one channel while percussion ignores program and transpo
     settings[0].program = 11;
     settings[0].overrideProgram = true;
     await player.updateTrackSettings(settings, true);
-    assert.deepEqual(synth.calls.slice(-3).map(call => call.instrument), [11, 128, 11]);
+    assert.deepEqual(synth.instruments.slice(-3), [11, 128, 11]);
 });
 
 test("percussion keeps independent source-track mixer gains", async context => {
-    const plan = planOf("@stack({9 -}, {9 -})");
-    const settings = settingsFor(plan);
-    const player = playerFor(context, plan, settings);
+    const { player, settings } = playerFor(context, "@stack({9 -}, {9 -})");
     await player.play();
-    const synth = TinySynthStub.instances.at(-1);
+    const synth = TinySynthStub.current;
     assert.deepEqual(synth.calls.map(call => call.id), [0, 1]);
     settings[0].muted = true;
     settings[1].volume = 40;
@@ -227,17 +225,17 @@ test("percussion keeps independent source-track mixer gains", async context => {
 });
 
 test("seeking or resuming inside a percussion sustain does not retrigger the attack", async context => {
-    const player = playerFor(context, planOf("9 - - 1"));
+    const { player } = playerFor(context, "9 - - 1");
     await player.setRate(4);
     player.seek(0.75);
     await player.play();
-    const synth = TinySynthStub.instances.at(-1);
-    assert.deepEqual(synth.calls.map(call => call.instrument), [0]);
+    const synth = TinySynthStub.current;
+    assert.deepEqual(synth.instruments, [0]);
     player.pause();
     await player.play();
-    assert.deepEqual(synth.calls.map(call => call.instrument), [0, 0]);
+    assert.deepEqual(synth.instruments, [0, 0]);
     player.seek(0);
-    assert.deepEqual(synth.calls.slice(-2).map(call => call.instrument), [128, 0]);
+    assert.deepEqual(synth.instruments.slice(-2), [128, 0]);
 });
 
 async function exportedTracks(plan, settings = settingsFor(plan)) {
@@ -247,13 +245,17 @@ async function exportedTracks(plan, settings = settingsFor(plan)) {
     return [...MidiTrackStub.exported];
 }
 
+const signaturesOf = events => events.filter(event => event.code === 0xff58).map(({ ticks, value }) => [ticks, value]);
+const noteEvents = events => events.filter(event => event.code === 0x9);
+const noteOnPitches = events => noteEvents(events).filter(event => event.value[1] > 0).map(event => event.value[0]);
+const velocities = track => noteEvents(track.events).map(({ ticks, value }) => [ticks, value[1]]);
+
 test("MIDI samples tempo at integer ticks, retaining meter changes and trailing rests", async () => {
     const plan = planOf('@tuplet({1 2@a 3 4 5 6 7},4) @meter(3,4) 0 0@b 0 @tempoCurve(a,b,"",-60)');
     const [conductor, notes] = await exportedTracks(plan);
     assert.ok([...conductor.events, ...notes.events].every(event => Number.isInteger(event.ticks)));
     assert.ok(conductor.events.every((event, i) => i === 0 || event.ticks >= conductor.events[i - 1].ticks));
-    const signatures = conductor.events.filter(event => event.code === 0xff58);
-    assert.deepEqual(signatures.map(event => [event.ticks, event.value]), [[0, [4, 4]], [4 * 480, [3, 4]]]);
+    assert.deepEqual(signaturesOf(conductor.events), [[0, [4, 4]], [4 * 480, [3, 4]]]);
     const tail = conductor.events.find(event => event.code === 0xff01);
     assert.equal(tail.ticks, 7 * 480);
     const tempos = conductor.events.filter(event => event.code === 0xff51);
@@ -281,8 +283,7 @@ test("MIDI rejects an unencodable tempo step even when both boundary snapshots a
 test("MIDI keeps sub-tick notes paired inside the exported duration", async () => {
     for (const [source, end] of [["@div(1,10)", 1], ["0/ @div(9,10)", 240]]) {
         const [conductor, track] = await exportedTracks(planOf(source));
-        const notes = track.events.filter(event => event.code === 0x9);
-        assert.deepEqual(notes.map(event => [event.ticks, event.value[1]]), [[end - 1, 80], [end, 0]]);
+        assert.deepEqual(velocities(track), [[end - 1, 80], [end, 0]]);
         assert.equal(conductor.events.find(event => event.code === 0xff01).ticks, end);
     }
 });
@@ -290,12 +291,12 @@ test("MIDI keeps sub-tick notes paired inside the exported duration", async () =
 test("MIDI export without a valid layout neither installs a playback plan nor clears its error", async context => {
     const source = "@page(height=36px,top=10px,bottom=10px) 1 2 3 4";
     assert.throws(() => compileScore(source), error => error.code === "E_PAGE_OVERFLOW");
-    const { controller, elements } = controllerFor(context);
+    const { controller, elements } = await controllerFor(context);
     controller.setError("请先修复排版错误");
     MidiTrackStub.exported.length = 0;
     await controller.downloadMidi(() => planOf(source));
     const events = MidiTrackStub.exported.flatMap(track => track.events);
-    assert.deepEqual(events.filter(e => e.code === 0x9 && e.value[1] > 0).map(e => e.value[0]), [60, 62, 64, 65]);
+    assert.deepEqual(noteOnPitches(events), [60, 62, 64, 65]);
     await assert.rejects(controller.downloadMidi(() => planOf("@up({1 2},3)")), e => e.code === "E_UP_INVALID_CHILD");
     assert.equal(controller.hasPlan, false);
     assert.equal(elements.get("#playbackToggle").disabled, true);
@@ -307,13 +308,9 @@ test("MIDI export without a valid layout neither installs a playback plan nor cl
 test("MIDI exports free meter without zero-valued signatures and retains later fixed meters", async () => {
     for (const meter of ["@meter(0,4)", "@meter(4,0)", "@meter(0,0)"]) {
         const tracks = await exportedTracks(planOf(`@set(strict=true) ${meter} 1 2/ | @meter(3,4) 3 4 5 |`));
-        const signatures = tracks.flatMap(track => track.events).filter(event => event.code === 0xff58);
-        assert.deepEqual(signatures.map(event => [event.ticks, event.value]), [
-            [0, [4, 4]],
-            [720, [3, 4]],
-        ]);
-        assert.equal(tracks.flatMap(track => track.events)
-            .filter(event => event.code === 0x9 && event.value[1] > 0).length, 5);
+        const events = tracks.flatMap(track => track.events);
+        assert.deepEqual(signaturesOf(events), [[0, [4, 4]], [720, [3, 4]]]);
+        assert.equal(noteOnPitches(events).length, 5);
     }
 });
 
@@ -326,13 +323,12 @@ test("MIDI routes both drum edges to channel 10 without changing source tracks",
     assert.equal(plan.tracks.length, 1);
     assert.equal(JSON.stringify(plan.events), before);
     assert.deepEqual(tracks.map(track => track.channelId), [0, 0, 9]);
-    const drum = tracks.at(-1);
-    assert.deepEqual(drum.events, [
+    assert.deepEqual(tracks.at(-1).events, [
         { ticks: 0, code: 0xb, value: [7, 127] },
         { ticks: 480, code: 0x9, value: [37, 40] },
         { ticks: 1440, code: 0x9, value: [37, 0] },
     ]);
-    assert.equal(tracks[1].events.filter(event => event.code === 0x9).length, 4);
+    assert.equal(noteEvents(tracks[1].events).length, 4);
     assert.ok(tracks[1].events.some(event => event.code === 0xc && event.value[0] === 24));
     assert.ok(tracks[0].events.some(event => event.code === 0xff01 && event.ticks === 1920));
 });
@@ -340,16 +336,14 @@ test("MIDI routes both drum edges to channel 10 without changing source tracks",
 test("MIDI omits empty melodic and silent drum tracks and does not bake in mute/solo", async () => {
     const plan = planOf("9 -");
     const settings = settingsFor(plan);
-    settings[0].muted = true;
-    settings[0].overrideProgram = true;
-    settings[0].program = 42;
+    Object.assign(settings[0], { muted: true, overrideProgram: true, program: 42 });
     const audible = await exportedTracks(plan, settings);
     assert.deepEqual(audible.map(track => track.channelId), [0, 9]);
     assert.ok(audible[1].events.every(event => event.code !== 0xc));
     settings[0].volume = 0;
     assert.equal((await exportedTracks(plan, settings)).length, 1);
     settings[0].volume = 0.01;
-    const quiet = (await exportedTracks(plan, settings))[1].events.filter(event => event.code === 0x9);
+    const quiet = noteEvents((await exportedTracks(plan, settings))[1].events);
     assert.deepEqual(quiet.map(event => event.value[1]), [1, 0]);
     assert.equal((await exportedTracks(planOf("0 8"))).length, 1);
     assert.deepEqual((await exportedTracks(planOf("1"))).map(track => track.channelId), [0, 0]);
@@ -363,27 +357,24 @@ test("MIDI shares one drum track, scales each source track independently and kee
     const tracks = await exportedTracks(plan, settings);
     assert.equal(tracks.length, 2);
     assert.equal(tracks[1].channelId, 9);
-    const notes = tracks[1].events.filter(event => event.code === 0x9);
-    assert.deepEqual(notes.map(event => [event.ticks, event.value[1]]), [[0, 20], [480, 60], [960, 0], [1440, 0]]);
+    assert.deepEqual(velocities(tracks[1]), [[0, 20], [480, 60], [960, 0], [1440, 0]]);
     assert.equal(tracks[1].events.filter(event => event.code === 0xb).length, 1);
 });
 
 test("MIDI reserves channel 10 in every port, not just the first", async () => {
-    const plan = planOf(`@stack(${Array.from({ length: 31 }, () => "{1}").join(",")})`);
+    const plan = planOf(`@stack(${Array(31).fill("{1}").join(",")})`);
     const tracks = (await exportedTracks(plan)).slice(1);
     assert.equal(tracks.length, 31);
     assert.ok(tracks.every(track => track.channelId % 16 !== 9));
-    assert.deepEqual([tracks[8], tracks[9], tracks[15], tracks[24], tracks[30]].map(track => track.channelId),
-        [8, 10, 16, 26, 32]);
+    assert.deepEqual([8, 9, 15, 24, 30].map(i => tracks[i].channelId), [8, 10, 16, 26, 32]);
 });
 
 test("pause, stop, clearPlan and destroy all stop pre-scheduled percussion", async context => {
-    const plan = planOf("9 9 9");
-    const player = playerFor(context, plan);
+    const { player, plan } = playerFor(context, "9 9 9");
     for (const action of ["pause", "stop", "clearPlan", "destroy"]) {
         player.setPlan(plan, settingsFor(plan));
         await player.play();
-        const synth = TinySynthStub.instances.at(-1);
+        const synth = TinySynthStub.current;
         const stops = synth.stops;
         player[action]();
         assert.equal(synth.stops, stops + 1);

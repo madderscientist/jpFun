@@ -3,18 +3,16 @@ import { test } from "node:test";
 
 import { pathBounds } from "../src/layout/path.js";
 import { compileScore } from "../src/pipeline.js";
-import { compilePlayback } from "../src/playback/compile.js";
-import { assert, expectCompileError, layoutOf, lower, nearly, playedNotes, recordCommands } from "./helpers.js";
-
-function arpPaths(source: string) {
-    return recordCommands(layoutOf(source)).filter(command => command.kind === "path");
-}
+import {
+    assert, assertNear, commandsOfKind, contains, expectCompileError, layoutOf, notesOf, pitchesOf,
+    playbackOf, playedNotes, recordCommands,
+} from "./helpers.js";
 
 test("琶音省略方向时无箭头，显式方向时绘制对应箭头", () => {
     const [plainPath, upPath, downPath] = [
         `@arp({1 ^ 3 ^ 5})`, `@arp({1 ^ 3 ^ 5}, direction=up)`, `@arpeggio({1 ^ 3 ^ 5}, direction=down)`,
     ].map(source => {
-        const paths = arpPaths(source);
+        const paths = commandsOfKind(source, "path");
         // 波浪线与箭头合成一条由重复轮廓组成的路径
         assert(paths.length === 1 && paths[0].commands.length > 50, `${source}: one combined wave path`);
         return paths[0];
@@ -41,45 +39,43 @@ test("琶音只接受至少两个成员的同轨 Fold，非法方向警告后回
     const compiled = compileScore(source);
     assert(compiled.diagnostics.some(item => item.code === "W_ARPEGGIO_INVALID_DIRECTION"),
         "an invalid direction must report a warning");
-    deepStrictEqual(playedNotes(compilePlayback(compiled.lowering)).map(note => note.midi), [60, 64]);
-    deepStrictEqual(recordCommands(compiled.layout).filter(command => command.kind === "path"),
-        arpPaths(`@arp({1 ^ 3})`), "fallback rendering must use the arrowless path");
+    deepStrictEqual(pitchesOf(compiled.lowering), [60, 64]);
+    deepStrictEqual(commandsOfKind(compiled.layout, "path"),
+        commandsOfKind(`@arp({1 ^ 3})`, "path"), "fallback rendering must use the arrowless path");
 });
 
 test("琶音按方向和视觉顺序错开起音并保持共同终点", () => {
     for (const content of ["1 ^ 3 ^ 5", "5 _ 3 _ 1"]) {
-        for (const [direction, expected] of [["", "60,64,67"], [", direction=down", "67,64,60"]]) {
+        for (const [direction, expected] of [["", [60, 64, 67]], [", direction=down", [67, 64, 60]]] as const) {
             const source = `@arpeggio({${content}}${direction})`;
-            const notes = playedNotes(compilePlayback(lower(source)));
-            strictEqual(notes.map(note => note.midi).join(","), expected, source);
+            const notes = notesOf(source);
+            deepStrictEqual(notes.map(note => note.midi), expected, source);
             assert(notes[0].start.compare(notes[1].start) < 0 && notes[1].start.compare(notes[2].start) < 0
                 && notes.every(note => note.end.equals(notes[0].end)), `${source}: staggered starts and one shared end`);
         }
     }
     for (const [source, starts, ends] of [
         // 附点和弦使用默认可闻错开量
-        [`@arp({G3. ^ A3 ^ C4})`, "0,1/8,1/4", "3/2,3/2,3/2"],
+        [`@arp({G3. ^ A3 ^ C4})`, ["0", "1/8", "1/4"], ["3/2", "3/2", "3/2"]],
         // 反复中的每次访问独立错开一次
-        [`|: @arpeggio({1 ^ 3 ^ 5}) :|`, "0,1/8,1/4,1,9/8,5/4", "1,1,1,2,2,2"],
+        [`|: @arpeggio({1 ^ 3 ^ 5}) :|`, ["0", "1/8", "1/4", "1", "9/8", "5/4"], ["1", "1", "1", "2", "2", "2"]],
         // 短时值压缩延迟：最后起音不超过和弦时值的一半
-        [`@arpeggio({1// ^ 3// ^ 5//})`, "0,1/16,1/8", "1/4,1/4,1/4"],
-    ]) {
-        const notes = playedNotes(compilePlayback(lower(source)));
-        strictEqual(notes.map(note => note.start.toString()).join(","), starts, source);
-        strictEqual(notes.map(note => note.end.toString()).join(","), ends, source);
+        [`@arpeggio({1// ^ 3// ^ 5//})`, ["0", "1/16", "1/8"], ["1/4", "1/4", "1/4"]],
+    ] as const) {
+        const notes = notesOf(source);
+        deepStrictEqual(notes.map(note => note.start.toString()), starts, source);
+        deepStrictEqual(notes.map(note => note.end.toString()), ends, source);
     }
 });
 
 test("不发声成员占用延迟槽，但系统状态仍在和弦时刻生效", () => {
     for (const source of ["@arpeggio({1 ^ @text(A) ^ 5})", "@arp({1 ^ @tempo(80) ^ 5})"]) {
-        const plan = compilePlayback(lower(source));
+        const plan = playbackOf(source);
         const notes = playedNotes(plan);
-        assert(notes.length === 2, `${source}: a silent member must not emit a note`);
-        assert(notes.map(note => note.start.toString()).join(",") === "0,1/4",
-            `${source}: the silent middle member must still consume one arpeggio slot`);
+        deepStrictEqual(notes.map(note => note.start.toString()), ["0", "1/4"], source);
         if (source.includes("@tempo")) {
             const tempo = plan.tempoMap.find(point => point.bpm === 80);
-            assert(tempo?.performance === 0, "和弦中的定速应在琶音开始时生效");
+            strictEqual(tempo?.performance, 0, "和弦中的定速应在琶音开始时生效");
         }
     }
 });
@@ -97,9 +93,7 @@ test("波浪线和箭头完整落在复合盒内", () => {
         const paths = commands.filter(command => command.kind === "path");
         assert(paths.length > 0, "arpeggio must paint a path");
         const markBounds = pathBounds(paths[0].commands);
-        assert(markBounds.x >= box.x && markBounds.x + markBounds.w <= box.x + box.w
-            && markBounds.y >= box.y && markBounds.y + markBounds.h <= box.y + box.h,
-        `${source}: arpeggio path must stay inside the composite box`);
+        assert(contains(box, markBounds), `${source}: arpeggio path must stay inside the composite box`);
         for (const path of paths.slice(1)) {
             const bounds = pathBounds(path.commands);
             // 成员升降号在琶音记号右侧，且不超出复合盒
@@ -113,9 +107,7 @@ test("波浪线和箭头完整落在复合盒内", () => {
 });
 
 test("标注整个琶音和弦的 tie 保留 Fold 播放来源", () => {
-    const notes = playedNotes(compilePlayback(lower(
-        `@arpeggio({1 ^ 3})@a 1@b @tie(a,b)`,
-    )));
+    const notes = notesOf(`@arpeggio({1 ^ 3})@a 1@b @tie(a,b)`);
     const low = notes.find(note => note.midi === 60);
     const high = notes.find(note => note.midi === 64);
     assert(low?.duration.equals(2), "the Fold-level tie must merge the lead note across the chord boundary");
@@ -128,8 +120,8 @@ test("倚音、颤音等复合成员的内部事件整体后移，保持正时�
         [`@arp({1 ^ 3 ^ 5 ^ {{3 2}>1}})`, 6],
         [`@arp({1 ^ {3 ^ $tr}})`, 9],
     ] as const) {
-        const notes = playedNotes(compilePlayback(lower(source)));
-        assert(notes.length === count, `${source}: every nested note must be kept`);
+        const notes = notesOf(source);
+        strictEqual(notes.length, count, source);
         assert(notes.every(note => note.duration.compare(0) > 0
             && note.start.compare(0) >= 0 && note.end.compare(1) <= 0),
         `${source}: nested notes must keep positive durations inside the remaining chord window`);
@@ -137,16 +129,14 @@ test("倚音、颤音等复合成员的内部事件整体后移，保持正时�
 });
 
 test("琶音转发减时线端口状态，参与自动连梁时不重复画线", () => {
-    const lines = recordCommands(layoutOf(`{@arp(1^3) 2}/`)).filter(command => command.kind === "rect");
-    assert(lines.length === 1, "beamed arpeggio and following note must share one beam line");
+    strictEqual(commandsOfKind(`{@arp(1^3) 2}/`, "rect").length, 1);
 });
 
 test("琶音保留内层单主体 box 的上下留白，且波形只对齐和弦内容高度", () => {
     const plain = layoutOf(`@arp(3^5)`);
     const boxed = layoutOf(`@arp(@box(3^5, padding=10px, stroke=2px))`);
-    const plainWave = pathBounds(recordCommands(plain).find(command => command.kind === "path")!.commands);
-    const boxedWave = pathBounds(recordCommands(boxed).find(command => command.kind === "path")!.commands);
-    assert(nearly(boxedWave.h, plainWave.h), "inner box padding must not stretch the arpeggio wave");
-    assert(nearly(boxed.hosts[0].box.h, plain.hosts[0].box.h + 22),
-        "arpeggio composite box must reserve the inner box's vertical padding");
+    const plainWave = pathBounds(commandsOfKind(plain, "path")[0].commands);
+    const boxedWave = pathBounds(commandsOfKind(boxed, "path")[0].commands);
+    assertNear(boxedWave.h, plainWave.h);
+    assertNear(boxed.hosts[0].box.h, plain.hosts[0].box.h + 22);
 });

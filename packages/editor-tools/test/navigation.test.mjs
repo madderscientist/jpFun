@@ -3,31 +3,39 @@ import { test } from "node:test";
 import { compileScore, paintLayout, RecordingPainter } from "jpfun";
 import { createPreviewNavigationMap, playbackRegionAt, previewHitAt, sourceTargetAt } from "@jpfun/editor-tools/navigation";
 
+function preview(source) {
+    const compiled = compileScore(source);
+    const navigation = createPreviewNavigationMap(compiled);
+    function hitCenter({ x, y, w, h }, expected) {
+        const hit = previewHitAt(navigation, x + w / 2, y + h / 2, 0);
+        assert.ok(hit, source);
+        const { start, end } = hit.target.span;
+        assert.equal(source.slice(start, end), expected, source);
+        return hit;
+    }
+    return { ...compiled, navigation, hitCenter };
+}
+
 test("上八度点迁入 decoration 后仍命中所属音符", () => {
-    let count = 0;
     for (const source of ["1'''", "@up(1,3''')", "{2'''}>1"]) {
-        const compiled = compileScore(source);
-        assert.deepEqual(compiled.diagnostics, []);
+        const { layout, navigation, diagnostics } = preview(source);
+        assert.deepEqual(diagnostics, [], source);
         const painter = new RecordingPainter();
-        paintLayout(compiled.layout, painter);
-        const navigation = createPreviewNavigationMap(compiled);
-        for (const command of painter.commands.filter(command => command.kind === "circle")) {
-            const hit = previewHitAt(navigation, command.cx, command.cy, 0);
-            assert.ok(hit);
-            assert.equal(hit.target.kind, "object");
+        paintLayout(layout, painter);
+        const dots = painter.commands.filter(command => command.kind === "circle");
+        assert.equal(dots.length, 3, source);
+        for (const { cx, cy } of dots) {
+            const hit = previewHitAt(navigation, cx, cy, 0);
+            assert.equal(hit?.target.kind, "object");
             assert.ok(source.slice(hit.target.span.start, hit.target.span.end).includes("'''"));
-            count++;
         }
     }
-    assert.equal(count, 9);
 });
 
 test("休止普通主体覆盖整条图形的命中和起播，隐藏边界不打断游标", () => {
-    const source = "@meter(4,4) | @rest(3) |";
-    const compiled = compileScore(source);
-    assert.deepEqual(compiled.diagnostics, []);
-    const rest = compiled.layout.hosts.find(host => host.node.ast.callName === "rest");
-    const navigation = createPreviewNavigationMap(compiled);
+    const { layout, navigation, diagnostics } = preview("@meter(4,4) | @rest(3) |");
+    assert.deepEqual(diagnostics, []);
+    const rest = layout.hosts.find(host => host.node.ast.callName === "rest");
     for (const ratio of [0.1, 0.5, 0.9]) {
         const hit = previewHitAt(navigation, rest.box.x + rest.box.w * ratio, rest.box.y + rest.box.visualAxis, 0);
         assert.equal(hit.target.kind, "object");
@@ -46,15 +54,10 @@ test("点击页码跳回实际启用编号的 @page", () => {
         [`${declaration} @page(numbering="") 1`, 1],
         [`@stack({1 @page(left=12px) 2},{3 ${declaration} 4}) @page() 5`, 1],
     ]) {
-        const compiled = compileScore(source);
-        const navigation = createPreviewNavigationMap(compiled);
-        const { regions } = compiled.layout.attachments.find(a => a.kind === "page-number");
-        assert.equal(regions.length, count);
-        for (const { x, y, w, h } of regions) {
-            const hit = previewHitAt(navigation, x + w / 2, y + h / 2, 0);
-            assert.equal(hit?.target.kind, "attachment");
-            assert.equal(source.slice(hit.target.span.start, hit.target.span.end), declaration);
-        }
+        const { layout, hitCenter } = preview(source);
+        const { regions } = layout.attachments.find(a => a.kind === "page-number");
+        assert.equal(regions.length, count, source);
+        for (const region of regions) assert.equal(hitCenter(region, declaration).target.kind, "attachment");
     }
 });
 
@@ -62,51 +65,30 @@ test("点击谱面歌词或源码歌词精确定位到对应词元，而非整�
     for (const [source, expectedTexts] of [
         [`N(主唱): 1 2 3 4\nL(领): {forever@@} friend`, ["{forever@@}", "friend"]],
         [`@voice({1 2 3 4}, 主唱, "{forever@@} friend", 领="la")`, ["{forever@@}", "friend", "la"]],
-        [String.raw`N: 1 2` + "\n" + String.raw`L: "\u0061 b"`, [String.raw`\u0061`, "b"]],
-        [String.raw`N: 1 2 3` + "\n" + String.raw`L: "\u0061 b \uZZZZ"`, [String.raw`\u0061`, "b", String.raw`\uZZZZ`]],
-        [String.raw`N: 1 2` + "\n" + String.raw`L: "\U0061 b"`, [String.raw`\U0061`, "b"]],
+        ['N: 1 2\nL: "\\u0061 b"', ["\\u0061", "b"]],
+        ['N: 1 2 3\nL: "\\u0061 b \\uZZZZ"', ["\\u0061", "b", "\\uZZZZ"]],
+        ['N: 1 2\nL: "\\U0061 b"', ["\\U0061", "b"]],
     ]) {
-        const compiled = compileScore(source);
-        const navigation = createPreviewNavigationMap(compiled);
-        const regions = compiled.layout.attachments[0].regions.slice(0, expectedTexts.length);
+        const { layout, navigation, hitCenter } = preview(source);
+        const regions = layout.attachments[0].regions.slice(0, expectedTexts.length);
         assert.equal(regions.length, expectedTexts.length);
-
-        for (let i = 0; i < regions.length; i++) {
-            const region = regions[i];
-            const hit = previewHitAt(navigation, region.x + region.w / 2, region.y + region.h / 2, 0);
-            assert.ok(hit);
-            assert.equal(source.slice(hit.target.span.start, hit.target.span.end), expectedTexts[i]);
+        for (const [i, region] of regions.entries()) {
+            const hit = hitCenter(region, expectedTexts[i]);
             assert.deepEqual(hit.region, region);
-
-            const fromSource = sourceTargetAt(navigation, hit.target.span.start);
-            assert.ok(fromSource);
-            assert.deepEqual(fromSource.regions, [region]);
+            assert.deepEqual(sourceTargetAt(navigation, hit.target.span.start)?.regions, [region]);
         }
     }
 });
 
 test("括号连音线预览命中整个括号区间，源码导航精确绑定各对起止括号而不误中内部空白", () => {
-    const source = "(1 (2) 3)";
-    const compiled = compileScore(source);
-    assert.deepEqual(compiled.diagnostics, []);
-    const ties = compiled.layout.attachments.filter(a => a.kind === "tie");
+    const { layout, diagnostics, navigation, hitCenter } = preview("(1 (2) 3)");
+    assert.deepEqual(diagnostics, []);
+    const ties = layout.attachments.filter(a => a.kind === "tie");
     assert.equal(ties.length, 2);
-    const navigation = createPreviewNavigationMap(compiled);
-
-    // 预览点击各条弧线分别返回对应配对区间 (1 (2) 与 (2) 3)
-    for (const [tie, expected] of [[ties[0], "(1 (2)"], [ties[1], "(2) 3)"]]) {
-        const r = tie.regions[0];
-        const hit = previewHitAt(navigation, r.x + r.w / 2, r.y + r.h / 2, 0);
-        assert.equal(hit?.target.kind, "attachment");
-        assert.equal(source.slice(hit.target.span.start, hit.target.span.end), expected);
+    for (const [tie, expected, open, close] of [[ties[0], "(1 (2)", 0, 5], [ties[1], "(2) 3)", 3, 8]]) {
+        assert.equal(hitCenter(tie.regions[0], expected).target.kind, "attachment");
+        assert.deepEqual(sourceTargetAt(navigation, open)?.regions, tie.regions);
+        assert.deepEqual(sourceTargetAt(navigation, close)?.regions, tie.regions);
     }
-
-    // 源码侧 0:'(' 与 5:')' 精确指向第一条连音线，3:'(' 与 8:')' 精确指向第二条连音线
-    assert.deepEqual(sourceTargetAt(navigation, 0)?.regions, ties[0].regions);
-    assert.deepEqual(sourceTargetAt(navigation, 5)?.regions, ties[0].regions);
-    assert.deepEqual(sourceTargetAt(navigation, 3)?.regions, ties[1].regions);
-    assert.deepEqual(sourceTargetAt(navigation, 8)?.regions, ties[1].regions);
-    // 括号内部空白（pos 2 与 pos 6）不误中任何连音线
-    assert.equal(sourceTargetAt(navigation, 2), null);
-    assert.equal(sourceTargetAt(navigation, 6), null);
+    for (const space of [2, 6]) assert.equal(sourceTargetAt(navigation, space), null);
 });

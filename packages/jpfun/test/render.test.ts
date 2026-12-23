@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { deepStrictEqual, strictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import type { DocumentLayoutResult } from "../src/layout/engine.js";
 import { CanvasPainter, renderLayoutPagesToCanvas } from "../src/render/canvas.js";
@@ -7,34 +7,41 @@ import { layoutPageBounds } from "../src/render/paint.js";
 import { renderLayoutPagesToSvg, SvgPainter } from "../src/render/svg.js";
 import { CanvasTextMeasurer } from "../src/render/text.js";
 import type { PathCommand, TextStyle } from "../src/render/types.js";
-import { assert, layoutOf, nearly, recordCommands } from "./helpers.js";
+import { assert, assertNear, layoutOf, recordCommands } from "./helpers.js";
 
 function allNumbersFinite(value: unknown): boolean {
     if (typeof value === "number") return Number.isFinite(value);
-    if (Array.isArray(value)) return value.every(allNumbersFinite);
     if (!value || typeof value !== "object") return true;
     return Object.values(value).every(allNumbersFinite);
 }
 
-function recordingCanvasContext(calls: string[]) {
-    const note = (name: string) => () => { calls.push(name); };
+function recordingCanvasContext(calls: string[] = []) {
+    const methods = [
+        "save", "restore", "beginPath", "closePath", "moveTo", "lineTo", "arc",
+        "quadraticCurveTo", "bezierCurveTo", "fill", "stroke", "fillText", "fillRect", "strokeRect",
+    ];
     return {
-        save: note("save"), restore: note("restore"),
-        translate: (x: number, y: number) => { calls.push(`translate(${x},${y})`); },
-        beginPath: note("beginPath"), closePath: note("closePath"),
-        moveTo: note("moveTo"), lineTo: note("lineTo"), arc: note("arc"),
-        quadraticCurveTo: note("quadraticCurveTo"), bezierCurveTo: note("bezierCurveTo"),
-        fill: note("fill"), stroke: note("stroke"), fillText: note("fillText"),
-        fillRect: note("fillRect"), strokeRect: note("strokeRect"),
+        ...Object.fromEntries(methods.map(name => [name, () => calls.push(name)])),
+        translate: (x: number, y: number) => calls.push(`translate(${x},${y})`),
     } as unknown as CanvasRenderingContext2D;
 }
 
-/** Canvas 后端没有记录器，用只记方法名的假 context 观察它实际调用了哪些绘制原语 */
-function recordCanvasCalls(result: DocumentLayoutResult) {
-    const calls: string[] = [];
-    renderLayoutPagesToCanvas(result, layoutPageBounds(result).map(() => recordingCanvasContext(calls)));
-    return calls;
+function recordCanvasPages(layout: DocumentLayoutResult) {
+    const pages = layoutPageBounds(layout).map(() => [] as string[]);
+    renderLayoutPagesToCanvas(layout, pages.map(recordingCanvasContext));
+    return pages;
 }
+
+function renderBoth(source: string) {
+    const layout = layoutOf(source);
+    const commands = recordCommands(layout);
+    const [svg] = renderLayoutPagesToSvg(layout);
+    const calls = recordCanvasPages(layout).flat();
+    assert(commands.every(allNumbersFinite) && !/NaN|Infinity/.test(svg), source);
+    return { commands, svg, calls };
+}
+
+const countCalls = (calls: string[], name: string) => calls.filter(call => call === name).length;
 
 /** 综合样例：一次画出文本、减时线、方框、八度点、连音线与保持音线，供多个用例共享 */
 const result = layoutOf(`@box({1@a b2'./ 9# 3@b ^ $tenuto @tie(a,b)}, 2px, 1px) @text("<tag & text>")`);
@@ -42,8 +49,7 @@ const commands = recordCommands(result);
 const [svg] = renderLayoutPagesToSvg(result);
 
 test("综合乐谱产生各类绘制命令且坐标全部有限", () => {
-    const kinds = new Set(commands.map(command => command.kind));
-    for (const kind of ["text", "line", "rect", "circle", "path"] as const) assert(kinds.has(kind), `missing ${kind} commands`);
+    deepStrictEqual(new Set(commands.map(command => command.kind)), new Set(["text", "line", "rect", "circle", "path"]));
     assert(commands.every(allNumbersFinite), "all recorded drawing coordinates must be finite");
     const texts = commands.flatMap(command => command.kind === "text" ? [command.text] : []);
     assert(texts.includes("X") && !texts.includes("9"), "beat marker note 9 must be drawn as X instead of its digit");
@@ -71,7 +77,7 @@ test("Fine 在 SVG 和 Canvas 中使用斜体，不影响普通文本", () => {
         "Fine 文字应输出斜体样式");
 
     const fonts: string[] = [];
-    const context = recordingCanvasContext([]);
+    const context = recordingCanvasContext();
     context.fillText = () => { fonts.push(context.font); };
     renderLayoutPagesToCanvas(layout, [context]);
     strictEqual(fonts.length, 2);
@@ -92,8 +98,8 @@ test("Canvas 圆形支持 fill=none，默认圆形仍填充黑色", () => {
         const calls: string[] = [];
         const context = recordingCanvasContext(calls);
         new CanvasPainter(context).drawCircle(5, 5, 4, { fill, stroke: "#000", strokeWidth: 1 });
-        strictEqual(calls.filter(call => call === "fill").length, fill === "none" ? 0 : 1);
-        strictEqual(calls.filter(call => call === "stroke").length, 1);
+        strictEqual(countCalls(calls, "fill"), fill === "none" ? 0 : 1);
+        strictEqual(countCalls(calls, "stroke"), 1);
         if (fill !== "none") strictEqual(context.fillStyle, fill ?? "#000");
     }
 });
@@ -120,51 +126,39 @@ test("内置新增符号与颤音尾巴在 SVG 和 Canvas 中使用相同的有�
         ["$tr", 1, 0, 0],
         ["$tr+++", 4, 0, 0],
     ] as const) {
-        const layout = layoutOf(source);
-        const [svg] = renderLayoutPagesToSvg(layout);
-        const calls = recordCanvasCalls(layout);
-        strictEqual((svg.match(/<path d=/g) ?? []).length, paths);
-        strictEqual((svg.match(/<line /g) ?? []).length, lines);
-        strictEqual((svg.match(/<circle /g) ?? []).length, circles);
-        strictEqual(calls.filter(call => call === "fill").length, paths);
-        strictEqual(calls.filter(call => call === "stroke").length, lines + circles);
-        strictEqual(calls.filter(call => call === "arc").length, circles);
+        const { svg, calls } = renderBoth(source);
+        deepStrictEqual([/<path d=/g, /<line /g, /<circle /g].map(tag => svg.match(tag)?.length ?? 0),
+            [paths, lines, circles], source);
+        deepStrictEqual(["fill", "stroke", "arc"].map(name => countCalls(calls, name)),
+            [paths, lines + circles, circles], source);
         if (circles) assert(/<circle [^>]*fill="none"[^>]*stroke="#000"/.test(svg), "泛音只描边");
         assert(!svg.includes("<text ") && !svg.includes('fill="#fff"') && !calls.includes("fillText"),
             "不依赖字体或白色遮挡");
-        assert(recordCommands(layout).every(allNumbersFinite) && !/NaN|Infinity/.test(svg), "绘制坐标必须有限");
     }
 });
 
 test("高低多八度号的斜体标签、虚线与折钩在 SVG 和 Canvas 中一致", () => {
     for (const shift of [2, -3]) {
-        const layout = layoutOf(`1@a @br() 2@b @ottava(a,b,${shift})`);
-        const commands = recordCommands(layout);
-        const [svg] = renderLayoutPagesToSvg(layout);
-        const calls = recordCanvasCalls(layout);
+        const { commands, svg, calls } = renderBoth(`1@a @br() 2@b @ottava(a,b,${shift})`);
         const text = String(Math.abs(shift) * 7 + 1);
         strictEqual((svg.match(new RegExp(`>${text}</text>`, "g")) ?? []).length, 1);
         strictEqual((svg.match(/font-style="italic"/g) ?? []).length, 1);
         strictEqual((svg.match(/<text /g) ?? []).length, 3);
-        strictEqual(calls.filter(call => call === "fillText").length, 3);
+        strictEqual(countCalls(calls, "fillText"), 3);
         strictEqual((svg.match(/<path d=/g) ?? []).length, 0);
         const lines = commands.filter(command => command.kind === "line").length;
         assert(lines > 1, "八度号仍绘制续行虚线和末端折钩");
         strictEqual((svg.match(/<line /g) ?? []).length, lines);
-        strictEqual(calls.filter(call => call === "stroke").length, lines);
-        assert(commands.every(allNumbersFinite) && !/NaN|Infinity/.test(svg), "所有后端坐标须有限");
+        strictEqual(countCalls(calls, "stroke"), lines);
     }
 });
 
 test("voice connectors use the same finite paths in SVG and Canvas", () => {
     const voices = '@voice({1}, A), @voice({2}, B), @voice({3}, C)';
     for (const connect of ["", "{-}", "[-]", "[-]{-}"]) {
-        const result = layoutOf(`@voices(${voices}, connect="${connect}")`);
-        assert(recordCommands(result).every(allNumbersFinite), "all connector coordinates must be finite");
-        const [svg] = renderLayoutPagesToSvg(result);
-        const canvas = recordCanvasCalls(result);
+        const { svg, calls } = renderBoth(`@voices(${voices}, connect="${connect}")`);
         strictEqual(svg.includes("<path "), connect !== "", connect);
-        strictEqual(canvas.includes("bezierCurveTo"), connect !== "", connect);
+        strictEqual(calls.includes("bezierCurveTo"), connect !== "", connect);
     }
 });
 
@@ -177,10 +171,8 @@ test("分页 SVG 与 Canvas 保持纸张尺寸、内容归属和页面原点", (
     assert(pages.every(page => page.includes('width="200"') && page.includes('height="80"')),
         "each page SVG must preserve the configured paper size");
 
-    const canvasCalls = pages.map(() => [] as string[]);
-    renderLayoutPagesToCanvas(twoPageLayout, canvasCalls.map(recordingCanvasContext));
-    assert(canvasCalls.every(calls => calls.filter(call => call === "fillText").length === 2),
-        "each page Canvas must draw only the objects assigned to that page");
+    const canvasCalls = recordCanvasPages(twoPageLayout);
+    deepStrictEqual(canvasCalls.map(calls => countCalls(calls, "fillText")), [2, 2]);
     assert(canvasCalls[0].includes("translate(0,0)") && canvasCalls[1].includes("translate(0,-80)"),
         "each page Canvas must translate global layout coordinates to its own page origin");
     assert(canvasCalls.every(calls => calls[0] === "save" && calls[1].startsWith("translate(")
@@ -189,13 +181,11 @@ test("分页 SVG 与 Canvas 保持纸张尺寸、内容归属和页面原点", (
 });
 
 test("Canvas 后端能执行描边、曲线与文本绘制", () => {
-    const canvasCalls = recordCanvasCalls(result);
-    assert(canvasCalls.includes("stroke"), "Canvas backend must stroke local accidental paths");
-    assert(canvasCalls.includes("bezierCurveTo"), "Canvas backend must execute tie curves");
-    assert(canvasCalls.includes("fillText"), "Canvas backend must draw arbitrary text");
+    const canvasCalls = recordCanvasPages(result).flat();
+    for (const method of ["stroke", "bezierCurveTo", "fillText"]) assert(canvasCalls.includes(method), method);
 
     const joins: string[] = [];
-    const context = recordingCanvasContext([]);
+    const context = recordingCanvasContext();
     context.strokeRect = () => { joins.push(context.lineJoin); };
     const painter = new CanvasPainter(context);
     painter.drawPath([{ op: "M", x: 0, y: 0 }, { op: "L", x: 5, y: 5 }], { stroke: "#000" });
@@ -215,28 +205,25 @@ test("CanvasTextMeasurer 用绘制时的同一份字体串测量", () => {
 
     const metrics = measurer.measureText("abc", style);
     deepStrictEqual(seen, ["italic bold 20px Cascadia Mono"]);
-    const drawingContext = recordingCanvasContext([]);
+    const drawingContext = recordingCanvasContext();
     new CanvasPainter(drawingContext).drawText("abc", 0, 0, style);
     strictEqual(drawingContext.font, seen[0], "the measurer must select the exact font string CanvasPainter draws with");
-    assert(nearly(metrics.w, 40), "width must come from the host font metrics");
-    assert(nearly(metrics.h, 20) && nearly(metrics.baseline, 16),
-        "height and baseline must keep the deterministic em-box convention");
+    assertNear(metrics.w, 40);
+    assertNear(metrics.h, 20);
+    assertNear(metrics.baseline, 16);
 
     measurer.measureText("abc", style);
     assert(seen.length === 1, "repeated measurements of one string must be cached");
     const samples = [["abc", style], ["def", style], ["abc", { ...style, fontSize: 30 }],
         ["abc", { ...style, fontFamily: "serif" }], ["abc", { ...style, fontWeight: "normal" }],
         ["abc", { ...style, fontStyle: "normal" }]] as const;
-    for (const [text, sampleStyle] of samples) measurer.measureText(text, sampleStyle);
+    const widths = () => samples.map(([text, style]) => measurer.measureText(text, style).w);
+    widths();
     strictEqual(seen.length, samples.length, "text, size, family, weight and slant must have separate cache entries");
     width = 60;
-    for (const [text, sampleStyle] of samples) {
-        assert(measurer.measureText(text, sampleStyle).w === 40, "cached widths remain until invalidated");
-    }
+    deepStrictEqual(widths(), Array(samples.length).fill(40), "cached widths remain until invalidated");
     measurer.clearCache();
-    for (const [text, sampleStyle] of samples) {
-        assert(measurer.measureText(text, sampleStyle).w === 60, "clear must refresh every cached width");
-    }
+    deepStrictEqual(widths(), Array(samples.length).fill(60), "clear must refresh every cached width");
     width = 0;
     measurer.clearCache();
     assert(measurer.measureText("abc", style).w === 5, "refreshed widths retain the minimum width clamp");

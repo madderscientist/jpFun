@@ -1,14 +1,13 @@
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { Fraction } from "../src/fraction.js";
 import { ASTNodeBase } from "../src/functions/ASTtypes.js";
 import { layoutDocument } from "../src/layout/engine.js";
-import { LoweringContext } from "../src/lowering/loweringContext.js";
 import { Track } from "../src/lowering/track.js";
-import { compilePlayback } from "../src/playback/compile.js";
 import {
-    assert, createLowering, expectDiagnostic, layoutContext, layoutOf, lower, nearly, parse, playWithStateEdit,
+    assert, assertNear, createLowering, expectDiagnostic, layoutContext, layoutOf, lower, parse,
+    playbackOf, playWithStateEdit,
 } from "./helpers.js";
 
 test("dot 与 div 的嵌套顺序不影响时值和计数", () => {
@@ -42,19 +41,17 @@ test("锚点等其他分支排完后才会合，列时间保持单调", () => {
 });
 
 test("修饰作用域在推进时间前逐个更新事件", () => {
-    const mixedHistoryDiv = lower(`@div({@up(@div(1,1),3) 2},1)`);
-    const mixedHistoryChord = mixedHistoryDiv.columns[0][0];
-    const mixedHistoryNote = mixedHistoryDiv.columns[1][0];
-    assert(mixedHistoryChord.T.equals(1, 4) && mixedHistoryChord.addon?.["@div"] === 2,
+    const { columns: [[chord], [note]], duration } = lower(`@div({@up(@div(1,1),3) 2},1)`);
+    assert(chord.T.equals(1, 4) && chord.addon?.["@div"] === 2,
         "an outer div must extend the count already applied inside up");
-    assert(mixedHistoryNote.t.equals(1, 4) && mixedHistoryNote.T.equals(1, 2)
-        && mixedHistoryNote.addon?.["@div"] === 1 && mixedHistoryDiv.duration.equals(3, 4),
+    assert(note.t.equals(1, 4) && note.T.equals(1, 2)
+        && note.addon?.["@div"] === 1 && duration.equals(3, 4),
         "one group must keep independent modifier history for each event");
 });
 
 test("控制事件默认独占一列，不吞掉并行轨的同时刻音符", () => {
     const [tempoMark, upperNote, lowerNote] = layoutOf(`@stack({@tempo(120) 1}, {3})`).hosts;
-    assert(nearly(upperNote.box.x, lowerNote.box.x),
+    assertNear(upperNote.box.x, lowerNote.box.x,
         "a control event must not steal the parallel track's first note into its own column");
     assert(tempoMark.box.x < upperNote.box.x, "a control event sorts left of the notes at the same time");
 });
@@ -121,7 +118,7 @@ test("stateAt 预写的力度与音色分别受后续同属性写入截断", () 
 
 test("后倚音的 stateAt 从借时起点生效，已过去的位置只读", () => {
     const lowering = lower("1<{$f 2} 3");
-    const { score } = compilePlayback(lowering);
+    const { score } = playbackOf(lowering);
     const start = new Fraction(7, 8);
     deepStrictEqual(score.stateAt(new Fraction()).velocity, 80);
     const snapshot = score.stateAt(start, lowering.rootTrack);
@@ -171,19 +168,18 @@ test("分叉前预写子轨只修改指定属性，全谱时钟由各声部共�
 });
 
 test("关系语法糖只吞并左侧的一个操作数", () => {
-    const sugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 & 6 1 2`).hosts;
-    assert(sugarKeepsLeft.length === 9, "the & sugar must keep every node parsed before its left operand");
-    assert(sugarKeepsLeft[5].node.track !== sugarKeepsLeft[6].node.track, "the & sugar must still create a branch lane");
-    const upSugarKeepsLeft = layoutOf(`1/ 2/ 3 4 | 5 ^ 6 1 2`).hosts;
-    assert(upSugarKeepsLeft.length === 8, "the ^ sugar must keep every node parsed before its left operand");
+    const hosts = layoutOf(`1/ 2/ 3 4 | 5 & 6 1 2`).hosts;
+    strictEqual(hosts.length, 9);
+    assert(hosts[5].node.track !== hosts[6].node.track, "the & sugar must still create a branch lane");
+    strictEqual(layoutOf(`1/ 2/ 3 4 | 5 ^ 6 1 2`).hosts.length, 8);
 });
 
 test("重复 lowering 同一棵 AST 不会残留上一轮的事件", () => {
     const repeatAst = parse(`@div({1 2}, 1)`);
     for (let i = 0; i < 2; i++) {
-        const repeatResult = layoutDocument(createLowering().lowerDocument(repeatAst), layoutContext);
-        assert(repeatResult.hosts.length === 2, "repeated lowering must not retain temporal objects on AST nodes");
-        assert(repeatResult.attachments.length === 1, "repeated lowering must create exactly one fresh auto beam");
+        const layout = layoutDocument(createLowering().lowerDocument(repeatAst), layoutContext);
+        strictEqual(layout.hosts.length, 2);
+        strictEqual(layout.attachments.length, 1);
     }
 });
 
@@ -204,7 +200,7 @@ test("deferFinalize executes in explicit order and resets on context reuse", () 
     const calls: string[] = [];
     const firstAttachment = { sourceSpan: { start: 0, end: 1 } };
     const secondAttachment = { sourceSpan: { start: 1, end: 2 } };
-    const context = new LoweringContext();
+    const context = createLowering();
     const ast = parse("1");
     const enter = ast.loweringEnter.bind(ast);
     ast.loweringEnter = (ctx, track) => {
@@ -236,12 +232,10 @@ test("deferFinalize executes in explicit order and resets on context reuse", () 
 });
 
 test("lowering groups observe inside out and resume after isolation", () => {
-    const context = new LoweringContext();
+    const context = createLowering();
     const outer = new ASTNodeBase({ start: 0, end: 3 });
     const inner = new ASTNodeBase({ start: 0, end: 3 });
-    const leafAttachment = { sourceSpan: { start: 0, end: 1 } };
-    const innerAttachment = { sourceSpan: { start: 0, end: 2 } };
-    const outerAttachment = { sourceSpan: { start: 0, end: 3 } };
+    const [leafAttachment, innerAttachment, outerAttachment] = [1, 2, 3].map(end => ({ sourceSpan: { start: 0, end } }));
     const calls: string[] = [];
     context.beginLoweringGroup(outer, {
         onTemporal(node) {

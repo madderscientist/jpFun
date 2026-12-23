@@ -4,27 +4,34 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
 import { sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
 import type { LoweringContent } from "../src/lowering/types.js";
-import type { PlacedAttachment } from "../src/layout/types.js";
+import type { LayoutAttachment, PlacedAttachment } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import type { PathCommand } from "../src/render/types.js";
-import { compilePlayback } from "../src/playback/compile.js";
-import { assert, attachmentCommands, commandsOfKind, compileValid, createLowering, expectCompileError, expectDiagnostic, expectLoweringError, layoutOf, lower, nearly, parse, playedNotes, recordCommands } from "./helpers.js";
+import {
+    assert, assertNear, attachmentCommands, axisY, commandsOfKind, compileValid, createLowering,
+    expectCompileError, expectDiagnostic, expectDiagnostics, expectLoweringError, firstRegion, layoutOf,
+    lower, nearly, notesOf, parse, regionsOf,
+} from "./helpers.js";
 
 type Composite = TemporalNodeBase & {
     members: readonly TemporalNodeBase[];
     host: TemporalNodeBase;
     graces: readonly TemporalNodeBase[];
 };
-type PathDraw = Extract<ReturnType<typeof attachmentCommands>[number], { kind: "path" }>;
 
-const tiePaths = (attachment: PlacedAttachment) =>
-    attachmentCommands(attachment).filter((command): command is PathDraw => command.kind === "path");
+const tiePaths = (attachment: PlacedAttachment) => attachmentCommands(attachment).filter(command => command.kind === "path");
+type PathDraw = ReturnType<typeof tiePaths>[number];
 
 /** 连音线路径的起点（首个 M 指令） */
 function startOf(path: PathDraw | undefined) {
     const start = path?.commands[0];
     if (start?.op !== "M") throw new Error("expected tie path to start with M");
     return start;
+}
+
+function cubic(t: number, start: number, c1: number, c2: number, end: number) {
+    const s = 1 - t;
+    return s ** 3 * start + 3 * s * s * t * c1 + 3 * s * t * t * c2 + t ** 3 * end;
 }
 
 /** 两个控制点同高的三次贝塞尔，实际弧高是抬高的 3/4 */
@@ -46,10 +53,9 @@ test("增时线参与显式及默认连音端点，但不合并播放音符", ()
     ]) {
         const layout = layoutOf(source);
         const start = source.startsWith("1@a") ? layout.hosts[0] : layout.hosts[1];
-        assert(nearly(startOf(tiePaths(layout.attachments[0])[0]).x, start.box.x + (start.ports["tie.top"]?.x ?? start.box.w / 2)),
+        assertNear(startOf(tiePaths(layout.attachments[0])[0]).x, start.box.x + (start.ports["tie.top"]?.x ?? start.box.w / 2),
             "default endpoints must include the recent dash instead of skipping it");
-        const plan = compilePlayback(lower(source));
-        const notes = playedNotes(plan);
+        const notes = notesOf(source);
         assert(notes.length === 2 && notes[0].midi === 60 && notes[1].midi === 60
             && notes[0].duration.clone().add(notes[1].duration).equals(3)
             && notes[1].start.equals(notes[0].duration),
@@ -58,18 +64,20 @@ test("增时线参与显式及默认连音端点，但不合并播放音符", ()
 });
 
 test("连音线弧高支持自动跨度缩放、显式长度、作用域继承与跨行固定高度", () => {
-    const smallTiePath = commandsOfKind(`1@a 2@b @tie(a,b,height=0.5em)`, "path", 20)[0];
-    const largeTiePath = commandsOfKind(`1@a 2@b @tie(a,b,height=0.5em)`, "path", 40)[0];
-    assert(nearly(tieApexHeight(largeTiePath), tieApexHeight(smallTiePath) * 2), "tie geometry scales with fontSize");
-    assert(nearly(tieApexHeight(commandsOfKind(`1@a 2@b @tie(a,b,height=10px)`, "path")[0]), 10), "fixed length height");
+    const height = (value: string, size?: number) =>
+        tieApexHeight(commandsOfKind(`1@a 2@b @tie(a,b,height=${value})`, "path", size)[0]);
+    assertNear(height("0.5em", 40), height("0.5em", 20) * 2);
+    assertNear(height("10px"), 10);
 
-    const autoPaths = commandsOfKind("1@a 2@b 3 4 5 6 7 1@c @tie(a,b,c)", "path", 20);
-    assert(tieApexHeight(autoPaths[0]) < tieApexHeight(autoPaths[1]) && tieApexHeight(autoPaths[1]) < 20,
-        "automatic height grows monotonically with span within its asymptotic cap");
-    const [graceTiePath] = tiePaths(layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", 20).attachments[0]);
-    const [graceTieLarge] = tiePaths(layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", 40).attachments[0]);
-    assert(nearly(tieApexHeight(graceTieLarge), tieApexHeight(graceTiePath) * 2) && tieApexHeight(graceTiePath) < tieApexHeight(autoPaths[1]),
-        "grace tie automatic height scales with endpoint font size");
+    const [short, long] = commandsOfKind("1@a 2@b 3 4 5 6 7 1@c @tie(a,b,c)", "path", 20).map(tieApexHeight);
+    assert(short < long && long < 20, "automatic height grows with span within its asymptotic cap");
+    const graceHeight = (size: number) => {
+        const layout = layoutOf("{1@a 2 3 4 5 6 7 1@b @tie(a,b)}>3", size);
+        return tieApexHeight(tiePaths(layout.attachments[0])[0]);
+    };
+    const small = graceHeight(20);
+    assertNear(graceHeight(40), small * 2);
+    assert(small < long, "grace ties use the smaller endpoint font");
     deepStrictEqual(commandsOfKind("1@a 2@b @tie(a,b,height=0)", "path"), commandsOfKind("1@a 2@b @tie(a,b)", "path"));
 
     const crossAuto = commandsOfKind("1@a @br() 2@b @tie(a,b)", "path", 20);
@@ -87,18 +95,18 @@ test("弧顶恰在较高端点上方 height；level 拉平同行同轨连续端�
     const arcsOf = (source: string) => tiePaths(layoutOf(source, 20).attachments[0]).map(path => {
         const [start, outer] = path.commands;
         if (start.op !== "M" || outer.op !== "C") throw new Error("expected tie arc");
-        const at = (t: number) => (1 - t) ** 3 * start.y + 3 * (1 - t) ** 2 * t * outer.cy1 + 3 * (1 - t) * t * t * outer.cy2 + t ** 3 * outer.y;
+        const at = (t: number) => cubic(t, start.y, outer.cy1, outer.cy2, outer.y);
         return { start: start.y, end: outer.y, top: Math.min(...Array.from({ length: 10001 }, (_, i) => at(i / 10000))) };
     });
 
     // 四个点的高差约为弧高的 3.7 倍，弧线仍拱起而非退化成斜线
     for (const source of ["2@a 1''@b @tie(a,b,height=5px)", "1''''@a 2@b @tie(a,b,height=5px)"]) {
         const [arc] = arcsOf(source);
-        assert(nearly(arc.top, Math.min(arc.start, arc.end) - 5), `${source}: apex must sit height above the higher endpoint`);
+        assertNear(arc.top, Math.min(arc.start, arc.end) - 5, `${source}: apex must sit height above the higher endpoint`);
     }
 
     const [raw] = arcsOf("1'@a 2@b @tie(a,b)");
-    assert(nearly(raw.end - raw.start, 20 * 0.23), "leveling is off by default");
+    assertNear(raw.end - raw.start, 20 * 0.23, "leveling is off by default");
     // 0.23em 恰为一个八度点造成的高差；弧顶不变，行位置也就不受影响
     const [leveled] = arcsOf("1'@a 2@b @tie(a,b,level=0.23em)");
     assert(nearly(leveled.end, raw.start) && nearly(leveled.top, raw.top), "one octave dot is leveled without moving the apex");
@@ -111,7 +119,7 @@ test("ties leave a small font-relative gap above upper octave dots", () => {
     const tieAndDots = (source: string) => {
         const layout = layoutOf(source, 20);
         const start = startOf(tiePaths(layout.attachments[0])[0]);
-        const dots = recordCommands(layout).filter(command => command.kind === "circle").filter(dot => nearly(dot.cx, start.x));
+        const dots = commandsOfKind(layout, "circle").filter(dot => nearly(dot.cx, start.x));
         return { start, dots };
     };
     const single = tieAndDots("1'@a 2'@b @tie(a,b)");
@@ -146,9 +154,9 @@ test("同轨连音线上方留空按显式弧高估算，同一端点取各连�
     const { upper, path: { commands: [start, outer] } } = measure("2@x ^3, 4 2@y ^3, @tie(x,y,height=1em)");
     assert(start.op === "M" && outer.op === "C", "unexpected tie path shape");
     for (let i = 0; i <= 100; i++) {
-        const t = i / 100, s = 1 - t;
-        const x = s ** 3 * start.x + 3 * s * s * t * outer.cx1 + 3 * s * t * t * outer.cx2 + t ** 3 * outer.x;
-        const y = s ** 3 * start.y + 3 * s * s * t * outer.cy1 + 3 * s * t * t * outer.cy2 + t ** 3 * outer.y;
+        const t = i / 100;
+        const x = cubic(t, start.x, outer.cx1, outer.cx2, outer.x);
+        const y = cubic(t, start.y, outer.cy1, outer.cy2, outer.y);
         if (x <= upper.right) assert(y >= upper.bottom - 1e-6, `弧线在 x=${x} 处穿入上方成员: ${y} < ${upper.bottom}`);
     }
 });
@@ -277,7 +285,7 @@ test("跨轨连音线在两轨的公共框架里测量，不撑开两条轨之�
     const plain = measure(`@stack({1@a},{2@b})`);
     const shortTied = measure(`@stack({1@a},{2@b}) @tie(a,b)`);
     const tied = measure(`@stack({1@a},{2@b}) @tie(a,b,height=60px)`);
-    assert(nearly(shortTied.gap, tied.gap), `a cross-track tie must not widen the branch gap: ${shortTied.gap} -> ${tied.gap}`);
+    assertNear(shortTied.gap, tied.gap, `a cross-track tie must not widen the branch gap: ${shortTied.gap} -> ${tied.gap}`);
     assert(tied.top - plain.top > 40, "a cross-track tie must still reserve its own height above the upper track");
 });
 
@@ -287,7 +295,7 @@ test("跨行中段从前一条线的上沿抬高指定弧高，折返时也一�
         const { hosts, lineOf, attachments } = layoutOf(`${notes} ${marks}`);
         const bands = attachments.flatMap(a => a.regions.filter(r => r.line === 1));
         assert(bands.length === 2 && nearly(bands[0].y - bands[1].y, 8), marks);
-        if (attachments[0].kind === "tie") assert(nearly(hosts.find(h => lineOf(h.node) === 1)!.box.y - bands[0].y, 8), marks);
+        if (attachments[0].kind === "tie") assertNear(hosts.find(h => lineOf(h.node) === 1)!.box.y - bands[0].y, 8, marks);
     }
 });
 
@@ -306,22 +314,21 @@ test("跨越空谱面行的连音线只占自己的带宽", () => {
     assert(band.y + band.h <= note.box.y + 1e-6, "the continuation must hang above the middle system's content");
 });
 
-test("跨行连音线经过无自身主体的多声部或叠排中间行时排在子树和先画的附件之上", () => {
-    const tieOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
-        layout.attachments.find(a => a.kind === "tie")!.regions.find(r => r.line === line)!;
-    const notesOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
-        layout.hosts.filter(host => layout.lineOf(host.node) === line && !host.node.T.isZero());
+const notesOn = (layout: ReturnType<typeof layoutOf>, line = 1) =>
+    layout.hosts.filter(host => layout.lineOf(host.node) === line && !host.node.T.isZero());
 
+test("跨行连音线经过无自身主体的多声部或叠排中间行时排在子树和先画的附件之上", () => {
     // 多声部中间行与单声部间距一致；空宿主 @stack 避让子轨；嵌套无名占位不算自身主体
     const gap = (source: string) => {
         const layout = layoutOf(source);
-        return Math.min(...notesOn(layout).map(h => h.box.y)) - (tieOn(layout).y + tieOn(layout).h);
+        const tie = regionsOf(layout, "tie").find(region => region.line === 1)!;
+        return Math.min(...notesOn(layout).map(h => h.box.y)) - (tie.y + tie.h);
     };
-    assert(nearly(gap(`N: 1 2 3@a\n\nN: 4\nN: 5\n\nN: 4@b @tie(a,b)`), gap(`N: 1 2 3@a\n\nN: 4\n\nN: 4@b @tie(a,b)`)), "多声部中间行间距应与单声部一致");
+    assertNear(gap(`N: 1 2 3@a\n\nN: 4\nN: 5\n\nN: 4@b @tie(a,b)`), gap(`N: 1 2 3@a\n\nN: 4\n\nN: 4@b @tie(a,b)`), "多声部中间行间距应与单声部一致");
     assert(gap(`1@a @br() @stack({},4) @br() 7@b @tie(a,b)`) > 1e-6, "空宿主 @stack 应避让子轨");
 
     const relAxes = (source: string, line: number) => {
-        const ys = notesOn(layoutOf(source), line).map(h => h.box.y + h.box.visualAxis);
+        const ys = notesOn(layoutOf(source), line).map(axisY);
         return ys.map(y => y - ys[0]);
     };
     const nestedPlain = relAxes(`@voices(@voice(@voices(@voice(4),@voice(5))),@voice(3))`, 0);
@@ -339,14 +346,15 @@ test("跨行连音线经过无自身主体的多声部或叠排中间行时排�
         strictEqual(layout.pages.length, pages);
     }
     const prefixOnly = layoutOf(`1@a @br() @voices(@voice({}),@voice({})) @br() 2@b @tie(a,b)`);
-    const prefixTie = tieOn(prefixOnly), brace = prefixOnly.attachments.find(a => a.kind === "voices")!.regions.find(r => r.line === 1)!;
+    const prefixTie = regionsOf(prefixOnly, "tie").find(region => region.line === 1)!;
+    const brace = regionsOf(prefixOnly, "voices").find(region => region.line === 1)!;
     assert(nearly(prefixTie.w, 0) && prefixTie.x >= brace.x + brace.w - 1e-6, "纯前缀行不得压在连谱号上");
     for (const [kind, source] of [
         ["tie", `1@a @br() @voices(@voice(@box(4)),@voice(5)) @voices(@voice({}),@voice(6),@voice(7)) @br() 2@b @tie(a,b,height=1px)`],
         ["ottava", `1@a @br() @voices(@voice(4),@voice(5)) @voices(@voice({}),@voice(6),@voice(7)) @br() 2@b @ottava(a,b,1)`],
     ] as const) {
         const layout = layoutOf(source);
-        const span = layout.attachments.find(a => a.kind === kind)!.regions.find(r => r.line === 1)!;
+        const span = regionsOf(layout, kind).find(region => region.line === 1)!;
         const obstacles = layout.attachments.filter(a => a.kind === "voices" || a.kind === "box")
             .flatMap(a => a.regions.filter(r => r.line === 1 && r.x < span.x + span.w && span.x < r.x + r.w));
         assert(obstacles.length > 0 && obstacles.every(r => span.y + span.h <= r.y + 1e-6), kind);
@@ -369,17 +377,14 @@ test("跨页连音线每个逻辑系统一段，几何保持有限", () => {
 test("普通连音线与八度点借用行间留白不拉大行距，超高外扩按 minGap 保底推开", () => {
     const plain = layoutOf(`1 2 3 4 @br() 1 2 3 4`);
     const line0Bottom = plain.hosts[0].box.y + plain.hosts[0].box.h;
-    const line1Axis = (layout: typeof plain) => {
-        const node = layout.hosts.find(item => layout.lineOf(item.node) === 1 && !item.node.T.isZero())!;
-        return node.box.y + node.box.visualAxis;
-    };
+    const line1Axis = (layout: typeof plain) => axisY(notesOn(layout)[0]);
     for (const source of [
         `1 2 3 4 @br() 1@a 2@b 3 4 @tie(a,b)`,
         `1 2 3 4 @br() 1'' 2 3 4`,
         `1 2 3 4 @br() 1 ^ $tenuto 2 3 4`,
         `1 2 3 4 @br() 1 ^ $fermata 2 3 4`,
     ]) {
-        assert(nearly(line1Axis(layoutOf(source)), line1Axis(plain)), `${source} must borrow lineGap without pushing line 1`);
+        assertNear(line1Axis(layoutOf(source)), line1Axis(plain), `${source} must borrow lineGap without pushing line 1`);
     }
     for (const [source, minGap] of [
         [`1 2 3 4 @br() 1 ^ @symbol(fermata, 0.6em) 2 3 4`, 7.2],
@@ -387,10 +392,10 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
         [`@set(br.gap=1em, br.minGap=0.8em)\nN: 1 2 3\n\nN: 1 2 3^4`, 18 * 0.8],
     ] as const) {
         const layout = layoutOf(source);
-        const top = Math.min(...layout.hosts.filter(n => layout.lineOf(n.node) === 1 && !n.node.T.isZero()).map(n => n.box.y));
-        assert(nearly(top - line0Bottom, minGap), `${source} must keep ${minGap}px minGap`);
+        const top = Math.min(...notesOn(layout).map(node => node.box.y));
+        assertNear(top - line0Bottom, minGap, `${source} must keep ${minGap}px minGap`);
     }
-    assert(nearly(layoutOf(`1 2 3 4 @br() 1@a 2@b 3 4 @tie(a,b,height=30px)`).attachments[0].regions[0].y - line0Bottom, 7.2),
+    assertNear(layoutOf(`1 2 3 4 @br() 1@a 2@b 3 4 @tie(a,b,height=30px)`).attachments[0].regions[0].y - line0Bottom, 7.2,
         "an oversized tie must keep the default 7.2px minGap");
 
     // 歌词位于基线下方，行距从歌词底部算起；下一行的普通 tie 仍借用这段行距
@@ -402,10 +407,10 @@ test("普通连音线与八度点借用行间留白不拉大行距，超高外�
         "lyrics must preserve full lineGap below them while allowing next-line ties to borrow it");
 });
 
+const durations = (source: string) => notesOf(source).map(note => [note.midi, note.duration.toString()]);
+
 test("carry：延音线不跨小节顺延变音，小节内被连接音沿用记忆并合并播放", () => {
-    const C = "@set(note.carry=true) ";
-    const played = (source: string) => playedNotes(compilePlayback(lower(C + source)))
-        .map(note => [note.midi, note.duration.toString()]);
+    const played = (source: string) => durations("@set(note.carry=true) " + source);
     deepStrictEqual(played("#1 | 1@tie() 1"), [[61, "1"], [60, "1"], [60, "1"]]);
     deepStrictEqual(played("1 2 3 #4 | #4@tie() n4 4"), [[60, "1"], [62, "1"], [64, "1"], [66, "2"], [65, "1"], [65, "1"]]);
     deepStrictEqual(played("#1 1@tie() 1"), [[61, "2"], [61, "1"]]);
@@ -413,12 +418,7 @@ test("carry：延音线不跨小节顺延变音，小节内被连接音沿用记
 
 // ---- 括号连音线 () ----
 
-type TieAttachmentView = {
-    kind?: string;
-    endPoints?: readonly TemporalNodeBase[];
-    sourceSpan?: { start: number; end: number };
-    content?: LoweringContent;
-};
+type Attachment = Pick<LayoutAttachment, "kind" | "endPoints" | "sourceSpan"> & { content?: LoweringContent };
 
 /** 收集 lowering 生成的连音线端点标签（`函数名:源码片段`）与诊断码 */
 function tiePairs(source: string) {
@@ -427,9 +427,9 @@ function tiePairs(source: string) {
         const call = node.ast instanceof ASTFunctionNode ? node.ast.callName : "node";
         return `${call}:${source.slice(node.ast.sourceSpan.start, node.ast.sourceSpan.end)}`;
     };
-    const ties = result.attachments.filter((att): att is TieAttachmentView => (att as TieAttachmentView).kind === "tie");
+    const attachments: Attachment[] = result.attachments;
+    const ties = attachments.filter(attachment => attachment.kind === "tie");
     return {
-        result,
         ties,
         pairs: ties.map(att => (att.endPoints ?? []).map(describe)),
         codes: result.diagnostics.map(d => d.code),
@@ -437,23 +437,24 @@ function tiePairs(source: string) {
 }
 
 test("括号连音线：基础配对、跨结构、番茄栈与播放合并", () => {
-    deepStrictEqual(tiePairs("(1 1)").pairs, [["note:1", "note:1"]]);
-    deepStrictEqual(tiePairs("(2 | 3)").pairs, [["note:2", "note:3"]]);
-    deepStrictEqual(tiePairs("(1 -)").pairs, [["note:1", "dash:-"]]);
-    deepStrictEqual(tiePairs("@meter(4,4) (@rest(2) 1)").pairs, [["rest:@rest(2)", "note:1"]]);
-    deepStrictEqual(tiePairs("(1 2/.)").pairs, [["note:1", "note:2"]]);
-    deepStrictEqual(tiePairs("{1 2 (3}/ 4)").pairs, [["note:3", "note:4"]]);
-    deepStrictEqual(tiePairs("(1 {2 3)}/").pairs, [["note:1", "note:3"]]);
-    deepStrictEqual(tiePairs("(1 2^3)").pairs, [["note:1", "up:2^3"]]);
-    deepStrictEqual(tiePairs("(@slide(1) 2)").pairs, [["note:1", "note:2"]]);
+    for (const [source, start, end] of [
+        ["(1 1)", "note:1", "note:1"],
+        ["(2 | 3)", "note:2", "note:3"],
+        ["(1 -)", "note:1", "dash:-"],
+        ["@meter(4,4) (@rest(2) 1)", "rest:@rest(2)", "note:1"],
+        ["(1 2/.)", "note:1", "note:2"],
+        ["{1 2 (3}/ 4)", "note:3", "note:4"],
+        ["(1 {2 3)}/", "note:1", "note:3"],
+        ["(1 2^3)", "note:1", "up:2^3"],
+        ["(@slide(1) 2)", "note:1", "note:2"],
+    ]) {
+        deepStrictEqual(tiePairs(source).pairs, [[start, end]], source);
+    }
 
     // 播放合并与 '(' 处词法 tie.height 快照
-    deepStrictEqual(
-        playedNotes(compilePlayback(lower("(1 1)"))).map(n => [n.midi, n.duration.toString()]),
-        [[60, "2"]],
-    );
+    deepStrictEqual(durations("(1 1)"), [[60, "2"]]);
     const snap = commandsOfKind("@set(tie.height=10px) (1 @set(tie.height=30px) 2)", "path");
-    assert(nearly(tieApexHeight(snap[0]), 10), "bracket tie must snapshot tie.height at '('");
+    assertNear(tieApexHeight(snap[0]), 10, "bracket tie must snapshot tie.height at '('");
 
     // 括号直接作为 ^ / < / > / / 操作数时：不先吐出伴生括号误报，空 div 显式报警
     for (const [source, code] of [
@@ -467,8 +468,8 @@ test("括号连音线：基础配对、跨结构、番茄栈与播放合并", ()
         deepStrictEqual(expectCompileError(source, code).diagnostics.map(d => d.code), [code], source);
     }
     deepStrictEqual(tiePairs("(1 2)/").codes, ["W_DIV_NO_TARGET"]);
-    deepStrictEqual(compileScore("@div({})").diagnostics.map(d => d.code), ["W_DIV_NO_TARGET"]);
-    deepStrictEqual(compileScore("@div({}, 0)").diagnostics, []);
+    expectDiagnostics("@div({})", "W_DIV_NO_TARGET");
+    compileValid("@div({}, 0)");
 
     // 嵌套与番茄连续匹配栈（空括号、单端点外层均不触发 FIFO 抢占）
     deepStrictEqual(tiePairs("((4 | 5) 5)").pairs, [["note:4", "note:5"], ["note:4", "note:5"]]);
@@ -497,9 +498,7 @@ test("括号连音线：倚音、琶音、标题越轨保护与物理音轨隔�
     deepStrictEqual(tiePairs("{(1} < {2)}").codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"]);
 
     // 播放跨轨保护：不误把私有后倚音 2 合并到下一拍的 2
-    const graceChordPlayed = playedNotes(compilePlayback(lower("(3 ^ {1 < 2} 2)"))).map(n => [n.midi, n.duration.toString()]);
-    const explicitGraceChordPlayed = playedNotes(compilePlayback(lower("{3 ^ {1 < 2}}@a 2@b @tie(a, b)"))).map(n => [n.midi, n.duration.toString()]);
-    deepStrictEqual(graceChordPlayed, explicitGraceChordPlayed);
+    deepStrictEqual(durations("(3 ^ {1 < 2} 2)"), durations("{3 ^ {1 < 2}}@a 2@b @tie(a, b)"));
 
     // 端点投影不得越轨认领子分支里的可标记对象（如 @head 标题分支中的折叠体）
     const crossTrackHead = tiePairs("(1 @head(center=@voice({},A)^2))");
@@ -536,10 +535,7 @@ test("括号连音线：诊断、strict 快照与隔离域收尾顺序", () => {
     const innerUnclosed = tiePairs("(1 @up({(2}, 3) 4)");
     deepStrictEqual(innerUnclosed.pairs, [["note:1", "note:4"]]);
     deepStrictEqual(innerUnclosed.codes, ["W_TIE_UNCLOSED"]);
-    const siblingFolds = tiePairs("@up({(1},2) @up({3)},4)");
-    deepStrictEqual(siblingFolds.pairs, []);
-    deepStrictEqual(siblingFolds.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"]);
-    for (const source of ["{(1} ^ {2)}", "1 _ {2)} ^ {(3}"]) {
+    for (const source of ["@up({(1},2) @up({3)},4)", "{(1} ^ {2)}", "1 _ {2)} ^ {(3}"]) {
         const crossMember = tiePairs(source);
         deepStrictEqual(crossMember.pairs, [], source);
         deepStrictEqual(crossMember.codes, ["W_TIE_UNMATCHED_CLOSE", "W_TIE_UNCLOSED"], source);
@@ -567,29 +563,24 @@ test("括号连音线：宏展开、容器认领与重复 lowering 无污染", (
 
     // 实时原位提交：括号连音线排在后续 @dyn 之前，布局互不重叠
     const dynRes = compileScore("@set(tie.height=30px) (1@a 2@b) @dyn(a, b, 24)");
-    const kinds = dynRes.lowering.attachments.map(a => (a as TieAttachmentView).kind);
-    strictEqual(kinds.indexOf("tie") < kinds.indexOf("dyn"), true);
-    const tieBox = dynRes.layout.attachments.find(a => a.kind === "tie")!.regions[0];
-    const dynBox = dynRes.layout.attachments.find(a => a.kind === "dyn")!.regions[0];
+    const kinds = dynRes.lowering.attachments.map((attachment: Attachment) => attachment.kind);
+    assert(kinds.indexOf("tie") < kinds.indexOf("dyn"));
+    const tieBox = firstRegion(dynRes.layout, "tie");
+    const dynBox = firstRegion(dynRes.layout, "dyn");
     strictEqual(dynBox.y < tieBox.y + tieBox.h - 1e-6 && dynBox.y + dynBox.h > tieBox.y + 1e-6, false);
 
     // Box / Tuplet 容器认领按 ')' 处活跃分组生效，倚音子域自动隔离
-    const boxesCaptured = (source: string) => {
-        const res = lower(source);
-        const tie = res.attachments.find(a => (a as TieAttachmentView).kind === "tie")!;
-        return res.attachments
-            .filter((a): a is TieAttachmentView => (a as TieAttachmentView).kind === "box")
-            .map(b => b.content!.attachments.includes(tie));
+    const captured = (source: string, kind = "box") => {
+        const attachments: Attachment[] = lower(source).attachments;
+        const tie = attachments.find(a => a.kind === "tie");
+        assert(tie, source);
+        return attachments.filter(a => a.kind === kind).map(a => a.content!.attachments.includes(tie));
     };
-    deepStrictEqual(boxesCaptured("@box({(1 2)})"), [true]);
-    deepStrictEqual(boxesCaptured("@box({(1 2}) 3)"), [false]);
-    deepStrictEqual(boxesCaptured("@box({1 (2}) @box({3) 4})"), [false, true]);
-    deepStrictEqual(boxesCaptured("@box({1 < {(2 3)}})"), [false]);
-
-    const tupletRes = lower("@tuplet({(1 2 3)}, normal=2)");
-    const tupletTie = tupletRes.attachments.find(a => (a as TieAttachmentView).kind === "tie")!;
-    const tupletAtt = tupletRes.attachments.find(a => (a as TieAttachmentView).kind === "tuplet") as TieAttachmentView;
-    strictEqual(tupletAtt.content!.attachments.includes(tupletTie), true);
+    deepStrictEqual(captured("@box({(1 2)})"), [true]);
+    deepStrictEqual(captured("@box({(1 2}) 3)"), [false]);
+    deepStrictEqual(captured("@box({1 (2}) @box({3) 4})"), [false, true]);
+    deepStrictEqual(captured("@box({1 < {(2 3)}})"), [false]);
+    deepStrictEqual(captured("@tuplet({(1 2 3)}, normal=2)", "tuplet"), [true]);
 
     // 同 AST 与同 LoweringContext（含 strict 抛错后复用）重复 lowering 均无污染
     const ast = parse("(1 (2) 3) (4 5^6)");
@@ -602,4 +593,3 @@ test("括号连音线：宏展开、容器认领与重复 lowering 无污染", (
     deepStrictEqual(first.diagnostics, []);
     deepStrictEqual(second.diagnostics, []);
 });
-

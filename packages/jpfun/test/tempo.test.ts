@@ -8,12 +8,12 @@ import { TemporalNodeBase } from "../src/functions/temporal.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import type { LoweringContext } from "../src/lowering/loweringContext.js";
 import { compileScore, lowerScore } from "../src/pipeline.js";
-import { compilePlayback } from "../src/playback/compile.js";
-import type { PlaybackState } from "../src/playback/types.js";
+import type { PlaybackSetup, PlaybackState } from "../src/playback/types.js";
 import { performanceTimeToBpm, performanceTimeToSeconds, secondsToPerformanceTime, secondsToScoreTime } from "../src/playback/time.js";
 import {
-    assert, attachmentCommands, commandsOfKind, compileValid, expectDiagnostic, expectLoweringError,
-    expectTempos, layoutContext, lower, nearly, playbackOf, playedNotes, playWithStateEdit,
+    assert, assertNear, attachmentCommands, commandsOfKind, compileValid, expectDiagnostic,
+    expectDiagnostics, expectLoweringError, expectTempos, layoutContext, lower, nearly, notesOf,
+    playbackOf, playedNotes, playWithStateEdit,
 } from "./helpers.js";
 
 test("tempo 忽略音符高度并与同轨文字对齐", () => {
@@ -25,9 +25,9 @@ test("tempo 忽略音符高度并与同轨文字对齐", () => {
 });
 
 test("非正速度即使在严格模式下也只发警告，保留记号并沿用原速", () => {
-    const res = compileScore("@set(strict=true) @tempo(96) 1 @tempo(0) 2 @tempo(-60) 3");
-    deepStrictEqual(res.diagnostics.map(d => d.code), ["W_TEMPO_INVALID", "W_TEMPO_INVALID"]);
-    deepStrictEqual(playedNotes(compilePlayback(res.lowering)).map(n => n.bpm), [96, 96, 96]);
+    const res = expectDiagnostics("@set(strict=true) @tempo(96) 1 @tempo(0) 2 @tempo(-60) 3",
+        "W_TEMPO_INVALID", "W_TEMPO_INVALID");
+    deepStrictEqual(notesOf(res.lowering).map(n => n.bpm), [96, 96, 96]);
 });
 
 test("tempoCurve 按文字推断固定 BPM 增量，显式 0 和空文字分别关闭播放和排版", () => {
@@ -36,7 +36,7 @@ test("tempoCurve 按文字推断固定 BPM 增量，显式 0 和空文字分别�
         ['"自由地"', 90], ['"rit.", 0', 90], ['"", -7.5', 82.5], [', 12', 102],
     ] as const) {
         const { lowering, layout } = compileValid(`@tempo(90) 1@a 2 3@b 4 @tempoCurve(a,b,${args})`);
-        deepStrictEqual(compilePlayback(lowering).tempoMap.at(-1)?.bpm, target);
+        deepStrictEqual(playbackOf(lowering).tempoMap.at(-1)?.bpm, target);
         deepStrictEqual(layout.attachments.map(a => a.kind), /^(?:""|,)/.test(args) ? [] : ["tempoCurve"]);
     }
 });
@@ -54,13 +54,13 @@ test("tempoCurve 每行绘制粗体文字和基线虚线，续行加括号", () 
 
 test("tempoCurve 等距控制点按起速取偏移，长音内积分与 seek 互逆", () => {
     const plan = expectTempos('1@a - - 2@b 3 @tempoCurve(b,a,"", -60, 0)', [[0, 120], [1.5, 60], [3, 120]]);
-    assert(nearly(plan.durationSeconds, 3 * Math.log(2) + 1), "两段对称变速后恢复起速");
+    assertNear(plan.durationSeconds, 3 * Math.log(2) + 1, "两段对称变速后恢复起速");
     for (const qn of [0, 0.125, 1, 1.5, 2.25, 3, 5, 6]) {
         const seconds = performanceTimeToSeconds(plan.tempoMap, qn);
-        assert(nearly(secondsToPerformanceTime(plan.tempoMap, seconds), qn), `定位 ${qn}`);
+        assertNear(secondsToPerformanceTime(plan.tempoMap, seconds), qn, `定位 ${qn}`);
     }
     const slow = playbackOf('1@a 2@b @tempoCurve(a,b,"",0.00000001)');
-    assert(nearly(slow.durationSeconds, 1), "近似恒速时积分稳定");
+    assertNear(slow.durationSeconds, 1, "近似恒速时积分稳定");
 });
 
 test("反复裁剪保持曲线相位，延长记号缩放瞬时速度和实际耗时", () => {
@@ -71,7 +71,7 @@ test("反复裁剪保持曲线相位，延长记号缩放瞬时速度和实际�
     expectTempos('1@a 2 $fine 3 4@b $dc @tempoCurve(a,b,"",-30)', [[0, 120], [3, 90], [4, 120], [6, 100]]);
     const { tempoMap } = playbackOf('1@a 2 ^ $fermata 3 4@b @tempoCurve(a,b,"",-30)');
     deepStrictEqual([1, 1.5, 2].map(qn => performanceTimeToBpm(tempoMap, qn)), [55, 52.5, 100]);
-    assert(nearly(tempoMap[2].seconds - tempoMap[1].seconds, 12 * Math.log(1.1)), "延长区间耗时翻倍");
+    assertNear(tempoMap[2].seconds - tempoMap[1].seconds, 12 * Math.log(1.1), "延长区间耗时翻倍");
 });
 
 test("stateAt 区分同一有效速度下的不同基速和倍率，曲线内按查询位置取值", () => {
@@ -105,7 +105,7 @@ test("分数倍率下 stateAt 直接读取原始基速", () => {
             });
         };
     }
-    compilePlayback(score);
+    playbackOf(score);
     deepStrictEqual(values, [100, 90]);
 });
 
@@ -126,7 +126,7 @@ test("定速截断余下的折点和保持值，后续独立编辑按谱面顺�
         expectTempos(`1@a 2 ^ @tempo(${bpm}) 3 4@b @tempoCurve(a,b,"",-10,-20,-30)`, [[0, 120], [1, bpm]]);
     }
     const source = '1@a 2 @tempo(80) 3 4@c 5@b 6@d 7 @tempoCurve(c,d,"",20) @tempoCurve(a,b,"",-10,-20,-30,0)';
-    deepStrictEqual(playedNotes(playbackOf(source)).map(n => n.bpm), [120, 110, 80, 80, 90, 100, 100]);
+    deepStrictEqual(notesOf(source).map(n => n.bpm), [120, 110, 80, 80, 90, 100, 100]);
     expectTempos('1@a 2@b 3@c @tempoCurve(b,c,"",10) @tempoCurve(a,b,"",-30)', [[0, 120], [1, 90], [2, 100]]);
     expectTempos('1@a ^ @tempo(90) ^ @tempo(80) 2@b @tempoCurve(a,b,"",-20)', [[0, 90], [1, 70]]);
     for (const [mark, held] of [["", 100], ["@tempo(120)", 120]] as const) {
@@ -141,7 +141,7 @@ test("曲线在 Lowering 校验端点，每次播放编译独立诊断控制点�
     const result = compileScore('1@a 2@b 3@c @tempoCurve(a,c,"rit.",-120) @tempoCurve(a,c,"rit.") @tempoCurve(b,c,"accel.")');
     deepStrictEqual(result.layout.attachments.length, 3);
     for (let i = 0; i < 2; i++) {
-        const plan = compilePlayback(result.lowering);
+        const plan = playbackOf(result.lowering);
         deepStrictEqual(plan.diagnostics.map(d => d.code), ["W_TEMPO_CURVE_INVALID", "W_TEMPO_CURVE_OVERLAP"]);
         deepStrictEqual(plan.tempoMap.at(-1)?.bpm, 100);
     }
@@ -193,7 +193,7 @@ test("Fine 余音按退出时的基础末速和当前倍率播放，谱面指针
     const plan = playbackOf('@stack({1},{3// $fine 4// 5//@a 6//@b}) $dc @tempoCurve(a,b,"",-60)');
     deepStrictEqual(plan.flowEnd.toNumber(), 1.25);
     deepStrictEqual(plan.performanceDuration.toNumber(), 2);
-    assert(nearly(plan.durationSeconds - performanceTimeToSeconds(plan.tempoMap, 1), 0.5), "第二遍的余音保持原速");
+    assertNear(plan.durationSeconds - performanceTimeToSeconds(plan.tempoMap, 1), 0.5, "第二遍的余音保持原速");
     deepStrictEqual(secondsToScoreTime(plan, plan.durationSeconds), 0.25);
     const scaled = playbackOf('@stack({1 ^ $fermata},{3//@a $fine 4// 5//@b 6//}) $dc @tempoCurve(a,b,"",-60)');
     deepStrictEqual([1.25, 1.75, 2].map(qn => performanceTimeToBpm(scaled.tempoMap, qn)), [45, 45, 90]);
@@ -202,7 +202,7 @@ test("Fine 余音按退出时的基础末速和当前倍率播放，谱面指针
 test("终点的零时值跳转沿用退出段末速，纯零时长谱读取起点", () => {
     const plan = playbackOf('1@a $segno $fine 2 3@b $ds @tempoCurve(a,b,"",-20)');
     deepStrictEqual(plan.tempoMap.at(-1)?.bpm, 100);
-    assert(nearly(performanceTimeToSeconds(plan.tempoMap, 4) - plan.durationSeconds, 0.6), "末速外推");
+    assertNear(performanceTimeToSeconds(plan.tempoMap, 4) - plan.durationSeconds, 0.6, "末速外推");
     assert(plan.tempoMap.every((p, i, map) => !i || p.performance > map[i - 1].performance), "边界严格递增");
     expectTempos('1 @tempo(80) $fine @tempo(100) 2 $dc', [[0, 120], [1, 100], [2, 120]]);
     expectTempos("@tempo(100)", [[0, 100]]);
@@ -217,7 +217,7 @@ test("按实际访问写入演奏速度，下一次跳转或独立的谱面编�
         emitter.setTempo(emitter.start.clone().add(1, 2), emitter.start.equals(1) ? 90 : 110);
     };
     const first = expectTempos(score, [[0, 120], [1.5, 90], [3, 120], [3.5, 110]]);
-    deepStrictEqual(compilePlayback(score), first);
+    deepStrictEqual(playbackOf(score), first);
 
     for (const bpm of [81, 115]) {
         const repeated = lower('|: 1@a 2 3 4@b :| @tempo(70) 5 @tempoCurve(a,b,"",-10,-20,-30)');
@@ -256,26 +256,26 @@ function lowerWithPlugin(source: string, register: (ctx: LoweringContext) => Tem
     return lowerScore(source, { functions: [...defaultFunctions, Custom] }).lowering;
 }
 
+function lowerWithSetup(source: string, playbackSetup: PlaybackSetup) {
+    return lowerWithPlugin("@custom() " + source, ctx => ctx.addAttachment({ playbackSetup }));
+}
+
 function lowerWithEdit(source: string, at: Fraction, apply: (state: PlaybackState) => void) {
-    return lowerWithPlugin("@custom() " + source, ctx => ctx.addAttachment({
-        playbackSetup: (_, time) => time.edit(at, apply),
-    }));
+    return lowerWithSetup(source, (_, time) => time.edit(at, apply));
 }
 
 test("插件在空谱同刻先定速再编辑，分数拍快照以精确差值为起点", () => {
     const empty = lowerWithEdit("@tempo(90)", new Fraction(), state => { state.bpm += 10; });
     expectTempos(empty, [[0, 100]]);
-    const score = lowerWithPlugin("@custom() 1 2", ctx => ctx.addAttachment({
-        playbackSetup: (_, time) => {
-            time.edit(new Fraction(1), state => {
-                const old = state.clock;
-                deepStrictEqual(old(0), { seconds: 0, bpm: 60 });
-                state.bpm = old;
-            });
-            time.edit(new Fraction(2, 3), state => { state.bpm = 60; });
-        },
-    }));
-    assert(nearly(compilePlayback(score).durationSeconds, 5 / 3), "分数拍的时钟切片");
+    const score = lowerWithSetup("1 2", (_, time) => {
+        time.edit(new Fraction(1), state => {
+            const old = state.clock;
+            deepStrictEqual(old(0), { seconds: 0, bpm: 60 });
+            state.bpm = old;
+        });
+        time.edit(new Fraction(2, 3), state => { state.bpm = 60; });
+    });
+    assertNear(playbackOf(score).durationSeconds, 5 / 3, "分数拍的时钟切片");
 });
 
 test("节点定速按同刻成员顺序接管，多个附件共用的准备函数每轮编译只执行一次", () => {
@@ -304,16 +304,14 @@ test("节点定速按同刻成员顺序接管，多个附件共用的准备函�
 });
 
 test("跨节点保留的速度视图不能回写已过去的位置", () => {
-    const score = lowerWithPlugin("@custom() 1 2 3", ctx => ctx.addAttachment({
-        playbackSetup: (_, time) => {
-            let past: PlaybackState;
-            time.edit(new Fraction(), state => { past = state.stateAt(state.time); });
-            time.edit(new Fraction(2), state => {
-                state.bpm = 75;
-                expectDiagnostic(() => { past.bpm = 90; }, "E_STATE_TIME");
-            });
-        },
-    }));
+    const score = lowerWithSetup("1 2 3", (_, time) => {
+        let past: PlaybackState;
+        time.edit(new Fraction(), state => { past = state.stateAt(state.time); });
+        time.edit(new Fraction(2), state => {
+            state.bpm = 75;
+            expectDiagnostic(() => { past.bpm = 90; }, "E_STATE_TIME");
+        });
+    });
     expectTempos(score, [[0, 120], [2, 75]]);
 });
 
@@ -321,7 +319,7 @@ test("新曲线覆盖此前预写的未来定速，后续保持曲线末速", ()
     const score = lowerWithEdit('1 2@a 3 4@b 5 @tempoCurve(a,b,"",-20)', new Fraction(), state => {
         state.stateAt(new Fraction(4)).bpm = 60;
     });
-    const plan = compilePlayback(score);
+    const plan = playbackOf(score);
     deepStrictEqual(plan.diagnostics, []);
     deepStrictEqual(playedNotes(plan).map(note => note.bpm), [120, 120, 110, 100, 100]);
 });
@@ -347,13 +345,13 @@ test("插件单独登记非线性时钟，跳入中段、倍率缩放、反查�
         state.bpm = q => ({ seconds: q + q * q, bpm: 60 / (1 + 2 * q) });
     });
     for (let i = 0; i < 2; i++) {
-        const { tempoMap } = compilePlayback(score);
+        const { tempoMap } = playbackOf(score);
         deepStrictEqual(performanceTimeToSeconds(tempoMap, 1), 8);
         deepStrictEqual(performanceTimeToBpm(tempoMap, 1), 6);
-        assert(nearly(secondsToPerformanceTime(tempoMap, 8), 1), "非线性时钟反查");
+        assertNear(secondsToPerformanceTime(tempoMap, 8), 1, "非线性时钟反查");
     }
     score.attachments = score.attachments.filter(item => !("kind" in item && item.kind === "volta"));
-    const replay = compilePlayback(score);
+    const replay = playbackOf(score);
     deepStrictEqual(performanceTimeToSeconds(replay.tempoMap, 1), 2);
 });
 
@@ -368,23 +366,23 @@ test("拍内编辑可包装写入前的快照，保留未来折点和末速，�
             return { bpm: point.bpm * 2, seconds: point.seconds / 2 };
         };
     });
-    const { tempoMap } = compilePlayback(score);
+    const { tempoMap } = playbackOf(score);
     const start = performanceTimeToSeconds(original.tempoMap, 0.5);
     for (const qn of [2.5, 0.5, 1, 2, 1.5, 0.75]) {
         const seconds = start + (performanceTimeToSeconds(original.tempoMap, qn) - start) / 2;
-        assert(nearly(performanceTimeToSeconds(tempoMap, qn), seconds), "旧时钟的快照累计耗时");
-        assert(nearly(secondsToPerformanceTime(tempoMap, seconds), qn), "快照时钟定位");
+        assertNear(performanceTimeToSeconds(tempoMap, qn), seconds, "旧时钟的快照累计耗时");
+        assertNear(secondsToPerformanceTime(tempoMap, seconds), qn, "快照时钟定位");
         deepStrictEqual(performanceTimeToBpm(tempoMap, qn), 2 * performanceTimeToBpm(original.tempoMap, qn));
     }
 });
 
 test("速度编辑拒绝无效起点、非正速度与不递增的时钟", () => {
-    const negativeTime = lowerWithEdit("1", new Fraction(-1), state => { state.bpm = 90; });
-    const zeroBpm = lowerWithEdit("1", new Fraction(), state => { state.bpm = 0; });
-    expectDiagnostic(() => compilePlayback(negativeTime), "E_STATE_TIME");
-    expectDiagnostic(() => compilePlayback(zeroBpm), "E_PLAYBACK_BPM");
-    const score = lowerWithEdit("1", new Fraction(), state => {
-        state.bpm = q => ({ bpm: 120, seconds: -q });
-    });
-    expectDiagnostic(() => compilePlayback(score), "E_PLAYBACK_BPM");
+    for (const [start, bpm, code] of [
+        [-1, 90, "E_STATE_TIME"],
+        [0, 0, "E_PLAYBACK_BPM"],
+        [0, (q: number) => ({ bpm: 120, seconds: -q }), "E_PLAYBACK_BPM"],
+    ] as const) {
+        const score = lowerWithEdit("1", new Fraction(start), state => { state.bpm = bpm; });
+        expectDiagnostic(() => playbackOf(score), code);
+    }
 });

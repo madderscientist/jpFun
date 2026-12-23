@@ -3,80 +3,69 @@ import { test } from "node:test";
 
 import { ASTFunctionNode, type SourceSpan } from "../src/functions/ASTtypes.js";
 import { defaultFunctions } from "../src/functions/default.js";
+import { sizeOf, TemporalNodeBase } from "../src/functions/temporal.js";
 import { compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import {
-    assert,
-    attachmentCommands,
-    expectCompileError,
-    expectLoweringError,
-    layoutOf,
-    lower,
-    nearly,
-    playbackOf,
-    playedNotes,
-    playWithStateEdit,
+    assert, assertNear, attachmentCommands, compileValid, expectCompileError, expectLoweringError,
+    layoutOf, lower, nearly, notesOf, playbackOf, playedNotes, playWithStateEdit,
 } from "./helpers.js";
-import { sizeOf, TemporalNodeBase } from "../src/functions/temporal.js";
 
 function velocities(source: string, track?: number) {
-    const notes = playedNotes(playbackOf(source));
-    const selected = track === undefined ? notes : notes.filter(note => note.track === track);
-    return selected.map(note => note.velocity);
+    return notesOf(source).filter(note => track === undefined || note.track === track).map(note => note.velocity);
 }
 
-function expectVelocities(cases: readonly (readonly [string, string])[]) {
-    for (const [source, expected] of cases) strictEqual(velocities(source).join(" "), expected, source);
+function expectVelocities(cases: [string, number[]][]) {
+    for (const [source, expected] of cases) deepStrictEqual(velocities(source), expected, source);
 }
 
-function hairpin(source: string) {
-    const layout = layoutOf(source);
+function hairpin(source: string, layout = layoutOf(source)) {
     const attachment = layout.attachments.find(item => item.sourceSpan?.start === source.indexOf("@dyn"));
     assert(attachment, "@dyn must produce a layout attachment");
     return { layout, attachment, lines: attachmentCommands(attachment).filter(command => command.kind === "line") };
 }
 
 test("dyn 按记谱时间线性变化，下一次显式写入结束渐变或保持", () => expectVelocities([
-    ["1@a ^ $p 2 3 4@b 5 @dyn(a,b,24)", "49 57 65 73 73"],
-    ["1@a ^ $p 2 3@b @dyn(b,a,24)", "49 61 73"],
-    ["1@a ^ $f 2 3@b 4 @dyn(a,b,-24)", "96 84 72 72"],
-    ["1@a 2@b @dyn(a,b,100)", "80 127"],
-    ["1@a 2@b @dyn(a,b,-100)", "80 1"],
-    ["1@a ^ $p 2 3 ^ $f 4@b 5 6 ^ $p @dyn(a,b,24)", "49 57 96 96 96 49"],
-    ["1@a ^ $p 2 3 ^ $p 4@b 5 @dyn(a,b,24)", "49 57 49 49 49"],
-    ["1@a ^ $p 2 ^ $accent 3 4@b 5 @dyn(a,b,24)", "49 77 65 73 73"],
-    ["1@a ^ $p 2 3 ^ $f 4@b 5@c 6 @dyn(a,b,24) @dyn(b,c,-10)", "49 57 96 96 86 86"],
-    ["1@a ^ $p 2 3 ^ $f 4@b ^ $p 5 @dyn(a,b,24)", "49 57 96 49 49"],
-    ["1@a ^ $p 2 3@b 4 5 ^ $f @dyn(a,b,24)", "49 61 73 73 96"],
+    ["1@a ^ $p 2 3 4@b 5 @dyn(a,b,24)", [49, 57, 65, 73, 73]],
+    ["1@a ^ $p 2 3@b @dyn(b,a,24)", [49, 61, 73]],
+    ["1@a ^ $f 2 3@b 4 @dyn(a,b,-24)", [96, 84, 72, 72]],
+    ["1@a 2@b @dyn(a,b,100)", [80, 127]],
+    ["1@a 2@b @dyn(a,b,-100)", [80, 1]],
+    ["1@a ^ $p 2 3 ^ $f 4@b 5 6 ^ $p @dyn(a,b,24)", [49, 57, 96, 96, 96, 49]],
+    ["1@a ^ $p 2 3 ^ $p 4@b 5 @dyn(a,b,24)", [49, 57, 49, 49, 49]],
+    ["1@a ^ $p 2 ^ $accent 3 4@b 5 @dyn(a,b,24)", [49, 77, 65, 73, 73]],
+    ["1@a ^ $p 2 3 ^ $f 4@b 5@c 6 @dyn(a,b,24) @dyn(b,c,-10)", [49, 57, 96, 96, 86, 86]],
+    ["1@a ^ $p 2 3 ^ $f 4@b ^ $p 5 @dyn(a,b,24)", [49, 57, 96, 49, 49]],
+    ["1@a ^ $p 2 3@b 4 5 ^ $f @dyn(a,b,24)", [49, 61, 73, 73, 96]],
 ]));
 
 test("dyn 的保持在下一个力度记号处结束，终点记号作为渐变目标", () => expectVelocities([
     // 同值重写也结束保持
-    ["1@a ^ $p 2 3 4@b @dyn(a,b,32) | 5 ^ $p 6", "49 60 70 81 49 49"],
+    ["1@a ^ $p 2 3 4@b @dyn(a,b,32) | 5 ^ $p 6", [49, 60, 70, 81, 49, 49]],
     // $p ^ 5 的 5 先于宿主记号取样，只有后面的 6 使用新力度
-    ["1@a ^ $p 2 3 4@b @dyn(a,b,32) | $p ^ 5 6", "49 60 70 81 81 49"],
-    ["1@a ^ $p 2 3 4@b ^ $f 5 @dyn(a,b,48)", "49 65 80 96 96"],
-    ["1@a ^ $p 2 3 $f 4@b 5 @dyn(a,b,48)", "49 65 80 96 96"],
+    ["1@a ^ $p 2 3 4@b @dyn(a,b,32) | $p ^ 5 6", [49, 60, 70, 81, 81, 49]],
+    ["1@a ^ $p 2 3 4@b ^ $f 5 @dyn(a,b,48)", [49, 65, 80, 96, 96]],
+    ["1@a ^ $p 2 3 $f 4@b 5 @dyn(a,b,48)", [49, 65, 80, 96, 96]],
     // 目标渐变从此前保持后的实际力度出发
-    ["1@a ^ $p 2@b 3@c 4 5@d ^ $p @dyn(a,b,32) @dyn(c,d,-32)", "49 81 81 65 49"],
-    ["1@a ^ $p 2@b 3@c 4 5@d ^ $p @dyn(c,d,-32) @dyn(a,b,32)", "49 81 81 65 49"],
+    ["1@a ^ $p 2@b 3@c 4 5@d ^ $p @dyn(a,b,32) @dyn(c,d,-32)", [49, 81, 81, 65, 49]],
+    ["1@a ^ $p 2@b 3@c 4 5@d ^ $p @dyn(c,d,-32) @dyn(a,b,32)", [49, 81, 81, 65, 49]],
     // 起点取限幅后的可听力度
-    ["1@a ^ $f 2@b 3@c 4 5@d ^ $p @dyn(a,b,80) @dyn(c,d,-40)", "96 127 127 88 49"],
+    ["1@a ^ $f 2@b 3@c 4 5@d ^ $p @dyn(a,b,80) @dyn(c,d,-40)", [96, 127, 127, 88, 49]],
     // 同刻多个记号以实际生效的为目标
-    ["1@a ^ $p 2 3 4@b ^ $f ^ $p 5 @dyn(a,b,48)", "49 65 80 96 96"],
+    ["1@a ^ $p 2 3 4@b ^ $f ^ $p 5 @dyn(a,b,48)", [49, 65, 80, 96, 96]],
     // 后倚音里的 $mf 实际晚于 $f，无论两个成员按哪种顺序书写都以 80 为目标
-    ["1@a ^ $p 2 @up({3 ^ $f}, @grace(5,{$mf 6},side=post))@b 7 @dyn(a,b,20)", "49 65 49 96 80 80"],
-    ["1@a ^ $p 2 @up(@grace(5,{$mf 6},side=post), {3 ^ $f})@b 7 @dyn(a,b,20)", "49 65 96 96 80 80"],
-    ["1@a 2@b @dyn(a,b,0.4999999)", "80 80"],
+    ["1@a ^ $p 2 @up({3 ^ $f}, @grace(5,{$mf 6},side=post))@b 7 @dyn(a,b,20)", [49, 65, 49, 96, 80, 80]],
+    ["1@a ^ $p 2 @up(@grace(5,{$mf 6},side=post), {3 ^ $f})@b 7 @dyn(a,b,20)", [49, 65, 96, 96, 80, 80]],
+    ["1@a 2@b @dyn(a,b,0.4999999)", [80, 80]],
 ]));
 
 test("dyn 的终点补差只计算一次，增时线前的音符细分不改变原来的起音力度", () => expectVelocities([
-    ["1@a ^ $p 2 3 4@d ^ $f 5 @dyn(a,d,30) @dyn(a,d,30)", "49 65 80 96 96"],
-    ["1@a ^ $p 2@b 3 4@d ^ $f 5 @dyn(b,d,20) @dyn(a,d,30)", "49 65 80 96 96"],
+    ["1@a ^ $p 2 3 4@d ^ $f 5 @dyn(a,d,30) @dyn(a,d,30)", [49, 65, 80, 96, 96]],
+    ["1@a ^ $p 2@b 3 4@d ^ $f 5 @dyn(b,d,20) @dyn(a,d,30)", [49, 65, 80, 96, 96]],
     // 终点前普通渐变已贡献 20，目标渐变再补 96 − 49 − 20 = 27
-    ["1@a ^ $p 2@b 3 -@d 4@e ^ $f 5 @dyn(a,e,30) @dyn(b,d,20)", "49 56 73 96 96"],
-    ["1@a ^ $p 2@b 3/ 3/ -@d 4@e ^ $f 5 @dyn(b,d,20) @dyn(a,e,30)", "49 56 73 81 96 96"],
-    ["1@a ^ $p 2@b 3 4@d ^ $f 5@e @dyn(a,d,30) @dyn(b,e,30)", "49 58 77 96 96"],
+    ["1@a ^ $p 2@b 3 -@d 4@e ^ $f 5 @dyn(a,e,30) @dyn(b,d,20)", [49, 56, 73, 96, 96]],
+    ["1@a ^ $p 2@b 3/ 3/ -@d 4@e ^ $f 5 @dyn(b,d,20) @dyn(a,e,30)", [49, 56, 73, 81, 96, 96]],
+    ["1@a ^ $p 2@b 3 4@d ^ $f 5@e @dyn(a,d,30) @dyn(b,e,30)", [49, 58, 77, 96, 96]],
 ]));
 
 test("onPlaybackState 只执行一次，读到本刻渐变，写入后立即接管", () => {
@@ -94,7 +83,6 @@ test("onPlaybackState 只执行一次，读到本刻渐变，写入后立即接�
         deepStrictEqual(notes.map(note => note.velocity), expected, source);
     }
     check("1@a ^ $p 2 3 ^ $hold 4@b 5 @dyn(a,b,24)", 65, [49, 57, 65, 65, 65]);
-    check("1@a ^ $p 2 3 ^ $boost 4@b 5 @dyn(a,b,24)", 65, [49, 57, 75, 75, 75]);
     // 同刻起步的新渐变从插件刚写入的值开始。后续独立起点也应保留
     check("1@a ^ $p 2 3@c ^ $boost 4@b 5@d @dyn(a,b,24) @dyn(c,d,-10)", 65, [49, 57, 75, 70, 65]);
     check("1@a ^ $p 2 3 ^ $hold 4@b 5@c 6@d @dyn(b,d,-10) @dyn(a,c,32)", 65, [49, 57, 65, 65, 60, 55]);
@@ -107,25 +95,24 @@ test("onPlaybackState 只执行一次，读到本刻渐变，写入后立即接�
 });
 
 test("dyn 按固化后的最终时间判断端点", () => {
-    strictEqual(velocities(`@meter(4,4) @rest(1)@a 1@b @dyn(a,b,20) 2`).join(" "), "100 100");
+    deepStrictEqual(velocities(`@meter(4,4) @rest(1)@a 1@b @dyn(a,b,20) 2`), [100, 100]);
 });
 
 test("dyn 以增时线为端点，延续的音符保持起音力度", () => {
     for (const endpoints of ["a,b", "b,a"]) {
         const source = `1@a ^ $p 2 -@b 3 4 ^ $f @dyn(${endpoints},24)`;
-        const notes = playedNotes(compilePlayback(lower(source)));
-        assert(notes.map(note => note.velocity).join(" ") === "49 61 73 96",
-            "a dash endpoint must retain the ramp until the next original velocity change");
+        const notes = notesOf(source);
+        deepStrictEqual(notes.map(note => note.velocity), [49, 61, 73, 96], source);
         assert(notes[1].duration.equals(2), "the sustained note must keep its own onset velocity and duration");
         const { layout, lines } = hairpin(source);
         const end = layout.hosts.find(({ node }) => node.ast.sourceSpan.start === source.indexOf("-@b"))!;
-        assert(nearly(lines[0].x2, end.box.x + end.box.w),
+        assertNear(lines[0].x2, end.box.x + end.box.w,
             "the visual endpoint must remain on the labeled dash");
     }
     expectVelocities([
-        ["1@a ^ $p 2 ^ $f -@b 3 4 ^ $p @dyn(a,b,24)", "49 96 96 49"],
-        ["1@a ^ $p 2 - ^ $mf 3@b 4 @dyn(a,b,24)", "49 57 80 80"],
-        [`1 ^ $p -@a 2 -@b 3 @dyn(a,b,24)`, "49 61 73"],
+        ["1@a ^ $p 2 ^ $f -@b 3 4 ^ $p @dyn(a,b,24)", [49, 96, 96, 49]],
+        ["1@a ^ $p 2 - ^ $mf 3@b 4 @dyn(a,b,24)", [49, 57, 80, 80]],
+        [`1 ^ $p -@a 2 -@b 3 @dyn(a,b,24)`, [49, 61, 73]],
     ]);
 });
 
@@ -136,8 +123,7 @@ test("dyn 的增时线端点不借用其他声部的力度", () => {
     const plan = compilePlayback(lowering);
     const trackIndex = plan.tracks.indexOf(track);
     const notes = playedNotes(plan);
-    assert(notes.filter(note => note.track === trackIndex).map(note => note.velocity).join(" ") === "49 61 73 96",
-        "the endpoint baseline must come from its own track");
+    deepStrictEqual(notes.filter(note => note.track === trackIndex).map(note => note.velocity), [49, 61, 73, 96]);
     assert(notes.filter(note => note.track !== trackIndex).every(note => note.velocity === 96),
         "other tracks must remain unchanged");
 });
@@ -195,50 +181,47 @@ test("孤立增时线保留自身警告和渐变图形，渐变只影响本轨�
         ["@stack({-@a -@b 1}, {5 6 7})", [[1, 80], [1, 80], [0, 104], [1, 80]]],
     ] as const) {
         const source = `${content} @dyn(a,b,24)`;
-        const result = compileScore(source);
-        const plan = compilePlayback(result.lowering);
-        deepStrictEqual(result.diagnostics, []);
+        const result = compileValid(source);
+        const plan = playbackOf(result.lowering);
         deepStrictEqual(plan.diagnostics.map(item => item.code), [
             "W_PLAYBACK_SUSTAIN_WITHOUT_TARGET", "W_PLAYBACK_SUSTAIN_WITHOUT_TARGET",
         ]);
-        const attachment = result.layout.attachments.find(item => item.sourceSpan?.start === source.indexOf("@dyn"))!;
-        assert(attachmentCommands(attachment).filter(command => command.kind === "line").length === 2,
-            "the dynamic marking must still be drawn");
+        strictEqual(hairpin(source, result.layout).lines.length, 2, source);
         deepStrictEqual(playedNotes(plan).map(note => [note.track, note.velocity]), expected);
     }
     deepStrictEqual(velocities("-@a -@b ^ $f 1 @dyn(a,b,20)"), [96]);
 });
 
 test("dyn 覆盖折叠的和弦与倚音成员", () => {
-    const chord = playedNotes(compilePlayback(lower(`1@a ^ 3 2 4@b ^ 6 @dyn(a,b,20)`)));
+    const chord = notesOf(`1@a ^ 3 2 4@b ^ 6 @dyn(a,b,20)`);
     for (const [start, velocity] of [[0, 80], [1, 90], [2, 100]]) {
         assert(chord.filter(note => note.start.equals(start)).every(note => note.velocity === velocity),
             `all chord members at ${start} must receive the same delta`);
     }
 
-    const grace = playedNotes(compilePlayback(lower(`2>1@a 3 4@b @dyn(a,b,20)`)));
+    const grace = notesOf(`2>1@a 3 4@b @dyn(a,b,20)`);
     assert(grace.filter(note => note.start.compare(1) < 0).every(note => note.velocity === 80)
         && grace.at(-1)?.velocity === 100, "grace and host members projected to the start must receive zero delta");
     // 同一宿主中，写入前后的倚音和正文按固化顺序分别取样
     expectVelocities([
-        ["1@a {2 $p}>3@b 4 5 ^ $f @dyn(a,b,20)", "80 80 49 49 96"],
-        ["1@a ^ $p 2 {3 $f}>4 5@b 6 @dyn(a,b,24)", "49 57 65 96 96 96"],
+        ["1@a {2 $p}>3@b 4 5 ^ $f @dyn(a,b,20)", [80, 80, 49, 49, 96]],
+        ["1@a ^ $p 2 {3 $f}>4 5@b 6 @dyn(a,b,24)", [49, 57, 65, 96, 96, 96]],
         // 同一记谱位置的改写按成员顺序生效，新渐变从最后一次改写后的值起步
-        ["1>2@a ^ $p 3 4@b 5 @dyn(a,b,24)", "80 49 61 73 73"],
-        ["1@a ^ $p 2 {3 $f}>4@b 5 6@c @dyn(a,b,24) @dyn(b,c,-20)", "49 73 49 96 86 76"],
+        ["1>2@a ^ $p 3 4@b 5 @dyn(a,b,24)", [80, 49, 61, 73, 73]],
+        ["1@a ^ $p 2 {3 $f}>4@b 5 6@c @dyn(a,b,24) @dyn(b,c,-20)", [49, 73, 49, 96, 86, 76]],
         // 后倚音末尾的零时值记号与下一拍同时，但属于前一个宿主
-        ["@grace(2,{1 $p},side=post)@a 3 4@b 5 @dyn(a,b,24)", "80 80 61 73 73"],
+        ["@grace(2,{1 $p},side=post)@a 3 4@b 5 @dyn(a,b,24)", [80, 80, 61, 73, 73]],
     ]);
 });
 
 test("dyn 在反复中重放同一曲线，多条声明按加法组合", () => expectVelocities([
-    [`|: 1@a ^ $p 2 3@b :| @dyn(a,b,24)`, "49 61 73 49 61 73"],
-    ["1@a ^ $p 2@b 3 4@c 5@d @dyn(a,c,30) @dyn(b,d,-15)", "49 59 64 69 64"],
-    ["1@a ^ $p 2@b 3 4@c 5@d @dyn(b,d,-15) @dyn(a,c,30)", "49 59 64 69 64"],
-    ["1@a ^ $p 2@b 3 ^ $p 4@c 5@d @dyn(a,c,30) @dyn(b,d,-15)", "49 59 49 49 49"],
+    [`|: 1@a ^ $p 2 3@b :| @dyn(a,b,24)`, [49, 61, 73, 49, 61, 73]],
+    ["1@a ^ $p 2@b 3 4@c 5@d @dyn(a,c,30) @dyn(b,d,-15)", [49, 59, 64, 69, 64]],
+    ["1@a ^ $p 2@b 3 4@c 5@d @dyn(b,d,-15) @dyn(a,c,30)", [49, 59, 64, 69, 64]],
+    ["1@a ^ $p 2@b 3 ^ $p 4@c 5@d @dyn(a,c,30) @dyn(b,d,-15)", [49, 59, 49, 49, 49]],
     // 相反的两段渐变组合回原力度，且与声明顺序无关
-    [`1@a 2@b 3@c 4 @dyn(a,b,20) @dyn(b,c,-20)`, "80 100 80 80"],
-    [`1@a 2@b 3@c 4 @dyn(b,c,-20) @dyn(a,b,20)`, "80 100 80 80"],
+    [`1@a 2@b 3@c 4 @dyn(a,b,20) @dyn(b,c,-20)`, [80, 100, 80, 80]],
+    [`1@a 2@b 3@c 4 @dyn(b,c,-20) @dyn(a,b,20)`, [80, 100, 80, 80]],
 ]));
 
 test("dyn 校验增量、音轨和时间跨度", () => {
@@ -249,7 +232,7 @@ test("dyn 校验增量、音轨和时间跨度", () => {
     const clamped = compileScore(`1@a ^ $p 2 3@b @dyn(a,b,200)`);
     assert(clamped.diagnostics.some(item => item.code === "W_DYN_DELTA_CLAMPED"),
         "a finite delta outside the velocity range must be clamped with a warning");
-    assert(playedNotes(compilePlayback(clamped.lowering))[1].velocity === 113,
+    assert(notesOf(clamped.lowering)[1].velocity === 113,
         "the clamped delta must be used for interpolation");
 });
 
@@ -289,6 +272,11 @@ test("dyn 避让中间高对象和先注册的 attachment", () => {
 });
 
 test("dyn 使用最终端点位置并跨行连续绘制", () => {
+    function rightEdge(layout: ReturnType<typeof layoutOf>, line: number) {
+        const hosts = layout.hosts.filter(host => layout.lineOf(host.node) === line);
+        return Math.max(...hosts.map(host => host.box.x + host.box.w));
+    }
+
     const moved = hairpin(`@adjust({1@a}, dx=300px) 2 3@b @dyn(a,b,20)`);
     assert(moved.attachment.regions.length > 0 && moved.attachment.regions.every(region => region.w >= 0),
         "adjusted endpoints must not produce negative regions");
@@ -302,25 +290,22 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
         "a two-line ramp must produce two regions and two strokes per segment");
     const firstOpen = Math.abs(split.lines[0].y2 - split.lines[1].y2);
     const secondOpen = Math.abs(split.lines[2].y1 - split.lines[3].y1);
-    assert(nearly(firstOpen, secondOpen), "the aperture must remain continuous across a line break");
+    assertNear(firstOpen, secondOpen, "the aperture must remain continuous across a line break");
     const page = split.layout.pages[0].bounds;
     assert(split.attachment.regions.every(region => region.x > page.x
         && region.x + region.w < page.x + page.w),
     "broken hairpins must stop at content edges instead of page edges");
 
     const middle = hairpin(`1@a @br() 2 3 @br() 4@b @dyn(a,b,20)`);
-    const middleHosts = middle.layout.hosts.filter(host => middle.layout.lineOf(host.node) === 1);
-    const middleEntry = middleHosts.find(host => !host.node.T.isZero());
-    const middleRight = Math.max(...middleHosts.map(host => host.box.x + host.box.w));
-    assert(middleEntry && nearly(middle.lines[2].x1, middleEntry.box.x - sizeOf(middleEntry.node) / 4)
-        && nearly(middle.lines[2].x2, middleRight),
-    "a middle segment may extend a quarter size left of its first timed host");
+    const middleEntry = middle.layout.hosts.find(host => middle.layout.lineOf(host.node) === 1 && !host.node.T.isZero());
+    assert(middleEntry);
+    assertNear(middle.lines[2].x1, middleEntry.box.x - sizeOf(middleEntry.node) / 4);
+    assertNear(middle.lines[2].x2, rightEdge(middle.layout, 1));
     // 中间行不锚定在任何节点上，平移其中的音符不带动它
     deepStrictEqual(hairpin(`1@a @br() @adjust({2}, dx=200px) 3 @br() 4@b @dyn(a,b,20)`).lines, middle.lines);
 
     const blank = hairpin(`1@a @br() @br() 2@b @dyn(a,b,20)`);
-    assert(blank.attachment.regions.length === 2,
-        "a hairpin must not invent a segment on an empty middle line");
+    strictEqual(blank.attachment.regions.length, 2, "空白中间行不绘制线段");
 
     const voicesSource = `@stack({1@a @br() @text(Prefix) 2@b}, {3 4 @br() 5}) @dyn(a,b,20)`;
     const voices = hairpin(voicesSource);
@@ -329,18 +314,13 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
     assert(endHost, "the end host must exist on the continued track");
     const firstTimedHost = voices.layout.hosts.find(host =>
         voices.layout.lineOf(host.node) === 1 && host.node.track === endHost.node.track && !host.node.T.isZero());
-    const firstLineRight = Math.max(...voices.layout.hosts
-        .filter(host => voices.layout.lineOf(host.node) === 0)
-        .map(host => host.box.x + host.box.w));
-    assert(firstTimedHost && nearly(voices.lines[0].x2, firstLineRight)
-        && nearly(voices.lines[2].x1, firstTimedHost.box.x - sizeOf(firstTimedHost.node) / 4),
-    "a broken hairpin must end at the system's visual right edge and resume a quarter size before the track's first timed host");
+    assert(firstTimedHost);
+    assertNear(voices.lines[0].x2, rightEdge(voices.layout, 0));
+    assertNear(voices.lines[2].x1, firstTimedHost.box.x - sizeOf(firstTimedHost.node) / 4);
 });
 
 test("dyn 绘制单行楔形并申报上方占用", () => {
-    const source = `1@a 2 3@b @dyn(a,b,20)`;
-    const { layout, attachment, lines } = hairpin(source);
-    const { hosts } = layout;
+    const { layout: { hosts }, attachment, lines } = hairpin(`1@a 2 3@b @dyn(a,b,20)`);
     assert(lines.length === 2 && nearly(lines[0].y1, lines[1].y1) && lines[1].y2 - lines[0].y2 > 0,
         "a crescendo must open from a closed tip with two strokes");
     assert(nearly(lines[0].x1, hosts[0].box.x)

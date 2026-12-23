@@ -2,9 +2,9 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 import { sizeOf } from "../src/functions/temporal.js";
 import { renderLayoutPagesToSvg } from "../src/render/svg.js";
-import { layoutDocument } from "../src/layout/engine.js";
-import { compilePlayback } from "../src/playback/compile.js";
-import { assert, attachmentCommands, compileValid, expectCompileError, layoutContext, lower, nearly, playedNotes } from "./helpers.js";
+import {
+    assert, assertNear, attachmentCommands, axisY, compileValid, expectCompileError, expectStableLayout, nearly, notesOf,
+} from "./helpers.js";
 
 test("slide draws the four directions outside its host", () => {
     for (const side of ["pre", "post"]) {
@@ -17,9 +17,8 @@ test("slide draws the four directions outside its host", () => {
             assert(start.op === "M" && end.op === "L", "straight arrow shaft");
             strictEqual(Math.sign(end.y - start.y), direction === "up" ? -1 : 1);
             assert(end.x > start.x && nearly(Math.abs(end.y - start.y), end.x - start.x), "45-degree shaft follows time");
-            assert(nearly(Math.max(start.y, end.y), host.box.y + host.box.visualAxis),
-                "lower endpoint lies on the digit centerline");
-            assert(nearly(Math.min(start.y, end.y), host.box.y + host.ports["shoulder"].y - sizeOf(host.node) * 0.1),
+            assertNear(Math.max(start.y, end.y), axisY(host), "lower endpoint lies on the digit centerline");
+            assertNear(Math.min(start.y, end.y), host.box.y + host.ports["shoulder"].y - sizeOf(host.node) * 0.1,
                 "upper endpoint sits slightly above the digit top");
             assert(side === "pre"
                 ? end.x < host.box.x && start.x > layout.hosts[0].box.x + layout.hosts[0].box.w
@@ -31,31 +30,25 @@ test("slide draws the four directions outside its host", () => {
 test("slide decorates only the boundary and accepts composite and unpitched content", () => {
     for (const content of ["{1^3}", "-", "0", "@grace(1,2)", "@box({1 2})"]) {
         for (const side of ["pre", "post"]) {
-            const result = compileValid(`@slide(${content}, side=${side})`);
-            strictEqual(result.layout.attachments.filter(item => item.sourceSpan?.start === 0).length, 1);
+            const { layout } = compileValid(`@slide(${content}, side=${side})`);
+            strictEqual(layout.attachments.filter(item => item.sourceSpan?.start === 0).length, 1);
         }
     }
     for (const side of ["pre", "post"]) {
         const { layout } = compileValid(`@slide({1 2 3}, side=${side})`);
         strictEqual(layout.attachments.length, 1);
         const path = attachmentCommands(layout.attachments[0]).find(item => item.kind === "path");
-        const first = path?.kind === "path" ? path.commands[0] : undefined;
+        const first = path?.commands[0];
         assert(first?.op === "M"
             && (side === "pre" ? first.x < layout.hosts[0].box.x : first.x > layout.hosts[2].box.x), "correct boundary");
     }
 });
 
 test("slide preserves playback and is stable on repeated layout", () => {
-    const notes = (source: string) => playedNotes(compilePlayback(lower(source)))
+    const notes = (source: string) => notesOf(source)
         .map(note => [note.midi, note.start.toString(), note.end.toString()]);
     deepStrictEqual(notes("@slide({1 - 5}, side=post)"), notes("1 - 5"));
-    const document = lower("@slide(1) 2");
-    const first = layoutDocument(document, layoutContext);
-    const commands = attachmentCommands(first.attachments[0]);
-    const boxes = first.hosts.map(node => ({ ...node.box }));
-    const second = layoutDocument(document, layoutContext);
-    deepStrictEqual(attachmentCommands(second.attachments[0]), commands);
-    deepStrictEqual(second.hosts.map(node => node.box), boxes);
+    expectStableLayout("@slide(1) 2");
 });
 
 test("slide supports local layouts, nesting and multi-line content", () => {
@@ -67,18 +60,17 @@ test("slide supports local layouts, nesting and multi-line content", () => {
         "@slide({1 @br() 2}, side=post)",
         "@adjust(@slide(1), dx=2px, dy=3px)",
     ]) {
-        const result = compileValid(source);
-        assert(result.layout.bounds.w > 0 && result.layout.bounds.h > 0, source);
-        assert(!renderLayoutPagesToSvg(result.layout).join("").includes("NaN"), "finite SVG geometry");
+        const { layout } = compileValid(source);
+        assert(layout.bounds.w > 0 && layout.bounds.h > 0, source);
+        assert(!renderLayoutPagesToSvg(layout).join("").includes("NaN"), "finite SVG geometry");
     }
-    const once = compileValid("1 @slide(2) 3");
-    const twice = compileValid("1 @slide(@slide(2)) 3");
-    deepStrictEqual(twice.layout.hosts.map(node => node.box), once.layout.hosts.map(node => node.box));
+    const boxes = (source: string) => compileValid(source).layout.hosts.map(host => host.box);
+    deepStrictEqual(boxes("1 @slide(@slide(2)) 3"), boxes("1 @slide(2) 3"));
 });
 
 test("slide scales with the host font and validates arguments", () => {
     const width = (size: number) => compileValid(`@set(fontsize=${size}) @slide(1)`).layout.attachments[0].regions[0].w;
-    assert(nearly(width(40), width(20) * 2), "arrow scales with font");
+    assertNear(width(40), width(20) * 2, "arrow scales with font");
     expectCompileError("@slide(1, side=bad)", "E_SLIDE_SIDE");
     expectCompileError("@slide(1, direction=bad)", "E_SLIDE_DIRECTION");
     expectCompileError("@slide({})", "E_SLIDE_CONTENT");

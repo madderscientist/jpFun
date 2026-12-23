@@ -1,63 +1,56 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
-import { layoutDocument } from "../src/layout/engine.js";
 import type { LoweringAttachment } from "../src/lowering/types.js";
-import { compilePlayback } from "../src/playback/compile.js";
 import type { PlaybackFlow } from "../src/playback/types.js";
 import { renderLayoutPagesToSvg } from "../src/render/svg.js";
 import {
-    assert,
-    attachmentCommands,
-    compileValid,
-    expectCompileError,
-    layoutContext,
-    lower,
-    parse,
-    playedNotes,
+    assert, attachmentCommands, axisY, compileValid, expectCompileError, expectStableLayout, lower, notesOf,
+    parse, pitchesOf,
 } from "./helpers.js";
 
 function played(source: string) {
-    return playedNotes(compilePlayback(compileValid(source).lowering));
+    return notesOf(compileValid(source).lowering);
+}
+
+function slashes(source: string) {
+    const { layout } = compileValid(source);
+    const path = attachmentCommands(layout.attachments[0]).find(command => command.kind === "path");
+    assert(path, source);
+    const [move, line] = path.commands;
+    assert(move.op === "M" && line.op === "L", "first slash segment");
+    return { layout, commands: path.commands, move, line };
 }
 
 test("单音震音在右下角绘制 1..3 条平行斜杠并预留水平空间", () => {
     for (const n of [1, 2, 3]) {
-        const { layout } = compileValid(`1 @tremolo(5, n=${n}) 3`);
-        const host = layout.hosts[1];
-        const next = layout.hosts[2];
-        const path = attachmentCommands(layout.attachments[0]).find(item => item.kind === "path");
-        assert(path?.kind === "path", "tremolo paints a path");
-        strictEqual(path.commands.length, n * 2);
+        const { layout, commands } = slashes(`1 @tremolo(5, n=${n}) 3`);
+        const [, host, next] = layout.hosts;
+        strictEqual(commands.length, n * 2);
         for (let i = 0; i < n; i++) {
-            const move = path.commands[i * 2];
-            const line = path.commands[i * 2 + 1];
+            const move = commands[i * 2];
+            const line = commands[i * 2 + 1];
             assert(move.op === "M" && line.op === "L", "each slash is M..L");
             assert(line.x > move.x && line.y < move.y, "slashes slant upward to the right");
             assert(move.x > host.box.x + host.box.w && line.x < next.box.x, "slashes sit in reserved space on the right");
-            assert((move.y + line.y) / 2 > host.box.y + host.box.visualAxis, "single-note slashes sit at the lower-right");
+            assert((move.y + line.y) / 2 > axisY(host), "single-note slashes sit at the lower-right");
         }
     }
 
-    const withDash = compileValid("@tremolo({5 - -}) 3").layout;
-    const [, , lastDash, afterDash] = withDash.hosts;
-    const dashSlash = attachmentCommands(withDash.attachments[0]).find(item => item.kind === "path");
-    assert(dashSlash?.kind === "path" && dashSlash.commands[0].op === "M" && dashSlash.commands[1].op === "L"
-        && dashSlash.commands[0].x > lastDash.box.x + lastDash.box.w && dashSlash.commands[1].x < afterDash.box.x,
-    "sustained single-note tremolo places slashes after the final dash");
+    const { layout, move, line } = slashes("@tremolo({5 - -}) 3");
+    const [, , lastDash, afterDash] = layout.hosts;
+    assert(move.x > lastDash.box.x + lastDash.box.w && line.x < afterDash.box.x,
+        "sustained single-note tremolo places slashes after the final dash");
 });
 
 test("双音震音在两组音符或和弦之间居中绘制斜杠并保留自动连梁", () => {
-    const chordPair = compileValid("@meter(2, 4) @tremolo({#5,^7, 2^4}) | @tremolo({#5,/^7,/ 2/^4/}) @tremolo({#5,^7, 2^4})/").layout;
-    const [, first, second] = chordPair.hosts;
-    const path = attachmentCommands(chordPair.attachments[0]).find(item => item.kind === "path");
-    assert(path?.kind === "path" && path.commands.length === 6, "default n=3 draws 3 slashes");
-    const [m0, l0] = path.commands;
-    assert(m0.op === "M" && l0.op === "L", "first slash segment");
-    assert(m0.x > first.box.x + first.box.w && l0.x < second.box.x,
+    const { layout, commands, move, line } = slashes("@meter(2, 4) @tremolo({#5,^7, 2^4}) | @tremolo({#5,/^7,/ 2/^4/}) @tremolo({#5,^7, 2^4})/");
+    const [, first, second] = layout.hosts;
+    strictEqual(commands.length, 6, "default n=3 draws 3 slashes");
+    assert(move.x > first.box.x + first.box.w && line.x < second.box.x,
         "two-note tremolo slashes sit between the two chord columns");
 
     // 后两个八分双音震音应各自生成一条自动连梁（共 3 个 tremolo + 2 条 beam）
-    strictEqual(chordPair.attachments.length, 5);
+    strictEqual(layout.attachments.length, 5);
 });
 
 test("单音震音按 1/2^n 四分音符细分并在延音与连音上持续生效", () => {
@@ -88,10 +81,9 @@ test("单音震音按 1/2^n 四分音符细分并在延音与连音上持续生�
 
     // 两端均有单音震音：各自独立展开，仅在边界处合并相邻同音子音
     const bothTied = played("@tremolo(5@a, n=1) @tremolo(5@b, n=1) @tie(a, b)");
-    strictEqual(bothTied.length, 3);
-    assert(bothTied[0].start.equals(0) && bothTied[0].end.equals(1, 2), "first subnote of first tremolo");
-    assert(bothTied[1].start.equals(1, 2) && bothTied[1].end.equals(3, 2), "boundary subnotes merge across tie");
-    assert(bothTied[2].start.equals(3, 2) && bothTied[2].end.equals(2), "last subnote of second tremolo");
+    deepStrictEqual(bothTied.map(note => [note.start.toString(), note.end.toString()]), [
+        ["0", "1/2"], ["1/2", "3/2"], ["3/2", "2"],
+    ]);
 
     // 与 $staccato、$accent 组合
     const staccatoTremolo = played("@tremolo(5 ^ $staccato ^ $accent, n=2)");
@@ -149,14 +141,10 @@ test("tremolo 支持局部子域、外框、微调、延长记号与重复布局
         const result = compileValid(source);
         assert(result.layout.bounds.w > 0 && result.layout.bounds.h > 0, source);
         assert(!renderLayoutPagesToSvg(result.layout).join("").includes("NaN"), source);
-        assert(playedNotes(compilePlayback(result.lowering)).length >= 2, source);
+        assert(notesOf(result.lowering).length >= 2, source);
     }
 
-    const lowered = lower("@tremolo({1 2}, n=2)");
-    const firstLayout = layoutDocument(lowered, layoutContext);
-    const secondLayout = layoutDocument(lowered, layoutContext);
-    deepStrictEqual(attachmentCommands(secondLayout.attachments[0]), attachmentCommands(firstLayout.attachments[0]));
-    deepStrictEqual(secondLayout.hosts.map(n => n.box), firstLayout.hosts.map(n => n.box));
+    expectStableLayout("@tremolo({1 2}, n=2)");
 
     // 同一份 lowering 在控制流中途截断后再完整重编译，不应残留跨次状态
     let stopAtSecond = true;
@@ -166,11 +154,11 @@ test("tremolo 支持局部子域、外框、微调、延长记号与重复布局
             run: cursor => stopAtSecond && cursor.column === 1 ? { kind: "stop" } : undefined,
         }),
     } as LoweringAttachment & PlaybackFlow);
-    const interrupted = playedNotes(compilePlayback(reusable));
+    const interrupted = notesOf(reusable);
     strictEqual(interrupted.length, 1);
     assert(interrupted[0].start.equals(0) && interrupted[0].end.equals(1), "unpaired first note plays normally");
     stopAtSecond = false;
-    deepStrictEqual(playedNotes(compilePlayback(reusable)).map(note => note.midi), [60, 62, 60, 62]);
+    deepStrictEqual(pitchesOf(reusable), [60, 62, 60, 62]);
 });
 
 test("tremolo 斜杠数可按位置传入，并校验斜杠数与内容合法性", () => {
