@@ -59,6 +59,36 @@ test("控制事件默认独占一列，不吞掉并行轨的同时刻音符", ()
     assert(tempoMark.box.x < upperNote.box.x, "a control event sorts left of the notes at the same time");
 });
 
+const curves = '1@a ^ $p 2 3 ^ $edit 4 5@b 6 @dyn(a,b,32) @tempoCurve(a,b,"",-40)';
+
+test("onPlaybackState 读取渐变中的力度，加 10 后只截断力度曲线", () => {
+    const { notes } = playWithStateEdit(curves, state => {
+        deepStrictEqual(state.velocity, 65);
+        state.velocity += 10;
+    });
+    deepStrictEqual(notes.map(note => [note.velocity, note.bpm]), [
+        [49, 120], [57, 110], [75, 100], [75, 90], [75, 80], [75, 80],
+    ]);
+});
+
+test("onPlaybackState 写回瞬时 BPM 只截断速度曲线", () => {
+    const { notes } = playWithStateEdit(curves, state => {
+        deepStrictEqual(state.bpm, 100);
+        state.bpm = state.bpm;
+    });
+    deepStrictEqual(notes.map(note => [note.velocity, note.bpm]), [
+        [49, 120], [57, 110], [65, 100], [73, 100], [81, 100], [81, 100],
+    ]);
+});
+
+test("状态回调读取的斜率已计入区间内的整小节休止", () => {
+    const source = '@meter(2,4) 1@a $edit 2 | @rest(2) | 3@b 4 | @tempoCurve(b,a,"",-60)';
+    playWithStateEdit(source, state => {
+        deepStrictEqual(state.time, new Fraction(1));
+        deepStrictEqual(state.bpm, 110);
+    });
+});
+
 test("子轨继承分叉处的力度和音色，主轨同拍改写仅影响自身，子轨改速影响全谱", () => {
     const source = "@program(10) 1@a ^ $p 2 @stack({@program(20) 3 ^ $f 4@b}, {5 ^ $edit 6}) 7 @dyn(a,b,24)";
     const { notes, programs } = playWithStateEdit(source, state => {

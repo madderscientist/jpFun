@@ -28,6 +28,16 @@ test("playback 从已固化 lowering 生成音符与速度计划", () => {
     assert(nearly(scoreTimeToSeconds(plan, 2), 4 / 3), "谱面位置应可换算为秒数，供点击谱面起播");
 });
 
+test("跨节点的变速、力度和移调随附件一起移除", () => {
+    const score = lower(`1@a 2 3@b 4@c
+        @tempoCurve(a,b,"",-20) @tempoCurve(b,c,"rit.",-10)
+        @dyn(a,b,20) @dyn(b,c,10) @ottava(a,b) @ottava(b,c)`);
+    const notes = () => playedNotes(compilePlayback(score)).map(({ bpm, velocity, midi }) => [bpm, velocity, midi]);
+    deepStrictEqual(notes(), [[120, 80, 72], [110, 90, 74], [100, 100, 88], [90, 110, 77]]);
+    score.attachments.length = 0;
+    deepStrictEqual(notes(), [[120, 80, 60], [120, 80, 62], [120, 80, 64], [120, 80, 65]]);
+});
+
 test("9/X 发布固定打击音并自然支持增时线", () => {
     for (const source of ["9- - 1", "X - - 1", "@note(X) - - 1"]) {
         const plan = compilePlayback(lower(source));

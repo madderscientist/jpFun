@@ -30,6 +30,7 @@ export * from "./functions/slide/index.js";
 export * from "./functions/stack/index.js";
 export * from "./functions/symbol/index.js";
 export * from "./functions/tempo/index.js";
+export * from "./functions/tempoCurve/index.js";
 export * from "./functions/text/index.js";
 export { TieNode } from "./functions/tie/index.js";
 export * from "./functions/tremolo/index.js";

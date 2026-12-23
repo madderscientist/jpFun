@@ -1,6 +1,6 @@
 ---
-title: 力度/渐强/渐弱
-description: 用力度符号设置强弱，用 dyn 函数写渐强与渐弱
+title: 力度与速度变化
+description: 用力度符号设置强弱，用 dyn 写渐强渐弱，用 tempoCurve 写渐慢渐快
 sidebar:
   order: 10
 ---
@@ -81,3 +81,24 @@ export const dynamicsExample = `% 打标签的时候注意后面加一个空格�
 休止期间力度也会变化。例如 `0@a 0@b 1 @dyn(a,b,24)` 从默认力度 `80` 渐强到 `104`，第一个发声的音符 `1` 就以 `104` 起音。整小节休止 `@rest` 也遵循这条规则。
 
 关于 `@dyn` 和 `@tie` 的重叠问题，请参考 [反复与播放:跳房子与连音线等重叠问题](../repeat/#跳房子与连音线等重叠问题)。
+
+## 渐慢、渐快与速度曲线
+
+用 `@tempoCurve(from, to, text, ...deltas)` 连接同一音轨上两个不同时刻的标签。文字后自动绘制虚线，续行给文字加上括号。所有声部一起变速。
+
+export const tempoCurveExample = `@tempo(120) 1 2 3@a 4 | 5 6 7 1' | @br()
+2' 1' 7 6 | 5@b 4 3 2 |||
+@tempoCurve(a, b, "rit.", -5, -20)`;
+
+<ScoreExample title="跨行渐慢" source={tempoCurveExample} />
+
+从 `a` 起音时的 120 BPM 开始，前半段渐慢到 115，后半段渐慢到 100，在 `b` 起音时达到目标，之后保持 100 BPM。每个数字都是相对起速的 BPM 偏移量。多个控制点按记谱时值等距分布，相邻两点间的 BPM 线性变化。新的 `@tempo` 从所在位置接管速度，即使写入的速度恰好等于当时的速度，也会结束渐变。
+
+| 写法 | 效果 |
+| --- | --- |
+| `@tempoCurve(a, b, "rit.")` | 渐慢 20 BPM |
+| `@tempoCurve(a, b, "渐快", 15)` | 渐快 15 BPM |
+| `@tempoCurve(a, b, "rit.", 0)` | 只绘制文字和虚线 |
+| `@tempoCurve(a, b, "", -10, 0)` | 只改变播放，先减速 10 BPM 再回到起速 |
+
+省略数字时，`rit.`、`ritardando`、`rall.`、`rallentando`、渐慢默认减 20 BPM，`accel.`、`accelerando`、`string.`、`stringendo`、渐快默认加 20 BPM。`poco rit.`、`poco accel.` 和稍渐慢、稍渐快变化 10 BPM，`molto rit.`、`molto accel.` 变化 40 BPM。其他文字只绘制。

@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compileScore, compilePlayback, lowerScore } from "../../../packages/jpfun/src/index.ts";
+import { compileScore, compilePlayback, lowerScore, performanceTimeToSeconds } from "../../../packages/jpfun/src/index.ts";
 import { loadTinySynth, TinySynthPlayer } from "../tiny-synth.ts";
 import { createMidiBlob } from "../midi-export.ts";
 import { createPlaybackController } from "../playback.ts";
 
 class MidiEventStub {
     constructor(event) { Object.assign(this, event); }
-    static tempo(ticks, bpm) { return { ticks, code: 0xff51, value: [bpm] }; }
+    static tempo(ticks, bpm) {
+        const microseconds = Math.round(60_000_000 / bpm);
+        return { ticks, code: 0xff51, value: MidiTrackStub.number_hex(microseconds, 3) };
+    }
     static time_signature(ticks, numerator, denominator) {
         return { ticks, code: 0xff58, value: [numerator, denominator] };
     }
@@ -243,6 +246,37 @@ async function exportedTracks(plan, settings = settingsFor(plan)) {
     assert.equal(blob.type, "audio/midi");
     return [...MidiTrackStub.exported];
 }
+
+test("MIDI samples tempo at integer ticks, retaining meter changes and trailing rests", async () => {
+    const plan = planOf('@tuplet({1 2@a 3 4 5 6 7},4) @meter(3,4) 0 0@b 0 @tempoCurve(a,b,"",-60)');
+    const [conductor, notes] = await exportedTracks(plan);
+    assert.ok([...conductor.events, ...notes.events].every(event => Number.isInteger(event.ticks)));
+    assert.ok(conductor.events.every((event, i) => i === 0 || event.ticks >= conductor.events[i - 1].ticks));
+    const signatures = conductor.events.filter(event => event.code === 0xff58);
+    assert.deepEqual(signatures.map(event => [event.ticks, event.value]), [[0, [4, 4]], [4 * 480, [3, 4]]]);
+    const tail = conductor.events.find(event => event.code === 0xff01);
+    assert.equal(tail.ticks, 7 * 480);
+    const tempos = conductor.events.filter(event => event.code === 0xff51);
+    assert.equal(tempos.length, 73); // 71 个变速步，首尾各一段恒速
+    assert.equal(tempos[0].ticks, 0);
+    assert.equal(tempos[1].ticks, Math.round(4 / 7 * 480));
+    assert.equal(tempos.at(-1).ticks, 5 * 480);
+    let seconds = 0;
+    for (const [i, event] of tempos.entries()) {
+        const end = tempos[i + 1]?.ticks ?? tail.ticks;
+        assert.ok(end > event.ticks);
+        const microseconds = event.value.reduce((value, byte) => value * 256 + byte, 0);
+        seconds += (end - event.ticks) / 480 * microseconds / 1_000_000;
+        // 每 QN 的速度量化误差至多半微秒
+        assert.ok(Math.abs(seconds - performanceTimeToSeconds(plan.tempoMap, end / 480)) <= end / 480 * 0.5e-6);
+    }
+    assert.ok(Math.abs(seconds - plan.durationSeconds) <= 7 * 0.5e-6);
+});
+
+test("MIDI rejects an unencodable tempo step even when both boundary snapshots are valid", async () => {
+    const plan = planOf('1@a - - - @tempo(120) 2@b @tempoCurve(a,b,"",-119)');
+    await assert.rejects(exportedTracks(plan), /MIDI 无法表示速度/);
+});
 
 test("MIDI keeps sub-tick notes paired inside the exported duration", async () => {
     for (const [source, end] of [["@div(1,10)", 1], ["0/ @div(9,10)", 240]]) {

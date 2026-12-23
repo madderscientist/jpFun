@@ -28,6 +28,7 @@ import { SetNode } from "./set/index.js";
 import { FunFunction } from "./fun/index.js";
 import { IfFunction } from "./if/index.js";
 import { TempoNode } from "./tempo/index.js";
+import { TempoCurveNode } from "./tempoCurve/index.js";
 import { TextNode } from "./text/index.js";
 import { TremoloNode } from "./tremolo/index.js";
 import { VoltaNode } from "./volta/index.js";
@@ -46,7 +47,7 @@ export const defaultFunctions: readonly BuiltinFunction[] = Object.freeze([
     UpNode, DownNode,
     ArpeggioNode,
     GraceNode, SlideNode,  // 倚音与滑入滑出
-    TieNode, BeamNode, GlissNode, DynNode,
+    TieNode, BeamNode, GlissNode, DynNode, TempoCurveNode,
     BoxNode, VoltaNode, OttavaNode,
     AdjustNode,   // 手工微调
     SetNode, KeyNode, MeterNode, TempoNode, ProgramNode,    // 设置
