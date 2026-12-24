@@ -61,15 +61,19 @@ Lowering 回答三个问题：**事件何时开始、持续多久、属于哪条
 | 并行展开，或把成员折叠成一个宿主 | 声明 `parallel` 分轨策略，或自行展开并隔离内层分组 | [`stack`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/stack/index.ts)、`voices`、`grace` |
 | 建立关系或读取最终时间流 | `addAttachment` 登记关系；只有依赖最终时序才用 `deferFinalize` | `tie`、`meter` |
 | 按记谱列处理音高、时值或折叠成员 | 实现 `onTimeState(state)` | `note`、`meter`、`up`、`grace`、`rest` |
-| 登记跨节点的演奏状态编辑 | 用 `ctx.addAttachment` 登记带 `playbackSetup` 的附件，在编译播放计划时执行 | `dyn`、`ottava` |
+| 登记跨节点的演奏状态编辑 | 用 `ctx.addAttachment` 登记带 `playbackSetup` 的附件，在编译播放计划时执行 | `dyn`、`tempoCurve`、`ottava` |
 
-关系函数用 `ctx.getTemporalNodes(ast)` 查询标签对应的事件，自行决定如何选取宿主和判断跨度。例如 `@ottava(a,a)` 覆盖一个音符。
+关系函数用 `ctx.getTemporalNodes(ast)` 查询标签对应的事件，自行决定如何选取宿主和判断跨度。例如 `@ottava(a,a)` 覆盖一个音符，`@tempoCurve` 则要等倚音借时确定后，按两个端点的最终起点判断方向和跨度。
 
 `onTimeState` 接收 `TimeState`。`state.meter` 是当前小节时长，`state.keySignature` 是调性，`state.accidentals` 按 `track.voiceRoot` 保存小节内的变音记忆，在每列结束时结算。复合节点按读谱顺序调用 `state.visit(member)`，并按需传递成员返回的插入时长。
 
-以 `@div({1 2}) 3` 为例：进入 `div` 时开启分组，在 `onTemporal` 里把两个音各缩短为半拍；离开时关闭分组。因为分组在游标推进**之前**修改 `T`，后面的 `3` 自然从 `t = 1 QN` 开始。`@tuplet` 则在 `loweringExit` 统一缩放，必须同时更新成员的 `t/T` 和结束游标 `timeOffset`。
+`@div({1 2}) 3` 中，`onTemporal` 在游标推进前把前两个音的时值减半，`3` 从 `t = 1 QN` 开始。`@tuplet` 在 `loweringExit` 同步缩放 `t`、`T` 和结束游标 `timeOffset`。
 
-分组通过 `beginLoweringGroup` / `endLoweringGroup` 成对开关，由内到外接收事件。若外层还要包住内层附件，先结束自己的分组，再用 `addAttachment` 发布自己；折叠函数可用 `isolateFromLoweringGroups`，让外层只观察最终宿主。
+分组通过 `beginLoweringGroup` / `endLoweringGroup` 成对开关，由内到外接收事件。容器先结束自己的分组，再用 `addAttachment` 登记附件。
+
+`isolateFromLoweringGroups(run, expose?)` 让外层只观察宿主事件，默认也隔离附件。`expose(attachment)` 返回一组事件时，覆盖全部事件的外层分组也会收到同一附件。返回 `undefined` 则止于当前作用域。
+
+`@grace` 用 `div` 为可见且有时值的成员加一层减时。`beam` 分声部连梁，跳过显式梁已占用的端点。可见的零时值标记只截断本声部的自动梁。
 
 播放编译按记谱位置调用 `onPlaybackState(state)`，处理速度、拍号、力度、音色和移调。[读写演奏状态](../playback/#读写演奏状态) · [跨节点规划](../playback/#跨节点规划)
 

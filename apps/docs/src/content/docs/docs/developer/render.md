@@ -63,11 +63,11 @@ Canvas 对应的入口是 `renderLayoutPagesToCanvas`。调用方准备每页的
 数字音符默认按字符 `0` 的宽度居中绘制，SVG 使用 `text-anchor="middle"`，Canvas 使用 `textAlign="center"`。后端不依赖解析器实例，只消费 `compileScore` 返回的 `layout`。
 
 ## 图形与文本测量
-文本和固定图形分别处理。数字音符、休止符、歌词、声部名以及 `@text` 都通过 `drawText` 绘制，其中数字音符和休止符按字符 `0` 的宽度居中显示。
+数字音符、歌词、声部名和 `@text` 都通过 `drawText` 绘制。整小节休止 `@rest` 按实际小节数测量上方的数字。
 
 文本尺寸由 `TextMeasurer` 提供，包括宽、高和 baseline。默认实现的结果是确定的，不依赖运行环境中的字体测量。
 
-需要匹配宿主字体的真实宽度时，传入 `CanvasTextMeasurer`。具体函数在解析期固化 font/fontSize，在测量和绘制中使用相同 TextStyle；Canvas 测量和绘制共用字体字符串生成规则。默认数字字体可由 `numberfont` 覆盖，普通文字使用 font 类别设置。
+解析时确定字体和基准字号，排版时用 `sizeOf(node)` 取得应用轨道倍率后的字号。测量和绘制共用同一份 `TextStyle`。数字字体用 `numberfont` 设置，普通文字用 `font`。需要宿主字体的真实宽度时，传入 `CanvasTextMeasurer`。
 
 Web 字体由宿主通过 CSS/FontFace 加载，不由 jpFun 下载。下面假设宿主已经声明了 ScoreText 字体，并复用同一个测量器：
 
@@ -110,7 +110,7 @@ kind 的来源：
 | --- | --- |
 | 时值对象（叶子） | `note`、`rest`、`dash`、`bar`、`meter`、`key`、`tempo`、`text`、`symbol`、`voice` |
 | 时值对象（容器） | `up`、`down`、`grace`、`arp` |
-| attachment | `tie`、`beam`、`box`、`dyn`、`gliss`、`ottava`、`slide`、`tremolo`、`tuplet`、`volta`、`voices`、`lyrics`、`bar-number`、`page-number` |
+| attachment | `tie`、`beam`、`box`、`dyn`、`gliss`、`ottava`、`slide`、`tempoCurve`、`tremolo`、`tuplet`、`volta`、`voices`、`lyrics`、`bar-number`、`page-number` |
 
 叶子对象和 attachment 的 kind 各对应一种图形；容器 kind 的组包含成员的组，以及容器自己画的图形。`up`、`down` 组里是各成员的组；`grace` 组里依次是宿主、倚音和钩线；`arp` 组里是波浪线和宿主。例如 `2>1` 输出为：
 

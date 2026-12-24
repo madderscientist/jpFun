@@ -206,7 +206,7 @@ for (const event of plan.events) {
 
 `flowEnd` 是演奏路线终点，`performanceDuration` 是含休止与余音的总时值，两者都用 QN 表示。`durationSeconds` 是总秒数。`tracks` 只包含实际发声的轨道。播放器可用 `secondsToScoreTime(plan, seconds)` 显示谱面进度。Fine 后若有余音，播放进度停在路线终点。点击谱面时，`scoreTimeToSeconds(plan, qn)` 定位到最早演奏的一遍。
 
-应用负责音频设备、实时调度和 MIDI 字节编码。检查 `score.diagnostics` 中的谱面诊断，并合并 `plan.diagnostics` 中的演奏诊断。阻止编译的问题会抛出带源码位置的诊断，其 `diagnostics` 保留本阶段中断前的诊断。
+应用负责音频设备、实时调度和 MIDI 字节编码。检查 `score.diagnostics` 中的谱面诊断，并合并 `plan.diagnostics` 中的演奏诊断（包括速度曲线重叠等警告）。阻止编译的问题会抛出带源码位置的诊断，其 `diagnostics` 保留本阶段中断前的诊断。
 
 异常庞大的反复结构可以通过 `{ maxFlowSteps }` 显式提高默认的 65,536 列访问预算；超过预算会抛出错误，而不会返回截断的计划。时间映射、区间协议与事件结构见[播放](../playback/)，浏览器中的计划缓存和设备适配见[编辑器集成](../editor/)。
 

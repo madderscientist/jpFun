@@ -66,9 +66,9 @@ NoteOn(at, noteId, track, midi, velocity, sourceSpans, percussion?)
 
 普通 NoteOn 的 `midi` 是计入本轨偏移后的实际音高，`percussion: true` 时则表示打击键号。MIDI 适配器负责取整并限制到目标设备接受的范围。
 
-编译期音段及展开后的子音引用与布局相同的 Track 对象。`lowering.tracks` 完整描述视觉拓扑，可以包含 head 槽位、只含休止符的声部等无发声轨。
+音段和展开后的子音与布局共用 `Track` 对象。`lowering.tracks` 按首次承载事件的顺序列出轨道，包括谱头槽位、纯休止声部等无声轨。
 
-声音展开并完成同音配对后，Playback 按 `lowering.tracks` 的稳定顺序筛选轨道，只保留实际发声的 Track。输出的 `tracks` 从 0 开始连续编号，生成事件时用该数组的索引填写 `events[].track`。head 等纯布局轨、只含休止符的轨和被控制流完全跳过的轨都不占播放通道。
+同音配对后，`plan.tracks` 按此顺序只保留实际发声的轨道。音符和音色事件的 `track` 是该数组中从 0 开始的索引。
 
 ## 编译流程
 
@@ -134,11 +134,11 @@ console.log(plan.score.stateAt(new Fraction(2)).velocity); // 75
 
 ## 跨节点规划
 
-跨节点的函数用 `ctx.addAttachment` 登记带 `playbackSetup` 的附件。每次编译播放计划时，引擎按附件顺序调用 `playbackSetup(result, time)`，同一个函数引用只执行一次。所有 `@dyn` 附件共用一个函数来处理全谱渐变。`@ottava` 的各实例用箭头函数访问自己的端点。
+跨节点的函数用 `ctx.addAttachment` 登记带 `playbackSetup` 的附件。每次编译播放计划时，引擎按附件顺序调用 `playbackSetup(result, time)`，同一个函数引用只执行一次。所有 `@dyn` 附件共用一个函数来处理全谱渐变。`@ottava` 和 `@tempoCurve` 各实例用箭头函数访问自己的端点。空文字的 `@tempoCurve` 只提供播放能力。
 
 回调从 `result` 读取最终的节点位置，用 `time.edit(anchor, apply, span?)` 安排编辑。到达锚点时，`apply` 与节点的 `onPlaybackState` 一样接收该位置的 `PlaybackState`。移除附件后，下一次编译就会去掉它安排的编辑。
 
-- 节点锚点紧随该节点的 `onPlaybackState` 执行，使用节点所在的发声音轨。
+- 节点锚点使用 `node.rootHost.track`。引擎先执行 `onPlaybackState` 并取样该节点的起音力度，再执行挂在该节点上的编辑。
 - `Fraction` 锚点指定绝对记谱位置，在同刻所有节点之后执行，默认使用根轨。可传入 `span` 定位诊断。
 
 同一锚点的编辑按登记顺序执行。下例在首音起奏一拍后给该轨换音色。对于 `1 - 2`，换音色的时刻落在延音期间。
@@ -236,7 +236,7 @@ for (let i = first; i < emitter.spans.length; i++) {
 
 ### 在谱面上编辑速度
 
-`@tempo(90)` 在 `onPlaybackState` 中写入 `state.bpm = 90`。[跨节点规划](#跨节点规划)
+`@tempo(90)` 在 `onPlaybackState` 中写入 `state.bpm = 90`。`@tempoCurve` 在播放编译时按起点的 `t` 登记编辑，同刻定速生效后读取 `state.bpm`，再用 `state.stateAt(at).bpm` 依次写入各段和末速。[跨节点规划](#跨节点规划)
 
 每次写入都从该处替换已安排的速度变化，同值写回也会截断渐变。后续独立登记的编辑仍按各自起点执行。下例从当前节点的起点开始，用两拍把速度降到一半，之后保持末速。
 
@@ -260,6 +260,10 @@ class SlowDown extends TemporalNodeBase {
 `Clock` 是纯函数 `(qn: number) => { seconds: number, bpm: number }`。`qn` 从段首计起，允许重复、乱序求值。瞬时 BPM 必须是有限正数。累计秒数从 0 开始，连续且严格递增，在平滑区间内满足 `dSeconds/dQN = 60 / bpm`。
 
 `plan.score.timeline().bpm` 的 `TempoPoint` 保存记谱起点、速度值或时钟、源码位置和后续折点标记。读取 `state.seconds` 时，`time.ts` 按需计算谱面累计秒数，后续查询复用计算结果，直到速度改写。生成 `plan.tempoMap` 时，同一套分段积分按演奏路线和倍率累计各边界的实际秒数。
+
+`@tempoCurve` 按记谱时值等分区间，自行计算各段的线性插值和积分。起速为 `b`，斜率为 `m` 时，经过 `q` 拍的耗时是 `60 * Math.log1p(m * q / b) / m`。零斜率用恒速 `b`，耗时为 `60 * q / b`。
+
+Lowering 校验 `@tempoCurve` 的端点和跨度。播放编译时，`@tempoCurve` 从 `state.timeline.bpm` 判断重叠。若起点落在函数段内，或下一折点的 `continuation` 表示它属于同一次编辑，前一条曲线仍在进行。重叠或控制点无效时保留可见标记，`plan.diagnostics` 中会出现 `W_TEMPO_CURVE_OVERLAP` 或 `W_TEMPO_CURVE_INVALID`。每条曲线在本轮播放编译中最多警告一次。
 
 读取 `state.clock` 可保存当前的时钟快照。它从当前位置重新计时，保留已经写入的后续折点。下面的编辑将原曲线速度减半，耗时相应加倍。
 
@@ -349,7 +353,7 @@ accent 原地修改 velocity；ornament 返回多个子音段，下一层 transf
 
 声音展开必须保持原音段最早起点，每个子音位于原区间内且时值为正；断奏等奏法可提前结束子音，但不能改变已确定的结构边界与速度效果范围。
 
-具体函数决定匹配规则和发声算法。编译器通过音段、连接、时钟和声音变换协议组合这些规则。
+具体函数决定匹配规则、速度曲线和发声算法。编译器通过音段、连接、时钟和声音变换协议组合这些规则。
 
 ## 协议诊断
 
@@ -366,7 +370,7 @@ accent 原地修改 velocity；ornament 返回多个子音段，下一层 transf
 | `E_PLAYBACK_TRANSFORM_TARGET` | `emitter.transform` 的目标不属于当前计划已发布的有声音段 |
 | `E_PLAYBACK_TRANSFORM_RANGE` | 声音展开越界、移动起点、生成非正时值子音或返回空结果 |
 
-函数还可以向上下文的 `diagnostics` 添加可恢复问题。增时线找不到可接续区间时添加 `W_PLAYBACK_SUSTAIN_WITHOUT_TARGET`。这些警告随本轮的 `plan.diagnostics` 返回，应用将它们与编译、排版诊断一起展示。
+函数还可以向上下文的 `diagnostics` 添加可恢复问题。例如 `@tempoCurve` 遇到重叠的速度曲线时，会向 `time.diagnostics` 添加 `W_TEMPO_CURVE_OVERLAP`，保留图形。增时线找不到可接续区间时添加 `W_PLAYBACK_SUSTAIN_WITHOUT_TARGET`。这些警告随本轮的 `plan.diagnostics` 返回，应用将它们与编译、排版诊断一起展示。
 
 ## 各函数的播放行为
 
