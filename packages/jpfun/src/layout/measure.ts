@@ -114,7 +114,8 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
      * 端点都在块内的附件，正文认领其余全部
      */
     function prepareDomain(spec: AttachmentDomain, declared: readonly LoweringAttachment[] = NONE) {
-        const { lines, root, block } = spec;
+        const { lines, block } = spec;
+        const root = rowOf(spec.root);
         const owner = block?.node;
         /** 按谱面行号查本域的行：子域的是稀疏的，遍历只走 lines。本域主体都已准备，弹簧参数先补齐，读集与横向准备看到的都是完整的 */
         const views: LineView[] = [];
@@ -129,10 +130,12 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
         let current: Fragment | undefined;
         /** 重测时锚的代表位移：范围查询与视觉轴加上它，横向区间减去它；初测时为 undefined */
         let lift: LayoutPoint | undefined;
-        /** 块内是折入复合体、轨又在私有树上的节点，含不可见的控制事件；折入复合体却在外层轨上的（如倚音的宿主）不算 */
+        /** 同一复合体可有多个块，按直接成员所在的块认领附件，私有轨上的控制事件也随块走 */
         const contains = (node: TemporalNodeBase) => {
             if (!laneOf(node.track)) return false;
-            for (let host = node.foldedInto; host; host = host.foldedInto) if (host === owner) return true;
+            for (let child = node; child.foldedInto; child = child.foldedInto) {
+                if (child.foldedInto === owner) return !child.visual || lines[0].columnOf(child) >= 0;
+            }
             return false;
         };
         const viewOf = (line: number) => {

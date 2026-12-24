@@ -252,6 +252,23 @@ test("主体准备完才能读：子域里还没准备的兄弟、正在准备�
     ok(width > 0);
 });
 
+test("合轨后同一复合体的各子域分别认领自己的框", () => {
+    const layout = arrange("1 & @grace(@box(2), @box(3), side=post)", () => ({
+        sameRow: () => true,
+        host: node => node instanceof GraceTemporal ? {
+            prepareLayout(host, context) {
+                const main = context.layoutSubdomain(node, [[context.hostOf(node.host)]], node.track, []);
+                const grace = node.layoutGraces(context);
+                host.members = [{ host: main, x: 0, y: 0 }, { host: grace, x: main.box.w, y: 0 }];
+                Object.assign(host.box, main.box, { w: main.box.w + grace.box.w });
+            },
+        } : undefined,
+    }));
+    const [left, right] = regionsOf(layout, "box");
+    assertNear(left.x + left.w, right.x);
+    assertNear(axisY(layout.hosts[0]), axisY(layout.hosts[1]));
+});
+
 test("端点重复的附件只为端点预留一次", () => {
     const { lowering } = lowerScore("1 2");
     const [first, second] = lowering.columns.flat().filter(node => node.kind === "note");
