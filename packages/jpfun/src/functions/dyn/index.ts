@@ -143,7 +143,7 @@ export class DynNode extends ASTFunctionNode {
     readonly dv: number;
     readonly size: number;
 
-    override loweringEnter(ctx: LoweringContext) {
+    override loweringEnter(ctx: LoweringContext, track: Track) {
         const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
         const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
         if (!from?.visual || !to?.visual) {
@@ -155,7 +155,7 @@ export class DynNode extends ASTFunctionNode {
         }
         // 此时的先后已可信（插入偏移只推后后续列）；同刻端点留到时间固化后再判断
         const order = from.t.compare(to.t);
-        const attachment = order > 0 ? new DynAttachment(this, to, from) : new DynAttachment(this, from, to);
+        const attachment = order > 0 ? new DynAttachment(this, track, to, from) : new DynAttachment(this, track, from, to);
         ctx.addAttachment(attachment);
         if (order === 0) ctx.deferFinalize(() => attachment.orient());
         return [];
@@ -202,6 +202,7 @@ class DynAttachment implements LayoutAttachment {
 
     constructor(
         private readonly ast: DynNode,
+        private readonly sourceTrack: Track,
         public fromHost: TemporalNodeBase,
         public toHost: TemporalNodeBase,
     ) {}
@@ -240,7 +241,7 @@ class DynAttachment implements LayoutAttachment {
             const fromLine = context.lineOf(this.fromHost);
             const toLine = context.lineOf(this.toHost);
             const lines: number[] = [];
-            let size = this.ast.size;
+            let size = this.ast.size * this.sourceTrack.scale;
             for (let at = fromLine; at <= toLine; at++) {
                 const view = context.lines[at];
                 const row = context.rowOf(this.track, at);

@@ -2,10 +2,11 @@ import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { Track } from "../../lowering/track.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { Clock, PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import { nextIndex } from "../../playback/timeline.js";
-import { paintRichLine, parseRichText, prepareRichLine } from "../../render/text.js";
+import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter } from "../../render/types.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type ASTNodeBase, type FunctionArgs, type FunctionDef,
@@ -58,7 +59,7 @@ export class TempoCurveNode extends ASTFunctionNode {
         this.font = ctx.variables.font;
     }
 
-    override loweringEnter(ctx: LoweringContext) {
+    override loweringEnter(ctx: LoweringContext, track: Track) {
         const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
         const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
         if (!from?.visual || !to?.visual) {
@@ -77,7 +78,7 @@ export class TempoCurveNode extends ASTFunctionNode {
             }
         };
         ctx.addAttachment(this.text
-            ? new TempoCurve(this, endPoints, playbackSetup)
+            ? new TempoCurve(this, track, endPoints, playbackSetup)
             : { sourceSpan: this.sourceSpan, playbackSetup });
         ctx.deferFinalize(() => {
             const order = from.t.compare(to.t);
@@ -141,16 +142,19 @@ class TempoCurve implements LayoutAttachment {
 
     constructor(
         readonly ast: TempoCurveNode,
+        private readonly sourceTrack: Track,
         readonly endPoints: readonly [TemporalNodeBase, TemporalNodeBase],
         readonly playbackSetup: PlaybackSetup,
     ) {}
 
     get sourceSpan() { return this.ast.sourceSpan; }
+    private get size() { return this.ast.size * this.sourceTrack.scale; }
 
     private label(context: LayoutContext, first: boolean) {
-        const { size, font, text } = this.ast;
-        return prepareRichLine(first ? text : `(${text})`, {
-            fontSize: size * 0.8, fontFamily: font, fontWeight: "bold", fill: "#000",
+        const { font, text } = this.ast;
+        const labels = context.scratch<PreparedRichLine[]>(this, () => []);
+        return labels[first ? 0 : 1] ??= prepareRichLine(first ? text : `(${text})`, {
+            fontSize: this.size * 0.8, fontFamily: font, fontWeight: "bold", fill: "#000",
         }, context.textMeasurer);
     }
 
@@ -172,7 +176,7 @@ class TempoCurve implements LayoutAttachment {
         const { line } = context;
         const [head, tail] = this.endPoints;
         const { track } = head;
-        const { size } = this.ast;
+        const { size } = this;
         const first = line === context.lineOf(head);
         const last = line === context.lineOf(tail);
         const span = context.lineSpan(line, track);

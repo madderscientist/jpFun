@@ -171,27 +171,27 @@ class TupletLayoutAttachment implements LayoutAttachment {
     layer = "foreground" as const;
 
     /** lowering 固化的连音语义；重复 layout 时保持不变 */
-    readonly endPoints: readonly TemporalNodeBase[];
-    private readonly actual: number;
-    readonly sourceSpan: SourceSpan;
+    constructor(
+        readonly endPoints: readonly TemporalNodeBase[],
+        private readonly actual: number,
+        readonly sourceSpan: SourceSpan,
+        private readonly font: string,
+        private readonly content: LoweringContent,
+    ) {}
 
-    /** 由端点最大字号冻结的绘制规格 */
-    private readonly style: TextStyle;
-    private readonly size: number;
-    private readonly strokeWidth: number;
-
-    constructor(endPoints: readonly TemporalNodeBase[], actual: number, sourceSpan: SourceSpan, font: string,
-        private readonly content: LoweringContent) {
-        this.endPoints = endPoints;
-        this.actual = actual;
-        this.sourceSpan = sourceSpan;
-        this.size = endPoints.reduce((size, endpoint) => Math.max(size, sizeOf(endpoint)), 0);
-        this.strokeWidth = Math.max(1, this.size * 0.055);
-        this.style = Object.freeze({
-            fontSize: this.size * 0.72,
-            fontFamily: font,
-            textAlign: "center",
-            fill: "#000",
+    /** 由端点最大字号确定的绘制规格，横排和括线共用 */
+    private label({ scratch, textMeasurer }: LayoutContext) {
+        return scratch(this, () => {
+            const size = this.endPoints.reduce((size, endpoint) => Math.max(size, sizeOf(endpoint)), 0);
+            const strokeWidth = Math.max(1, size * 0.055);
+            const text = String(this.actual);
+            const style: TextStyle = Object.freeze({
+                fontSize: size * 0.72,
+                fontFamily: this.font,
+                textAlign: "center",
+                fill: "#000",
+            });
+            return { size, strokeWidth, text, style, metrics: textMeasurer.measureText(text, style) };
         });
     }
 
@@ -202,7 +202,8 @@ class TupletLayoutAttachment implements LayoutAttachment {
      * 只有单段括线，没有跨谱面行的首段/末段几何；作用域内的关系越出这一行的部分不在括线之下。
      * 括线连同端钩的半个线宽与数字都落在首末端点的排版占用之内，包住它的框据此留边
      */
-    prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf, textMeasurer }: LayoutContext) {
+    prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
+        const { lineOf, hostOf } = context;
         const head = this.endPoints[0];
         const tail = this.endPoints[this.endPoints.length - 1];
         const line = lineOf(head);
@@ -211,14 +212,14 @@ class TupletLayoutAttachment implements LayoutAttachment {
         }
         const view = lines[line];
         if (!view || head === tail) return;
-        const width = textMeasurer.measureText(String(this.actual), this.style).w;
+        const { metrics, strokeWidth } = this.label(context);
         const first = hostOf(head), last = hostOf(tail);
         // 括线从首端的 body.left 到末端的 body.right（见 createGeometry），端钩各有半个线宽在外，数字落在两钩内沿之间
-        const half = this.strokeWidth / 2;
+        const half = strokeWidth / 2;
         reserveSpan(view, head, tail, {
             left: first.box.anchor - (first.ports["body.left"]?.x ?? 0) + half,
             right: (last.ports["body.right"]?.x ?? last.box.w) - last.box.anchor + half,
-            width: width + 2 * this.strokeWidth,
+            width: metrics.w + 2 * strokeWidth,
         });
     }
 
@@ -237,15 +238,14 @@ class TupletLayoutAttachment implements LayoutAttachment {
         if (left > right) [left, right] = [right, left];
 
         // 数字位于跨度中心，水平线在数字两侧断开，并预留一个字号相关的空隙。
-        const metrics = context.textMeasurer.measureText(String(this.actual), this.style);
+        const { size, strokeWidth, text, style, metrics } = this.label(context);
         const center = (left + right) / 2;
-        const textGap = this.size * 0.12;
-        const hookHeight = this.size * 0.18;
-        const hostGap = this.size * 0.14;
+        const textGap = size * 0.12;
+        const hookHeight = size * 0.18;
+        const hostGap = size * 0.14;
         // 避让首端所在行在跨度内的已定占用，并包住作用域内在本行的全部内容（含其他轨的分支与平移过的关系）
         const extent = context.getRangeExtents([head, tail], first.node.track);
         const hostTop = Math.min(extent?.top ?? context.getVisualAxis(first.node.track), getContentBounds(context, this.content)?.y ?? Infinity);
-        const { strokeWidth } = this;
         const lineY = hostTop - hostGap - Math.max(hookHeight, metrics.h / 2);
         const hookBottom = lineY + hookHeight;
         const textBaseline = lineY - metrics.h / 2 + metrics.baseline;
@@ -267,8 +267,6 @@ class TupletLayoutAttachment implements LayoutAttachment {
             w: Math.max(right - left + strokeWidth, metrics.w),
             h: bottom - top,
         }];
-        const text = String(this.actual);
-        const style = this.style;
         return {
             regions,
             paint(painter: Painter) {

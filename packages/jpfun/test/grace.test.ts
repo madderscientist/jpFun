@@ -1,16 +1,18 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
+import { defaultFunctions } from "../src/functions/default.js";
 import { divLinePortName } from "../src/functions/div/index.js";
 import { GraceTemporal } from "../src/functions/grace/index.js";
+import { TextNode } from "../src/functions/text/index.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { getLayoutBounds } from "../src/layout/host.js";
 import type { LayoutAttachment } from "../src/layout/types.js";
 import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import {
-    anchorX, assert, assertNear, attachmentCommands, commandsOfKind, compileValid, expectLayoutError,
+    anchorX, assert, assertNear, astNodes, attachmentCommands, commandsOfKind, compileValid, expectLayoutError,
     expectLoweringError, layoutContext, layoutOf, lower, nearly, notesOf, parse, playbackOf,
-    recordCommands,
+    recordCommands, regionsOf,
 } from "./helpers.js";
 
 function graceLayout(source: string) {
@@ -51,6 +53,37 @@ test("倚音中的增时线按缩小后的字号测宽，与倚音数字同宽",
         const [note, dash] = (layout.hosts[0].node as GraceTemporal).graces.map(member => layout.hostOf(member)!.box.w);
         assertNear(dash, note, `${source}: dash ${dash} must match the grace numeral ${note}`);
     }
+});
+
+test("倚音保留源码尺寸和自定义字段，序列化后重新排版只缩放一次", () => {
+    class CustomText extends TextNode {
+        readonly gap = 10;
+    }
+    const source = "@grace(1,@up(2,@text(A,size=20px),gap=10px))";
+    const functions = defaultFunctions.map(fn => fn === TextNode ? CustomText : fn);
+    const { ast, layout } = compileValid(source, { functions });
+    const label = astNodes(ast).find(node => node instanceof CustomText)!;
+    strictEqual(label.gap, 10);
+    strictEqual(label.size, 20);
+    assertNear(commandsOfKind(layout, "text").find(command => command.text === "A")!.style.fontSize, 14);
+    deepStrictEqual(recordCommands(ast.toString(source)), recordCommands(layout));
+});
+
+test("倚音中的谱头保留槽位的只读字号，行距随轨道缩放", () => {
+    const { layout, node } = graceLayout('{@head(center={"A" "B"},gap=10px) 2}>1');
+    const [a, b] = node.graces.filter(member => member.ast instanceof TextNode).map(member => layout.hostOf(member)!.box);
+    assertNear(b.y - a.y - a.h, 7);
+});
+
+test("嵌套倚音中的分轨间距和歌词间距按各自的原值缩放", () => {
+    const { layout, node } = graceLayout("{@stack(2,@voice(3,,A,B,lyricGap=10px,lyricRowGap=8px),gap=6px)}>1>4");
+    const inner = node.graces[0];
+    assert(inner instanceof GraceTemporal);
+    const [main, branch] = inner.graces.map(member => layout.hostOf(member)!.box);
+    const [first, second] = regionsOf(layout, "lyrics");
+    assertNear(first.y - branch.y - branch.h, 10 * 0.7 ** 2);
+    assertNear(second.y - first.y - first.h, 8 * 0.7 ** 2);
+    assertNear(main.y - second.y - second.h, 6 * 0.7 ** 2);
 });
 
 test("倚音中的上下堆叠间距随字号逐层缩放，重复布局不累积", () => {
@@ -209,7 +242,7 @@ test("> 连写左结合、< 连写右结合，显式调用是整体；字号取�
         "an explicit call is a closed operand, like a brace");
 
     const chain = root(`1 > 2 > 3 @set(fontsize=30)`).node;
-    assert(root(`1 > 2 @set(fontsize=30) 3`).node.size === 18 && chain.size === 18 && nearly(chain.grace.size, 18 * 0.7),
+    assert(root(`1 > 2 @set(fontsize=30) 3`).node.size === 18 && chain.size === 18 && chain.grace.size === 18,
         "a later @set must not change the grace size");
 });
 

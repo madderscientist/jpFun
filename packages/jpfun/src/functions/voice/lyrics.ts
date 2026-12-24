@@ -1,4 +1,4 @@
-import { getLayoutBounds } from "../../layout/host.js";
+import { createScratch, getLayoutBounds } from "../../layout/host.js";
 import { padSide, spanBudget, widenSpan } from "../../layout/horizontal.js";
 import type {
     AttachmentLayoutContext,
@@ -20,7 +20,7 @@ import {
     type RichTextRun,
 } from "../../render/text.js";
 import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
-import type { TemporalNodeBase } from "../temporal.js";
+import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import type { VoiceNameTemporal } from "./voice.js";
 
 const WHITESPACE_RE = /\s/;
@@ -194,11 +194,14 @@ export function serializeLyric(tokens: readonly (readonly RichTextRun[] | null)[
     }).join(" "));
 }
 
-/** 本轮的歌词目标、已测词元与按谱面行分组的目标下标 */
-interface LyricsLayout {
-    readonly targets: readonly LayoutHost[];
-    readonly rows: readonly (ReturnType<typeof measureLyricToken> | undefined)[][];
-    readonly lines: ReadonlyMap<number, readonly number[]>;
+/** 行名先参与声部名列的测宽，排歌词时复用同一份文本 */
+export function lyricLabels(host: VoiceNameTemporal, { scratch, textMeasurer }: LayoutContext) {
+    const labelsOf = scratch(lyricLabels, createScratch);
+    return labelsOf(host, () => {
+        const style = lyricNameStyle(sizeOf(host), host.ast.font);
+        const names = host.ast.lyrics.map(({ name }) => name ? prepareRichLine(name, style, textMeasurer) : undefined);
+        return { style, names };
+    });
 }
 
 export class VoiceLyricsAttachment implements LayoutAttachment {
@@ -214,12 +217,16 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         private readonly frames: readonly LayoutAttachment[],
     ) {}
 
+    /** 本轮的歌词目标、已测词元与按谱面行分组的目标下标 */
     private layout(context: LayoutContext) {
-        return context.scratch<LyricsLayout>(this, () => {
+        return context.scratch(this, () => {
             const targets = this.nodes.map(context.hostOf).filter(host => host.ports["lyric"]);
-            const { lyrics, size, font } = this.nameHost.ast;
-            const style = lyricNameStyle(size, font);
-            const rows = lyrics.map(({ tokens }) => tokens.slice(0, targets.length)
+            const { ast, track } = this.nameHost;
+            const { style, names } = lyricLabels(this.nameHost, context);
+            const labelLine = this.nameHost.visual && names.some(Boolean) ? context.lineOf(this.nameHost) : undefined;
+            const rowAdvance = style.fontSize + ast.lyricRowGap * track.scale;
+            const baselineOffset = context.textMeasurer.measureText("M", style).baseline + ast.lyricGap * track.scale;
+            const rows = ast.lyrics.map(({ tokens }) => tokens.slice(0, targets.length)
                 .map(runs => runs?.length ? measureLyricToken(runs, style, context.textMeasurer) : undefined));
             const lines = new Map<number, number[]>();
             targets.forEach(({ node }, index) => {
@@ -228,7 +235,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 if (list) list.push(index);
                 else lines.set(line, [index]);
             });
-            return { targets, rows, lines };
+            return { targets, rows, lines, names, labelLine, rowAdvance, baselineOffset };
         });
     }
 
@@ -237,12 +244,10 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
      * 声部名因此只在画出歌词行名称时才读。既没有词也没有歌词行名称时（如 ""、只有空槽 @）本轮不画，什么都不读
      */
     reads(_lines: readonly LineView[], context: LayoutContext) {
-        const { targets, rows, lines } = this.layout(context);
-        const { nameHost } = this;
-        const named = nameHost.visual && lines.has(context.lineOf(nameHost))
-            && nameHost.ast.lyrics.some(lyric => lyric.name);
+        const { targets, rows, lines, labelLine } = this.layout(context);
+        const named = labelLine !== undefined && lines.has(labelLine);
         if (!named && !rows.some(row => row.some(Boolean))) return [];
-        return [...targets.map(host => host.node), ...this.frames, ...named ? [nameHost] : []];
+        return [...targets.map(host => host.node), ...this.frames, ...named ? [this.nameHost] : []];
     }
 
     prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
@@ -320,11 +325,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
         const { line } = context;
         const { nameHost } = this;
         const { ast } = nameHost;
-        const { lyrics, size, font, lyricGap, lyricRowGap } = ast;
-        const { targets, rows, lines } = this.layout(context);
-        const style = lyricNameStyle(size, font);
-        const rowAdvance = style.fontSize + lyricRowGap;
-        const baselineOffset = context.textMeasurer.measureText("M", style).baseline + lyricGap;
+        const { targets, rows, lines, names, labelLine, rowAdvance, baselineOffset } = this.layout(context);
 
         // 这一行的每个目标连同它各行的词覆盖的横向范围
         const own = (lines.get(line) ?? []).map(index => {
@@ -333,8 +334,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
             return { target, index, left: x, right: x + w };
         });
         // 歌词行名称与声部名共用左侧那一列，因此只出现在声部名所在的那一行
-        const labelBox = nameHost.visual && context.lineOf(nameHost) === line && own.length && lyrics.some(lyric => lyric.name)
-            ? context.hostOf(nameHost).box : undefined;
+        const labelBox = labelLine === line && own.length ? context.hostOf(nameHost).box : undefined;
         // 先相对基线排好每个词，基线定下后整体下移
         const regions: LayoutRegion[] = [];
         const texts: PreparedRichLine[] = [];
@@ -342,7 +342,7 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
             texts.push(text);
             regions.push({ x, y: y - text.baseline, w: text.w, h: text.h, sourceSpan });
         };
-        lyrics.forEach((lyric, row) => {
+        ast.lyrics.forEach((lyric, row) => {
             const y = baselineOffset + row * rowAdvance;
             for (const slot of own) {
                 const { target, index } = slot;
@@ -356,9 +356,8 @@ export class VoiceLyricsAttachment implements LayoutAttachment {
                 slot.right = Math.max(slot.right, x + richLine.w);
                 add(richLine, x, y, ast.lyricTokenSpan(row, index));
             }
-            if (!lyric.name || !labelBox) return;
-            const richLine = prepareRichLine(lyric.name, style, context.textMeasurer);
-            add(richLine, labelBox.x + labelBox.anchor - richLine.w, y);
+            const name = names[row];
+            if (name && labelBox) add(name, labelBox.x + labelBox.anchor - name.w, y);
         });
 
         // 词排成一条直线，让开框架内此前在它们上方的一切：本轨目标、读到的背景框、同一行先测量的内容（含其他声部的歌词）。

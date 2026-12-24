@@ -254,7 +254,7 @@ export class NoteNode extends ASTFunctionNode {
 
 NoteNode satisfies ASTFunctionClass;
 
-import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import {
     acc2Offset,
@@ -269,6 +269,7 @@ const NOTE_GLYPH: Record<string, string> = { "8": "", "9": "X" };
 
 /** 本轮的数字基线与升降号位置 */
 interface NoteLayout {
+    numberStyle: TextStyle;
     numberY: number;
     accidentals: PlacedAccidental[];
 }
@@ -277,8 +278,6 @@ interface NoteLayout {
 export type { NoteTemporalNode };
 
 class NoteTemporalNode extends TemporalNodeBase {
-    declare ast: NoteNode;
-
     // 时间固化后的参数
     resolvedMidi: number | null = null; // 按调性解析的记谱音高，不含播放偏移
     keySignature = DEFAULT_TONALITY;    // 用于转调时记录大环境
@@ -289,35 +288,32 @@ class NoteTemporalNode extends TemporalNodeBase {
     displayAcc?: string;            // carry 开启的字母音名或 force 推导出的显示记号；undefined 表示按 acc 显示
     carrySlot?: AccidentalReading;  // 本音在变音记忆中的位置
 
-    /** 字号和颜色在解析时已经固化，样式随之不再变 */
-    private readonly numberStyle: TextStyle;
-
-    constructor(ast: NoteNode) {
+    constructor(override ast: NoteNode) {
         super();
-        this.ast = ast;
         this.T.set(1);
         this.mergeKey = MERGE_KEY_DEFAULT;
         this.name = ast.name;
         this.acc = ast.acc;
         this.octave = ast.octave;
-        this.numberStyle = Object.freeze({
-            fontSize: ast.size,
-            fontFamily: ast.font,
-            fontWeight: ast.weight,
-            textAlign: "center",
-            fill: ast.color,
-        });
     }
 
     override prepareLayout(host: LayoutHost<NoteLayout>, context: LayoutPrepareContext) {
-        const { size, color } = this.ast;
+        const { font, weight, color } = this.ast;
+        const size = sizeOf(this);
         const { box, ports } = host;
-        const mainMetrics = context.textMeasurer.measureText("0", this.numberStyle);
+        const numberStyle = Object.freeze({
+            fontSize: size,
+            fontFamily: font,
+            fontWeight: weight,
+            textAlign: "center",
+            fill: color,
+        });
+        const mainMetrics = context.textMeasurer.measureText("0", numberStyle);
         const numberY = mainMetrics.baseline;
 
         // 升降号盒直接紧挨数字盒左缘，按同一 baseline 排在数字左侧
         const { placed, right: mainX } = placeAccidentals(this.displayAcc ?? this.acc, size, 0, numberY);
-        host.data = { numberY, accidentals: placed };
+        host.data = { numberStyle, numberY, accidentals: placed };
 
         box.w = mainX + mainMetrics.w;
         box.h = mainMetrics.h;
@@ -383,7 +379,7 @@ class NoteTemporalNode extends TemporalNodeBase {
         for (const accidental of data.accidentals) paintAccidental(painter, accidental, box, color);
 
         const glyph = NOTE_GLYPH[this.name] ?? this.name;
-        if (glyph) painter.drawText(glyph, box.x + box.anchor, box.y + data.numberY, this.numberStyle);
+        if (glyph) painter.drawText(glyph, box.x + box.anchor, box.y + data.numberY, data.numberStyle);
     }
 
     /** 固化记谱位置的音高，并保留基于该调性的相对移调能力 */

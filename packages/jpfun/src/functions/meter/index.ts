@@ -1,7 +1,7 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
-import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackState } from "../../playback/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
@@ -154,6 +154,7 @@ export class MeterNode extends ASTFunctionNode {
 MeterNode satisfies ASTFunctionClass;
 
 interface MeterLayout {
+    style: TextStyle;
     numeratorBaseline: number;
     denominatorBaseline: number;
     lineY: number;
@@ -161,21 +162,7 @@ interface MeterLayout {
 }
 
 class MeterTemporal extends TemporalNodeBase {
-    declare ast: MeterNode;
-
-    private readonly style: TextStyle;
-
-    constructor(ast: MeterNode) {
-        super();
-        this.ast = ast;
-        this.style = Object.freeze({
-            fontSize: ast.size,
-            fontFamily: ast.font,
-            fontWeight: ast.weight,
-            textAlign: "center",
-            fill: "#000",
-        });
-    }
+    constructor(override ast: MeterNode) { super(); }
 
     override onTimeState(state: TimeState) {
         state.meter = this.ast.measureDuration;
@@ -192,20 +179,29 @@ class MeterTemporal extends TemporalNodeBase {
 
     override prepareLayout(host: LayoutHost<MeterLayout>, context: LayoutPrepareContext) {
         const { box } = host;
+        const size = sizeOf(this);
         if (!this.ast.measureDuration) {
-            box.w = this.ast.size * sanbanBounds.w / sanbanBounds.h;
-            box.h = this.ast.size;
+            box.w = size * sanbanBounds.w / sanbanBounds.h;
+            box.h = size;
             box.anchor = box.w / 2;
             box.visualAxis = box.h / 2;
             return;
         }
-        const num = context.textMeasurer.measureText(String(this.ast.numerator), this.style);
-        const den = context.textMeasurer.measureText(String(this.ast.denominator), this.style);
-        const gap = this.ast.size * 0.08;
-        const padding = this.ast.size * 0.08;
-        const lineHeight = Math.max(1, this.ast.size * 0.06);
+        const style = Object.freeze({
+            fontSize: size,
+            fontFamily: this.ast.font,
+            fontWeight: this.ast.weight,
+            textAlign: "center",
+            fill: "#000",
+        });
+        const num = context.textMeasurer.measureText(String(this.ast.numerator), style);
+        const den = context.textMeasurer.measureText(String(this.ast.denominator), style);
+        const gap = size * 0.08;
+        const padding = size * 0.08;
+        const lineHeight = Math.max(1, size * 0.06);
         const lineY = num.h + gap;
         host.data = {
+            style,
             numeratorBaseline: num.baseline,
             denominatorBaseline: lineY + lineHeight + gap + den.baseline,
             lineY,
@@ -220,12 +216,12 @@ class MeterTemporal extends TemporalNodeBase {
 
     override paint({ box, data }: LayoutHost<MeterLayout>, painter: Painter) {
         if (!this.ast.measureDuration) {
-            paintSymbol(painter, sanbanShapes, sanbanBounds, box, this.ast.size / sanbanBounds.h);
+            paintSymbol(painter, sanbanShapes, sanbanBounds, box, sizeOf(this) / sanbanBounds.h);
             return;
         }
         const center = box.x + box.anchor;
-        painter.drawText(String(this.ast.numerator), center, box.y + data.numeratorBaseline, this.style);
+        painter.drawText(String(this.ast.numerator), center, box.y + data.numeratorBaseline, data.style);
         painter.drawRect(box.x, box.y + data.lineY, box.w, data.lineHeight, { fill: "#000" });
-        painter.drawText(String(this.ast.denominator), center, box.y + data.denominatorBaseline, this.style);
+        painter.drawText(String(this.ast.denominator), center, box.y + data.denominatorBaseline, data.style);
     }
 }

@@ -127,7 +127,8 @@ export class TemporalNodeBase implements TimeLineEvent {
     paint?(host: LayoutHost, painter: Painter): void;
 }
 
-/** 可见函数在 parse 时冻结的 px 字号；没有字号的节点为 0 */
-export function sizeOf(node: TemporalNodeBase): number {
-    return (node.ast as unknown as { size?: number }).size ?? 0;
+/** 可见函数在当前轨道上的实际 px 字号；没有字号的节点为 0 */
+export function sizeOf({ ast, track }: TemporalNodeBase): number {
+    const { size = 0 } = ast as { size?: number };
+    return size * (track?.scale ?? 1);
 }

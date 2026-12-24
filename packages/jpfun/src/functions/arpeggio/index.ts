@@ -15,7 +15,7 @@ import {
     type ParserContext,
     type SourceSpan,
 } from "../ASTtypes.js";
-import { TemporalNodeBase, type TimeState } from "../temporal.js";
+import { sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import { prepareArpeggioShape } from "./shape.js";
 
 type FoldShape = TemporalNodeBase & {
@@ -122,16 +122,11 @@ interface ArpeggioLayout {
 }
 
 class ArpeggioTemporal extends TemporalNodeBase {
-    declare ast: ArpeggioNode;
-
-    readonly host: FoldShape;
     /** 槽位取自成员顺序；无声成员也占槽，不能按实际发声音符重新编号 */
     private readonly slots: ReadonlyMap<TemporalNodeBase, number>;
 
-    constructor(ast: ArpeggioNode, host: FoldShape) {
+    constructor(override ast: ArpeggioNode, readonly host: FoldShape) {
         super();
-        this.ast = ast;
-        this.host = host;
         const aboveCount = host.ast.contents.length;
         const bottomToTop = [
             ...host.members.slice(aboveCount).reverse(),
@@ -166,7 +161,7 @@ class ArpeggioTemporal extends TemporalNodeBase {
         const hostWidth = context.prepareHost(host);
         const { box } = self;
 
-        const em = this.ast.size;
+        const em = sizeOf(this);
         const contentBounds = getLayoutBounds(host, true);
         const bounds = getLayoutBounds(host);
         const { commands, width } = prepareArpeggioShape(contentBounds.h, em, this.ast.direction);

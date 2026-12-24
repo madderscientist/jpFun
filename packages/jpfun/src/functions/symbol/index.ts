@@ -1,7 +1,8 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { deepFreeze } from "../../freeze.js";
+import { createScratch } from "../../layout/host.js";
 import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
-import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type {
     PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook, PlaybackState,
@@ -229,56 +230,45 @@ export class SymbolNode extends ASTFunctionNode {
 SymbolNode satisfies ASTFunctionClass;
 
 type ResolvedSymbolNode = SymbolNode & { readonly definition: SymbolDefinition };
+type SymbolLayout = { text: string; style: TextStyle; baseline: number } | { bounds: Rect; scale: number };
 
 class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
-    declare ast: ResolvedSymbolNode;
-
-    /** 符号自身坐标系里的固有包围盒，与布局轮次无关 */
-    private readonly bounds: Rect;
-    private readonly height: number;
-    /** 文字记号的内容与字号，图形记号为空 */
-    private readonly label?: { content: string; style: TextStyle };
-
-    constructor(ast: ResolvedSymbolNode) {
+    constructor(override ast: ResolvedSymbolNode) {
         super();
-        this.ast = ast;
         this.mergeKey = MERGE_KEY_DEFAULT;
         this.onPlaybackState = ast.definition.onPlaybackState;
         this.emitPlayback = ast.definition.emitPlayback;
         this.playbackMarks = ast.definition.playbackMarks;
-        this.bounds = symbolBounds(ast.definition.shapes ?? []);
-        this.height = ast.size * (ast.definition.weight ?? 1);
-        const text = ast.definition.text;
-        // 文字记号的字号也是 size × weight，所以与图形记号视觉等高
-        this.label = text && {
-            content: text.content,
-            style: Object.freeze({ fontSize: this.height, fontFamily: text.fontFamily, fontStyle: text.fontStyle }),
-        };
     }
 
-    /** 文字记号的 data 是基线，图形记号的 data 是缩放比 */
-    override prepareLayout(host: LayoutHost<number>, context: LayoutPrepareContext) {
+    override prepareLayout(host: LayoutHost<SymbolLayout>, context: LayoutPrepareContext) {
         const { box } = host;
-        const scale = this.height / this.bounds.h;
-        if (this.label) {
-            const metrics = context.textMeasurer.measureText(this.label.content, this.label.style);
+        const { text, weight, shapes, anchor, paddingBottom } = this.ast.definition;
+        // 文字记号的字号也是 size × weight，所以与图形记号视觉等高
+        const height = sizeOf(this) * (weight ?? 1);
+        if (text) {
+            const style = Object.freeze({ fontSize: height, fontFamily: text.fontFamily, fontStyle: text.fontStyle });
+            const metrics = context.textMeasurer.measureText(text.content, style);
             box.w = metrics.w;
             box.h = metrics.h;
-            host.data = metrics.baseline;
+            box.anchor = box.w / 2;
+            host.data = { text: text.content, style, baseline: metrics.baseline };
         } else {
-            box.w = this.bounds.w * scale;
-            box.h = this.height + (this.ast.definition.paddingBottom ?? 0) * scale;
-            host.data = scale;
+            // 同一符号共用自身坐标系里的固有包围盒
+            const boundsOf = context.scratch(symbolBounds, createScratch);
+            const bounds = boundsOf(this.ast.definition, () => symbolBounds(shapes ?? []));
+            const scale = height / bounds.h;
+            box.w = bounds.w * scale;
+            box.h = height + (paddingBottom ?? 0) * scale;
+            box.anchor = anchor === undefined ? box.w / 2 : (anchor - bounds.x) * scale;
+            host.data = { bounds, scale };
         }
-        box.anchor = !this.label && this.ast.definition.anchor !== undefined
-            ? (this.ast.definition.anchor - this.bounds.x) * scale
-            : box.w / 2;
         box.visualAxis = box.h / 2;
     }
 
-    override paint({ box, data }: LayoutHost<number>, painter: Painter) {
-        if (this.label) painter.drawText(this.label.content, box.x, box.y + data, this.label.style);
-        else paintSymbol(painter, this.ast.definition.shapes ?? [], this.bounds, box, data);
+    override paint({ box, data }: LayoutHost<SymbolLayout>, painter: Painter) {
+        if ("text" in data) painter.drawText(data.text, box.x, box.y + data.baseline, data.style);
+        else paintSymbol(painter, this.ast.definition.shapes ?? [], data.bounds, box, data.scale);
     }
 
     /** 控制流在生成事件之前展开，emitPlayback 够不到，所以单独接一次 */

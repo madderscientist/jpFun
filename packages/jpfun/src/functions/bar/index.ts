@@ -1,6 +1,6 @@
 import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
 import type { LineView, LayoutHost } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
@@ -87,11 +87,8 @@ interface BarLayout {
 }
 
 class BarTemporalNode extends TemporalNodeBase {
-    declare ast: BarNode;
-
-    constructor(ast: BarNode) {
+    constructor(override ast: BarNode) {
         super();
-        this.ast = ast;
         this.mergeKey = MERGE_KEY_ANCHOR;
     }
 
@@ -126,13 +123,13 @@ class BarTemporalNode extends TemporalNodeBase {
     override prepareLayout(host: LayoutHost<BarLayout>) {
         // 由于有最小时长，因此设置alpha依然有效
         host.springConfig.alpha_L = host.springConfig.alpha_R = 128;
-        const { type, size } = this.ast;
+        const { type } = this.ast;
         const { box } = host;
         const lines: BarLayout["lines"] = [];
         const repeatDots: { x: number; y: number }[] = [];
 
-        const h = size;
-        const thin = Math.max(1, size * 0.065);
+        const h = sizeOf(this);
+        const thin = Math.max(1, h * 0.065);
         const thick = thin * 2.6;
         const gap = thin * 1.8;
         const dotRadius = thin * 0.8;

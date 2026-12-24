@@ -1,10 +1,11 @@
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { unionLayoutBoxes } from "../../layout/host.js";
 import { reserveSpan } from "../../layout/horizontal.js";
-import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LayoutHost, LayoutRegion, LineView } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LayoutRegion, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { Track } from "../../lowering/track.js";
 import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
-import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
+import type { Painter, TextStyle } from "../../render/types.js";
 import { nextIndex } from "../../playback/timeline.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
@@ -61,7 +62,7 @@ export class OttavaNode extends ASTFunctionNode {
         this.font = ctx.variables.numberfont;
     }
 
-    override loweringEnter(ctx: LoweringContext) {
+    override loweringEnter(ctx: LoweringContext, track: Track) {
         const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
         const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
         if (!from?.visual || !to?.visual) {
@@ -72,7 +73,7 @@ export class OttavaNode extends ASTFunctionNode {
             throw new ErrorDiagnostic("E_OTTAVA_CROSS_TRACK", "@ottava 的两个端点必须位于同一音轨", this.sourceSpan);
         }
         const reverse = (from.t.compare(to.t) || from.order - to.order) > 0;
-        ctx.addAttachment(new OttavaAttachment(this, reverse ? [to, from] : [from, to]));
+        ctx.addAttachment(new OttavaAttachment(this, track, reverse ? [to, from] : [from, to]));
         return [];
     }
 
@@ -91,6 +92,7 @@ class OttavaAttachment implements LayoutAttachment {
 
     constructor(
         readonly ast: OttavaNode,
+        private readonly sourceTrack: Track,
         readonly endPoints: readonly [TemporalNodeBase, TemporalNodeBase],
     ) {}
 
@@ -116,35 +118,36 @@ class OttavaAttachment implements LayoutAttachment {
     }
 
     /** 标号写在首端的 body.left 处 */
-    private label(textMeasurer: TextMeasurer) {
-        const { size, font, shift } = this.ast;
-        const text = String(Math.abs(shift) * 7 + 1);
-        const style: TextStyle = { fontSize: size * 0.6, fontFamily: font, fontStyle: "italic", textAlign: "left", fill: "#000" };
-        return { text, style, metrics: textMeasurer.measureText(text, style), strokeWidth: Math.max(0.75, size * 0.035) };
+    private label({ scratch, textMeasurer }: LayoutContext) {
+        return scratch(this, () => {
+            const { font, shift } = this.ast;
+            const size = this.ast.size * this.sourceTrack.scale;
+            const text = String(Math.abs(shift) * 7 + 1);
+            const style: TextStyle = { fontSize: size * 0.6, fontFamily: font, fontStyle: "italic", textAlign: "left", fill: "#000" };
+            return { size, text, style, metrics: textMeasurer.measureText(text, style), strokeWidth: Math.max(0.75, size * 0.035) };
+        });
     }
 
     /**
+     * 首末端点在同一行时，八度号容下自己的标号：不足时撑开两端之间的距离，同列时向右让出；两端的墨迹记在端点上，包住它的框因此容下
+     *
      * 同一行上八度号伸出两端锚点的距离与最小外宽（见 reserveSpan）：标号从首端的 body.left 起，末端钩的半个线宽在 body 之外；
      * 跨列时标号不越过末端钩；同一主体上的末端钩可能伸到标号左边（如零宽的增时线），外沿也算上它
      */
-    private extent(from: LayoutHost, to: LayoutHost, textMeasurer: TextMeasurer) {
-        const { metrics, strokeWidth } = this.label(textMeasurer);
+    prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
+        const [head, tail] = this.endPoints;
+        const view = lines[context.lineOf(head)];
+        if (!view || context.lineOf(tail) !== view.index || view.columnOf(head) < 0 || view.columnOf(tail) < 0) return;
+        const from = context.hostOf(head), to = context.hostOf(tail);
+        const { metrics, strokeWidth } = this.label(context);
         const start = from.ports["body.left"]?.x ?? 0;
         const end = to.ports["body.right"]?.x ?? to.box.w;
         const over = from === to ? Math.max(0, start - end + strokeWidth / 2) : 0;
-        return {
+        reserveSpan(view, head, tail, {
             left: from.box.anchor - start + over,
             right: end - to.box.anchor + strokeWidth / 2,
             width: metrics.w + (from === to ? over : strokeWidth),
-        };
-    }
-
-    /** 首末端点在同一行时，八度号容下自己的标号：不足时撑开两端之间的距离，同列时向右让出；两端的墨迹记在端点上，包住它的框因此容下 */
-    prepareHorizontal(lines: readonly LineView[], { lineOf, hostOf, textMeasurer }: LayoutContext) {
-        const [head, tail] = this.endPoints;
-        const view = lines[lineOf(head)];
-        if (!view || lineOf(tail) !== view.index || view.columnOf(head) < 0 || view.columnOf(tail) < 0) return;
-        reserveSpan(view, head, tail, this.extent(hostOf(head), hostOf(tail), textMeasurer));
+        });
     }
 
     createGeometry(context: AttachmentLayoutContext) {
@@ -157,10 +160,9 @@ class OttavaAttachment implements LayoutAttachment {
         }
         const [from, to] = this.endPoints.map(context.hostOf);
 
-        const { size, shift } = this.ast;
-        const above = shift > 0;
+        const above = this.ast.shift > 0;
         const track = from.node.track;
-        const { text, style, metrics, strokeWidth } = this.label(context.textMeasurer);
+        const { size, text, style, metrics, strokeWidth } = this.label(context);
         const lineStyle = { stroke: "#000", strokeWidth };
         const dash = size * 0.22;
         const dashStep = dash + size * 0.14;

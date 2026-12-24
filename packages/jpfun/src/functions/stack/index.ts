@@ -20,8 +20,9 @@ type StackMeasure = MeasureFn & { gap: number };
  */
 function stackTracks(gap: number): TrackArrangement {
     // 从宿主上沿起，按书写顺序自下而上排列
-    const measure: StackMeasure = Object.assign((members: readonly (Extent | null)[], host?: Extent) => {
+    const measure: StackMeasure = Object.assign((members: readonly (Extent | null)[], host?: Extent, scale = 1) => {
         const placements: (TrackPlacement | null)[] = [];
+        const gap = measure.gap * scale;
         let cursor = host!.top;
         for (const extent of members) {
             // 临时伴奏在本行没有内容就不占位，避免共用音轨白白抬高行高
@@ -29,7 +30,7 @@ function stackTracks(gap: number): TrackArrangement {
                 placements.push(null);
                 continue;
             }
-            const offset = cursor - measure.gap - extent.bottom;
+            const offset = cursor - gap - extent.bottom;
             placements.push({ offset, extent });
             cursor = offset + extent.top;
         }

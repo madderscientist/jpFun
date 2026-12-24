@@ -66,24 +66,29 @@ const GROUP_NAME_GAP_RATIO = 0.5;
  */
 type VoicesMeasure = MeasureFn & { size: number; gap: number; minGap: number };
 
-function makeVoicesMeasure(size: number, gap: number, minGap: number): VoicesMeasure {
+function makeVoicesMeasure({ size, gap, minGap }: VoicesNode): VoicesMeasure {
     const measure: VoicesMeasure = Object.assign(
-        (members: readonly (Extent | null)[], host?: Extent) => {
-            const half = measure.size / 2;
-            const floor = Math.min(measure.gap, measure.minGap);
+        (members: readonly (Extent | null)[], host?: Extent, scale = 1) => {
+            const half = measure.size * scale / 2;
+            const gap = measure.gap * scale;
+            const floor = Math.min(gap, measure.minGap * scale);
             // 不能落在宿主轴上时，宿主行像首个声部一样排在最上方，各声部按同样的间距排在它下面
-            const slots = host ? [host, ...members] : members;
-            const extents: Extent[] = slots.map(member =>
-                member ? { top: Math.min(member.top, -half), bottom: Math.max(member.bottom, half) } : { top: -half, bottom: half });
-            const offsets: number[] = [];
+            let previousBottom = host && Math.max(host.bottom, half);
             let y = 0;
-            for (let i = 0; i < extents.length; i++) {
-                if (i > 0) y += extents[i - 1].bottom + Math.max(measure.gap + half, floor - extents[i].top);
-                offsets.push(y);
+            const placements = members.map(member => {
+                const extent = {
+                    top: Math.min(member?.top ?? 0, -half),
+                    bottom: Math.max(member?.bottom ?? 0, half),
+                };
+                if (previousBottom !== undefined) y += previousBottom + Math.max(gap + half, floor - extent.top);
+                previousBottom = extent.bottom;
+                return { offset: y, extent };
+            });
+            if (!host) {
+                const center = y / 2;
+                for (const placement of placements) placement.offset -= center;
             }
-            const origin = host ? 0 : (offsets[0] + offsets[offsets.length - 1]) / 2;
-            const placements = offsets.map((offset, i) => ({ offset: offset - origin, extent: extents[i] }));
-            return host ? placements.slice(1) : placements;
+            return placements;
         },
         { size, gap, minGap },
     );
@@ -255,8 +260,9 @@ N(女低): 1 2 3
     minGap: number;                     // 顶部外扩借用间距后保留的最小间距，px
     private readonly connect: string;
     /** 声部名右侧为大括号预留的横向空间 */
-    get braceSpace() {
-        return Math.max(this.size,
+    get braceSpace() { return this.braceSpaceAt(1); }
+    braceSpaceAt(scale: number) {
+        return Math.max(this.size * scale,
             (MIN_CONNECTOR_STEM * (BRACKET_HOOK_REACH + 0.5) + 0.5) / (1 - CONNECTOR_LABEL_GAP_RATIO));
     }
     // 收集阶段只冻结配置，避免提前校验随后会被 V 声明覆盖的默认值。
@@ -271,7 +277,7 @@ N(女低): 1 2 3
             tracks: {
                 laneKey: `voices/${this.voices.length}`,
                 hostIndex: null,    // 宿主不是成员：第一个 voice 也必须拥有独立轨道
-                measure: makeVoicesMeasure(this.size, this.gap, this.minGap),
+                measure: makeVoicesMeasure(this),
             },
         };
     }
@@ -384,12 +390,12 @@ class VoicesBraceAttachment implements LayoutAttachment {
         const line = lines[context.lineOf(first)];
         if (!line || line.columnOf(first) < 0) return;
         const { box, ports } = context.hostOf(first);
-        const em = this.ast.size;
-        const x = box.anchor + this.ast.braceSpace * CONNECTOR_LABEL_GAP_RATIO + connectorStem(em) * (0.5 + LINE_OFFSET);
+        const em = this.ast.size * first.track.scale;
+        const x = box.anchor + (box.w - box.anchor) * CONNECTOR_LABEL_GAP_RATIO + connectorStem(em) * (0.5 + LINE_OFFSET);
         ports["system.left"] = { x, y: box.visualAxis };
 
-        const style = voiceNameStyle(this.ast.size, this.ast.font);
-        const gap = this.ast.size * GROUP_NAME_GAP_RATIO;
+        const style = voiceNameStyle(em, this.ast.font);
+        const gap = em * GROUP_NAME_GAP_RATIO;
         let maxLeftWidth = 0;
         const labels = this.connections.map<BraceLabel>(connection => {
             if (!connection.name) return undefined;
@@ -417,7 +423,7 @@ class VoicesBraceAttachment implements LayoutAttachment {
         const names = this.endPoints.map(context.hostOf);
         const labelsOf = context.scratch<BraceLabel[]>(this, () => []);
         const first = names[0].box;
-        const em = this.ast.size;
+        const em = this.ast.size * this.endPoints[0].track.scale;
         // 不用捕获 context 的箭头函数：同一作用域里的闭包共享环境，返回的 paint 会因此挂住本轮的上下文
         const frames: ReturnType<typeof frameOf>[] = [];
         for (const host of names) frames.push(frameOf(host, em, context));
@@ -429,7 +435,7 @@ class VoicesBraceAttachment implements LayoutAttachment {
         const reach = stem * BRACKET_HOOK_REACH;
         const drop = stem * BRACKET_HOOK_DROP;
         const anchorX = first.x + first.anchor;
-        const x = anchorX + this.ast.braceSpace * CONNECTOR_LABEL_GAP_RATIO + stem / 2;
+        const x = anchorX + (first.w - first.anchor) * CONNECTOR_LABEL_GAP_RATIO + stem / 2;
 
         const line = {
             x: x + stem * LINE_OFFSET - stem * LINE_WIDTH / 2,

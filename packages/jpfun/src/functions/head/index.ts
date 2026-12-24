@@ -4,7 +4,7 @@ import { getLayoutBounds } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, Extent } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
-import { TemporalNodeBase } from "../temporal.js";
+import { sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
 import {
@@ -66,14 +66,10 @@ function stretch({ springConfig }: LayoutHost, side: "L" | "R") {
 }
 
 class HeadBoundaryTemporal extends TemporalNodeBase {
-    declare ast: HeadSlotNode;
     members: TemporalNodeBase[] = [];
     slots: { start: HeadBoundaryTemporal; end: HeadBoundaryTemporal }[] = [];
 
-    constructor(ast: HeadSlotNode) {
-        super();
-        this.ast = ast;
-    }
+    constructor(override ast: HeadSlotNode) { super(); }
 
     /** 边界零尺寸 */
     override prepareLayout() {}
@@ -81,13 +77,14 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
     onTemporal(node: TemporalNodeBase) { this.members.push(node); }
 
     createTracks(): TrackArrangement {
-        const { slots, gap } = this.ast.owner;
+        const { slots, gap: rowGap } = this.ast.owner;
         return {
             // 首边界的序号标识这一次出现：同一处源码（如宏）的多次展开各有自己的行
             laneKey: `head/rows/${this.order}`,
             hostIndex: null,
-            measure(members, host) {
+            measure(members, host, scale = 1) {
                 // 各槽从首个在场行的轴起向下排，空行不占高度和间距
+                const gap = rowGap * scale;
                 let index = 0;
                 const columns = slots.map(slot => {
                     let first: Extent | undefined;
@@ -169,7 +166,7 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
     }
 
     private packRows(slot: HeadSlotNode, target: number, { cells, reach }: HeadLayout) {
-        const gap = this.ast.owner.size * ITEM_GAP_EM;
+        const gap = sizeOf(this) * ITEM_GAP_EM;
         const fromLeft = slot.name === "left";
         const direction = fromLeft ? 1 : -1;
         for (const row of slot.rows) {

@@ -12,6 +12,8 @@ import {
     NoteNode,
     RestNode,
     TupletNode,
+    sizeOf,
+    type FoldTemporal,
     type GraceTemporal,
     type LayoutAttachment,
     type LineOf,
@@ -115,10 +117,9 @@ export interface StaffModel {
     readonly partial: ReadonlySet<LayoutAttachment>;
 }
 
-type Fold = TemporalNodeBase & { readonly ast: FoldNode; readonly members: readonly TemporalNodeBase[] };
 type Arpeggio = TemporalNodeBase & { readonly ast: ArpeggioNode; readonly host: TemporalNodeBase };
 
-export const isFold = (node?: TemporalNodeBase): node is Fold => node?.ast instanceof FoldNode;
+export const isFold = (node?: TemporalNodeBase): node is FoldTemporal => node?.ast instanceof FoldNode;
 export const isGrace = (node?: TemporalNodeBase): node is GraceTemporal => node?.ast instanceof GraceNode;
 export const isArpeggio = (node?: TemporalNodeBase): node is Arpeggio => node?.ast instanceof ArpeggioNode;
 const isNote = (node: TemporalNodeBase): node is NoteTemporalNode => node.ast instanceof NoteNode;
@@ -186,7 +187,7 @@ export function findStaves(lowering: LoweringResult): (track: Track) => Staff | 
     for (const [voice, list] of sounds) {
         const head = headOf(voice);
         let entry = entries.get(head);
-        if (!entry) entries.set(head, entry = { sum: 0, count: 0, size: (list[0].ast as NoteNode | RestNode).size, voices: [] });
+        if (!entry) entries.set(head, entry = { sum: 0, count: 0, size: sizeOf(list[0]), voices: [] });
         entry.voices.push(voice);
         for (const sound of list) {
             const pitch = isNote(sound) && spell(sound);
@@ -421,7 +422,7 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
         flush(node.track);
         const pitched = notes.filter(note => note.name !== "0" && note.name !== "8");
         const event: SoundEvent = {
-            scale: notes[0].ast.size / staff.size,
+            scale: sizeOf(notes[0]) / staff.size,
             grace,
             hidden: pitched.length === 0 && notes.every(note => note.name === "8"),
             pieces: [piece(node, value)],

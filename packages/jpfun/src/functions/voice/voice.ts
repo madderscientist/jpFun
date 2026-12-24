@@ -9,8 +9,8 @@ import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
-import { TemporalNodeBase } from "../temporal.js";
-import { lyricNameStyle, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
+import { sizeOf, TemporalNodeBase } from "../temporal.js";
+import { lyricLabels, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
 import { VoicesNode } from "./voices.js";
 
 /** 无大括号时标签右侧的空隙，相对声部字号 */
@@ -295,10 +295,7 @@ L: la la la
         // 每个成员的列结构完全一致，从而把所有声部名归并到同一列
         const parent = this.parent;
         // 多声部时同时在名称右侧预留大括号的横向空间
-        const braceSpace = parent instanceof VoicesNode && parent.voices.length > 1
-            ? parent.braceSpace
-            : 0;
-        const nameHost = new VoiceNameTemporal(this, braceSpace);
+        const nameHost = new VoiceNameTemporal(this, parent instanceof VoicesNode && parent.voices.length > 1 ? parent : 0);
         if (this.lyrics.length > 0) {
             const group: VoiceLyricsGroup = {
                 nameHost,
@@ -402,39 +399,34 @@ L: la la la
 }
 
 export class VoiceNameTemporal extends TemporalNodeBase {
-    declare ast: VoiceNode;
-
-    /** 名称右侧为大括号预留的横向空间，0 表示不需要 */
-    private readonly braceSpace: number;
-
-    constructor(ast: VoiceNode, braceSpace: number) {
+    /** 名称右侧为大括号预留的空间，由声部组随字号计算或直接指定宽度，0 表示不需要 */
+    constructor(override ast: VoiceNode, private readonly brace: VoicesNode | number) {
         super();
-        this.ast = ast;
-        this.braceSpace = braceSpace;
         this.mergeKey = -2;
         // 既没有名称、也不需要括号空间和标签列时只保留不可见的占位事件：
         // 它不进入可见对象，也不让空声部失去默认槽位高度。遮住 prepareLayout 即退出视觉布局
-        if (!ast.name && braceSpace <= 0 && !ast.lyrics.some(lyric => lyric.name)) {
+        if (!ast.name && typeof brace === "number" && brace <= 0 && !ast.lyrics.some(lyric => lyric.name)) {
             (this as TemporalNodeBase).prepareLayout = undefined;
         }
     }
 
     override prepareLayout(host: LayoutHost<PreparedRichLine | null>, context: LayoutPrepareContext) {
         const { box } = host;
+        const size = sizeOf(this);
         const name = host.data = this.ast.name
-            ? prepareRichLine(this.ast.name, voiceNameStyle(this.ast.size, this.ast.font), context.textMeasurer)
+            ? prepareRichLine(this.ast.name, voiceNameStyle(size, this.ast.font), context.textMeasurer)
             : null;
         // 声部名和歌词行名称共用这一列，列宽取其中最宽的一个
         let labelWidth = name?.w ?? 0;
-        const lyricStyle = lyricNameStyle(this.ast.size, this.ast.font);
-        for (const lyric of this.ast.lyrics) {
-            if (!lyric.name) continue;
-            labelWidth = Math.max(labelWidth, prepareRichLine(lyric.name, lyricStyle, context.textMeasurer).w);
+        if (this.ast.lyrics.length) {
+            for (const label of lyricLabels(this, context).names) {
+                if (label) labelWidth = Math.max(labelWidth, label.w);
+            }
         }
 
         // 没有大括号时也要在标签右侧留出与内容分离的空隙
-        const rightSpace = this.braceSpace > 0 ? this.braceSpace
-            : labelWidth > 0 ? this.ast.size * NAME_GAP_RATIO : 0;
+        const braceSpace = typeof this.brace === "number" ? this.brace : this.brace.braceSpaceAt(this.track.scale);
+        const rightSpace = braceSpace > 0 ? braceSpace : labelWidth > 0 ? size * NAME_GAP_RATIO : 0;
 
         // 对齐点放在标签右边界：同一列共享 `x + anchor`，因此长短不一的声部名会右对齐，
         // 括号空间统一落在对齐点右侧

@@ -8,6 +8,7 @@ import {
     liftHost,
     paintVisual,
     reserveHost,
+    sizeOf,
     type GraceTemporal,
     type HostPainter,
     type LayoutHost,
@@ -132,7 +133,6 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
             place(member, rect.x * space, Number.isFinite(rect.y) ? rect.y * space : 0);
         }
     }
-    let above = Math.min(lo, -2 * space), below = Math.max(hi, 2 * space);
     for (let i = 0; fold && i < fold.members.length; i++) {
         const child = fold.members[i];
         if (isLeaf(child) || child === inner) continue;
@@ -140,17 +140,10 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
         context.prepareHost(member);
         painted.push(member);
         const bounds = getLayoutBounds(member);
-        let y: number;
-        if (i < fold.ast.contents.length) {
-            above -= (i ? fold.ast.aboveGaps[i - 1] : 0) + bounds.h;
-            y = above - bounds.y;
-            lo = Math.min(lo, above);
-        } else {
-            y = below + fold.ast.belowGaps[i - fold.ast.contents.length] - bounds.y;
-            below = y + bounds.y + bounds.h;
-            hi = Math.max(hi, below);
-        }
-        place(member, -member.box.anchor, y);
+        const edge = fold.memberTop(i, bounds.h, Math.min(lo, -2 * space), Math.max(hi, 2 * space));
+        lo = Math.min(lo, edge);
+        hi = Math.max(hi, edge + bounds.h);
+        place(member, -member.box.anchor, edge - bounds.y);
     }
 
     box.w = right - left;
@@ -167,7 +160,8 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
     ports["body.left"] = { x: box.anchor + ink.head[0] * space, y: box.visualAxis };
     ports["body.right"] = { x: box.anchor + ink.head[1] * space, y: box.visualAxis };
     // 与简谱相同的歌词目标：音符与增时线
-    const { ast } = fold?.members.find(isLeaf) ?? node;
+    const leaf = fold?.members.find(isLeaf) ?? node;
+    const { ast } = leaf;
     if (ast instanceof NoteNode || ast instanceof DashNode) {
         ports["lyric"] = { x: box.anchor, y: box.visualAxis + Math.max(bottom, 2 * space) };
     }
@@ -176,7 +170,7 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
     else if (ast instanceof RestNode) {
         const alpha = 6 / Math.sqrt(host.node.T.toNumber());
         host.springConfig.alpha_L = host.springConfig.alpha_R = alpha;
-        box.w += ast.size * 0.25;
+        box.w += sizeOf(leaf) * 0.25;
     }
 }
 

@@ -24,11 +24,13 @@ export interface TrackPlacement {
  *
  * @param members 每个成员的完整子树占用；null 表示该成员本行没有任何内容
  * @param host    居中时省略；外贴（outside）或因相交而让位时给出宿主的完整占用，成员应排在它之外
+ * @param scale   宿主轨的累计倍率，用于换算分组自身的字号和间距，传入的占用已是实际尺寸
  * @returns       与 members 等长；null 表示该成员本行不占位
  */
 export type MeasureFn = (
     members: readonly (Extent | null)[],
     host?: Extent,
+    scale?: number,
 ) => readonly (TrackPlacement | null)[];
 
 /**
@@ -93,13 +95,18 @@ export class Track {
      */
     readonly part: Track;
 
+    /** 排版尺寸的累计倍率，普通分支沿用父轨的倍率 */
+    readonly scale: number;
+
     /**
      * parent 是本轨从哪条基线分叉而来，根轨为 null；新声部据此继承力度这类持续状态
      * starts 是作为分组分支新开的单位：voice 是父轨分部里的新声部，part 连分部一起新开；缺省延续父轨的声部与分部
+     * scale 是相对父轨的排版倍率
      */
-    constructor(readonly parent: Track | null = null, starts?: "voice" | "part") {
+    constructor(readonly parent: Track | null = null, starts?: "voice" | "part", scale = 1) {
         this.voiceRoot = parent && !starts ? parent.voiceRoot : this;
         this.part = parent && starts !== "part" ? parent.part : this;
+        this.scale = (parent?.scale ?? 1) * scale;
     }
 
     /** 本轨是否是 ancestor 自身，或沿 parent 链从它分出的后代轨（含未挂入 groups 的私有子轨） */

@@ -2,7 +2,7 @@ import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeB
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -106,16 +106,14 @@ export class TextNode extends ASTFunctionNode {
 TextNode satisfies ASTFunctionClass;
 
 class TextTemporalNode extends TemporalNodeBase {
-    declare ast: TextNode;
-
-    constructor(ast: TextNode) {
+    constructor(override ast: TextNode) {
         super();
-        this.ast = ast;
         this.mergeKey = MERGE_KEY_DEFAULT;
     }
 
     override prepareLayout(host: LayoutHost<PreparedRichLine[]>, context: LayoutPrepareContext) {
-        const { text, align, size, font, lineHeight } = this.ast;
+        const { text, align, font, lineHeight } = this.ast;
+        const size = sizeOf(this);
         const { box } = host;
         const style: TextStyle = { fontSize: size, fontFamily: font, fill: "#000", textAlign: align };
         const lines = host.data = parseRichText(text).map(runs => prepareRichLine(runs, style, context.textMeasurer));
@@ -136,12 +134,13 @@ class TextTemporalNode extends TemporalNodeBase {
     }
 
     override paint({ box, data: lines }: LayoutHost<PreparedRichLine[]>, painter: Painter) {
-        const { align, lineHeight, size } = this.ast;
+        const { align, lineHeight } = this.ast;
+        const step = lineHeight * lines[0].style.fontSize;
         const x = box.x + (align === "center" ? box.w / 2 : align === "right" ? box.w : 0);
         let y = box.y + lines[0].baseline;
         for (const line of lines) {
             paintRichLine(painter, line, x, y);
-            y += lineHeight * size;
+            y += step;
         }
     }
 }

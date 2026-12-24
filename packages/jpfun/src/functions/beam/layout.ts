@@ -34,23 +34,11 @@ export class BeamLayoutAttachment implements LayoutAttachment {
     readonly kind = "beam";
     layer = "foreground" as const;
 
-    readonly endPoints: TemporalNodeBase[];
-    readonly explicit: boolean;
-    readonly sourceSpan: SourceSpan;
-    /** 端点字号不随布局变化，装饰尺寸可以一次算定 */
-    private readonly fontSize: number;
-    private readonly strokeWidth: number;
-
-    constructor(endPoints: TemporalNodeBase[], explicit: boolean, sourceSpan: SourceSpan) {
-        this.endPoints = endPoints;
-        this.explicit = explicit;
-        this.sourceSpan = sourceSpan;
-        this.fontSize = endPoints.reduce(
-            (size, endpoint) => endpoint.visual ? Math.max(size, sizeOf(endpoint)) : size,
-            0,
-        );
-        this.strokeWidth = divLineWidth(this.fontSize);
-    }
+    constructor(
+        readonly endPoints: TemporalNodeBase[],
+        readonly explicit: boolean,
+        readonly sourceSpan: SourceSpan,
+    ) {}
 
     /** 显式连梁只连同轨、同行的相邻主体（可跨小节线），div 生成的连梁不能跨行；直接相邻的元素使用更短的自然弹簧间距 */
     prepareHorizontal(lines: readonly LineView[], { lineOf }: LayoutContext) {
@@ -98,6 +86,9 @@ export class BeamLayoutAttachment implements LayoutAttachment {
     }
 
     private collectRegions(available: LayoutHost[], regions: LayoutRegion[]) {
+        // 端点字号不随布局变化，装饰尺寸可以一次算定
+        const fontSize = available.reduce((size, host) => Math.max(size, sizeOf(host.node)), 0);
+        const strokeWidth = divLineWidth(fontSize);
         // 后置平移可能改变视觉顺序；同 x 时保留第一个起点、最后一个终点。
         const connect = (from: number, to: number, level?: number) => {
             const port = level === undefined ? undefined : divLinePortName(level, "left");
@@ -115,10 +106,10 @@ export class BeamLayoutAttachment implements LayoutAttachment {
             if (level !== undefined) {
                 for (let i = from; i <= to; i++) claimDivLine(available[i], level);
             }
-            const y = first.box.y + (port ? first.ports[port].y : first.box.h + this.fontSize * 0.12);
+            const y = first.box.y + (port ? first.ports[port].y : first.box.h + fontSize * 0.12);
             regions.push({
-                x: Math.min(startX, endX), y: y - this.strokeWidth / 2,
-                w: Math.abs(endX - startX), h: this.strokeWidth,
+                x: Math.min(startX, endX), y: y - strokeWidth / 2,
+                w: Math.abs(endX - startX), h: strokeWidth,
             });
         };
         for (const { level, from, to } of divLineRuns(available)) connect(from, to, level);

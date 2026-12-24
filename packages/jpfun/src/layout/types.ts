@@ -120,7 +120,7 @@ export type HorizontalLayoutHook = (context: HorizontalLayoutHookContext) => voi
  * 排版前的共享资源
  *
  * textMeasurer 只负责确定性文本测量
- * 字号由具体视觉函数在 parse 时固化为 px，不属于布局上下文
+ * 基准字号由具体视觉函数在 parse 时固化为 px，排版倍率取自所在轨道
  */
 export interface LayoutResources {
     textMeasurer: TextMeasurer;

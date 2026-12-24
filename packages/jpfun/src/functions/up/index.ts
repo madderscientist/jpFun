@@ -280,16 +280,15 @@ export class DownNode extends FoldNode {
 UpNode satisfies ASTFunctionClass;
 DownNode satisfies ASTFunctionClass;
 
+export type { FoldTemporal };
+
 class FoldTemporal extends TemporalNodeBase {
-    declare ast: FoldNode;
-
-    /** 按 ast.children 构建：members[0] 是宿主，`[1, ast.contents.length)` 向上叠，其余向下叠 */
-    readonly members: readonly TemporalNodeBase[];
-
-    constructor(ast: FoldNode, members: readonly TemporalNodeBase[]) {
+    constructor(
+        override ast: FoldNode,
+        /** 按 ast.children 构建：members[0] 是宿主，`[1, ast.contents.length)` 向上叠，其余向下叠 */
+        readonly members: readonly TemporalNodeBase[],
+    ) {
         super();
-        this.ast = ast;
-        this.members = members;
 
         const host = members[0];
         this.mergeKey = host && host.mergeKey !== host.order ? host.mergeKey : MERGE_KEY_DEFAULT;
@@ -368,6 +367,16 @@ class FoldTemporal extends TemporalNodeBase {
         first?.painter.prepareHorizontal?.(first, line, context);
     }
 
+    /** 在已有上下沿外叠放成员，返回其占用上沿；五线谱把符头并入谱身后仍按原下标取间距 */
+    memberTop(index: number, height: number, top: number, bottom: number) {
+        const { contents, aboveGaps, belowGaps } = this.ast;
+        if (index < contents.length) {
+            const gap = index === 0 ? 0 : aboveGaps[index - 1] * this.track.scale;
+            return top - (gap + height);
+        }
+        return bottom + belowGaps[index - contents.length] * this.track.scale;
+    }
+
     /**
      * 宿主留在轨道基线上，其余成员按书写顺序向上或向下叠放
      *
@@ -375,40 +384,34 @@ class FoldTemporal extends TemporalNodeBase {
      * 每个成员独立执行局部横排，宿主继承含框约束的占位，其余成员仍沿宿主锚点悬挂。
      */
     override prepareLayout(host: LayoutHost, context: LayoutPrepareContext) {
-        const members = this.members.map(context.hostOf);
-        const offsets: number[] = [];
+        if (!this.members.length) return;
+        const members = this.members.map(node => ({ host: context.hostOf(node), x: 0, y: 0 }));
         const { box, ports } = host;
-        const [first] = members;
-        if (!first) return;
-        const aboveCount = this.ast.contents.length;
+        const first = members[0].host;
         // 整体的修饰交给宿主绘制：减时线落在它的数字与下八度点之间，而不是压在整个盒子下面
         first.addon = host.addon;
         host.addon = undefined;
         box.w = context.prepareHost(first);
-        for (let index = 1; index < members.length; index++) context.prepareHost(members[index]);
 
         // 横向完全等于宿主：上下的标记（变速、注释、力度）常常比音符宽得多，
         // 让它们撑宽盒子会把右邻推开一大截；它们画在基线外侧，伸出盒外也不会碰撞
         const anchor = first.box.x + first.box.anchor;
-        offsets[0] = 0;
+        members[0].x = first.box.x;
 
         // 以宿主盒顶为 0，向上得到负坐标、向下得到正坐标，最后整体下移
         const firstBounds = getLayoutBounds(first);
-        let top = firstBounds.y;
-        for (let i = 1; i < aboveCount; i++) {
-            const gap = this.ast.aboveGaps[i - 1];
-            const bounds = getLayoutBounds(members[i]);
-            offsets[i] = top - gap - bounds.y - bounds.h;
-            top -= gap + bounds.h;
+        let top = firstBounds.y, bottom = top + firstBounds.h;
+        for (let i = 1; i < members.length; i++) {
+            const member = members[i];
+            context.prepareHost(member.host);
+            const bounds = getLayoutBounds(member.host);
+            const edge = this.memberTop(i, bounds.h, top, bottom);
+            member.x = anchor - member.host.box.anchor;
+            member.y = edge - bounds.y;
+            top = Math.min(top, edge);
+            bottom = Math.max(bottom, edge + bounds.h);
         }
-        let bottom = firstBounds.y + firstBounds.h;
-        for (let i = aboveCount; i < members.length; i++) {
-            const gap = this.ast.belowGaps[i - aboveCount];
-            const bounds = getLayoutBounds(members[i]);
-            offsets[i] = bottom + gap - bounds.y;
-            bottom += gap + bounds.h;
-        }
-        for (let i = 0; i < offsets.length; i++) offsets[i] -= top;
+        for (const member of members) member.y -= top;
 
         box.h = bottom - top;
         box.anchor = anchor;
@@ -416,18 +419,17 @@ class FoldTemporal extends TemporalNodeBase {
         box.visualAxis = first.box.visualAxis - top;
 
         // 宿主代表整个折叠体：弹簧与端口原样上提，减时线、歌词等端口于是与普通音符完全一致，关系函数不需要认识 up
-        composeHost(host, members.map((member, i) => ({ host: member, x: anchor - member.box.anchor, y: offsets[i] })));
+        composeHost(host, members);
 
         // 代表成员没声明核心范围时退回它的整个盒子
         ports["body.left"] ??= { x: first.box.x, y: box.visualAxis };
         ports["body.right"] ??= { x: first.box.x + first.box.w, y: box.visualAxis };
 
         // 唯一的例外：连音线要接到最上面那个成员的顶部
-        const topIndex = aboveCount - 1;
-        const topMember = members[topIndex];
+        const { host: topMember, y } = members[this.ast.contents.length - 1];
         ports["tie.top"] = {
             x: anchor,
-            y: offsets[topIndex] + (topMember.ports["tie.top"]?.y ?? getLayoutBounds(topMember, true).y),
+            y: y + (topMember.ports["tie.top"]?.y ?? getLayoutBounds(topMember, true).y),
         };
     }
 

@@ -142,7 +142,8 @@ test("倚音随宿主归入谱表，按字号缩小，符干朝上并自成连�
     const gracesOf = (source: string) => allBodies(source).filter(body => body.kind === "chord").filter(chord => chord.grace);
     deepStrictEqual(gracesOf("@grace(1''', {2'''/ 3'''/})").map(chord => [chord.scale, chord.down, !!chord.beam]), [[0.7, false, true], [0.7, false, true]]);
     // 倚音的宿主自己带倚音时仍是倚音；倚音里的声部也随宿主
-    deepStrictEqual([gracesOf("@grace(1, @grace(2, 3))").length, gracesOf("{@voices(@voice({1 2}), @voice({3 4}))}>5").length], [2, 4]);
+    deepStrictEqual(gracesOf("@grace(1, @grace(2, 3))").map(chord => chord.scale), [0.7 ** 2, 0.7]);
+    deepStrictEqual(gracesOf("{@voices(@voice({1 2}), @voice({3 4}))}>5").length, 4);
     // 倚音之间按局部时间相接：增时线合并，同音的连音线是延音线，倒写的端点按书写先后
     deepStrictEqual(gracesOf("@grace(1, {2 -})").map(chord => chord.duration), [quarter]);
     const tied = compileModel("@grace(1, {2 2 @tie()})").model;

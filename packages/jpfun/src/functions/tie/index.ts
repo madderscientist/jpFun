@@ -175,9 +175,6 @@ function reserveTieClearance(host: LayoutHost, peak: number) {
 export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     readonly kind = "tie";
     layer = "foreground" as const;
-    private readonly size: number;
-    /** 弧带中部厚度；两端收尖到 0。端点字号不随布局变化，可以一次算定 */
-    private readonly thickness: number;
     /** 端点留空的弧高；跨轨弧线必然穿过两轨之间，加高留空只会撑开轨距，因此只有同轨连音线按显式弧高留空 */
     private readonly clearance: number;
 
@@ -189,8 +186,6 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     ) {
         for (const endpoint of endPoints as TieEndpoint[]) endpoint[TIE_ENDPOINT] = true;
         this.clearance = endPoints.every(endpoint => endpoint.track === endPoints[0].track) ? height : 0;
-        this.size = Math.max(...endPoints.map(sizeOf));
-        this.thickness = Math.max(1.2, this.size * THICKNESS_RATIO);
     }
 
     reserve(host: LayoutHost) {
@@ -203,15 +198,18 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     private spansOf({ lineOf, scratch }: LayoutContext) {
         return scratch(this, () => {
             const lines = this.endPoints.map(lineOf);
+            let size = sizeOf(this.endPoints[0]);
             const arcs = new Map<number, number[]>();
             for (let i = 1; i < lines.length; i++) {
+                size = Math.max(size, sizeOf(this.endPoints[i]));
                 for (let line = Math.min(lines[i - 1], lines[i]); line <= Math.max(lines[i - 1], lines[i]); line++) {
                     const list = arcs.get(line);
                     if (list) list.push(i);
                     else arcs.set(line, [i]);
                 }
             }
-            return { lines, arcs };
+            // 弧带中部厚度取决于端点最大字号，两端收尖到 0
+            return { lines, arcs, size, thickness: Math.max(1.2, size * THICKNESS_RATIO) };
         });
     }
 
@@ -237,9 +235,7 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const { lines, arcs } = this.spansOf(context);
-        const ports = this.levelPorts(context, lines);
-        const segments = this.createSegments(context, arcs.get(context.line) ?? [], lines, ports);
+        const segments = this.createSegments(context);
         return {
             // 跨轨的弧在两轨的公共框架里测量，此时内部的轨距已定，弧带只撑开整体外沿
             regions: segments.map(({ commands, ...region }) => region),
@@ -279,13 +275,15 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     }
 
     /** 本行上的各段：同行弧线，或跨行的首段、中间行的水平段与末段 */
-    private createSegments(context: AttachmentLayoutContext, arcs: readonly number[], lines: readonly number[], ports: readonly LayoutPoint[]) {
+    private createSegments(context: AttachmentLayoutContext) {
         const { line } = context;
+        const { lines, arcs, size, thickness } = this.spansOf(context);
+        const ports = this.levelPorts(context, lines);
         const segments: TieSegment[] = [];
-        const height = this.height > 0 ? this.height : this.size * CROSS_LINE_HEIGHT_RATIO;
+        const height = this.height > 0 ? this.height : size * CROSS_LINE_HEIGHT_RATIO;
         // 多端点连音线可能折返。本次生成的各段随整条线一起登记，先记下它们的上沿。
         let top = Infinity;
-        for (const i of arcs) {
+        for (const i of arcs.get(line) ?? []) {
             // 标签书写顺序不保证时间顺序，先按谱面行升序规范化
             const [a, b] = lines[i - 1] > lines[i] ? [i, i - 1] : [i - 1, i];
             const startNode = this.endPoints[a];
@@ -294,20 +292,20 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
 
             let segment: TieSegment;
             if (first === last) {
-                segment = this.arcSegment(ports[a], ports[b]);
+                segment = this.arcSegment(ports[a], ports[b], size, thickness);
             } else if (line === first) {
                 // 首行先起弧，再沿水平段延伸到当前谱面行最右侧
-                segment = this.openingSegment(ports[a], context.lineSpan(line, startNode.track).right, height);
+                segment = this.openingSegment(ports[a], context.lineSpan(line, startNode.track).right, height, thickness);
             } else if (line === last) {
                 // 跳过声部名、大括号等位于端点列之前的系统前缀，再落弧到终点
-                segment = this.closingSegment(context.lineSpan(line, endNode.track).left, ports[b], height);
+                segment = this.closingSegment(context.lineSpan(line, endNode.track).left, ports[b], height, thickness);
             } else {
                 // 中段让开跨度内已排好的内容，极矮的弧也给两条横带之间留出一个线宽。
                 const track = startNode.track;
                 const span = context.lineSpan(line, track);
                 const above = context.getRangeExtents(span)?.top ?? context.getVisualAxis(track);
-                const y = Math.min(top, above) - Math.max(height, 2 * this.thickness);
-                segment = this.horizontalSegment(span.left, span.right, y);
+                const y = Math.min(top, above) - Math.max(height, 2 * thickness);
+                segment = this.horizontalSegment(span.left, span.right, y, thickness);
             }
             segments.push(segment);
             if (segment.w > 0) top = Math.min(top, segment.y);
@@ -315,23 +313,18 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         return segments;
     }
 
-    private resolveHeight(span: number) {
-        if (this.height > 0) return this.height;
-        return autoTieHeight(span, this.size);
-    }
-
     /** 一条三次贝塞尔的外缘配上反向内缘，得到两端收尖、中部最厚的乐谱弧线；弧高从较高端点量起 */
-    private arcSegment(start: LayoutPoint, end: LayoutPoint) {
+    private arcSegment(start: LayoutPoint, end: LayoutPoint, size: number, thickness: number) {
         if (start.x > end.x) [start, end] = [end, start];
 
         const span = end.x - start.x;
-        const run = arcHandleRun(span, this.size);
+        const run = arcHandleRun(span, size);
         const leftX = start.x + run;
         const rightX = end.x - run;
-        const height = this.resolveHeight(span);
+        const height = this.height > 0 ? this.height : autoTieHeight(span, size);
         const drop = Math.abs(end.y - start.y);
         const lift = cubicLift(height, drop);
-        const inner = cubicLift(height - this.thickness, drop);
+        const inner = cubicLift(height - thickness, drop);
 
         const commands: PathCommand[] = [
             { op: "M", x: start.x, y: start.y },
@@ -344,13 +337,13 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     }
 
     /** 跨行首段：从端点起弧，随后水平延伸到右边界 */
-    private openingSegment(start: LayoutPoint, right: number, height: number) {
+    private openingSegment(start: LayoutPoint, right: number, height: number, thickness: number) {
         const plateauY = start.y - height;
         const run = height * 1.2;
         right = Math.max(right, start.x + run);
         const curveX = start.x + run;
         const controlX = start.x + run * 0.45;
-        const bottom = plateauY + this.thickness;
+        const bottom = plateauY + thickness;
 
         return makeSegment([
             { op: "M", x: start.x, y: start.y },
@@ -364,13 +357,13 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
     }
 
     /** 跨行末段：从左边界水平进入，最后落弧到端点 */
-    private closingSegment(left: number, end: LayoutPoint, height: number) {
+    private closingSegment(left: number, end: LayoutPoint, height: number, thickness: number) {
         const plateauY = end.y - height;
         const run = height * 1.2;
         left = Math.min(left, end.x - run);
         const curveX = end.x - run;
         const controlX = end.x - run * 0.45;
-        const bottom = plateauY + this.thickness;
+        const bottom = plateauY + thickness;
 
         return makeSegment([
             { op: "M", x: left, y: plateauY },
@@ -382,12 +375,12 @@ export class TieLayoutAttachment implements LayoutAttachment, PlaybackRelation {
         ]);
     }
 
-    private horizontalSegment(left: number, right: number, y: number) {
+    private horizontalSegment(left: number, right: number, y: number, thickness: number) {
         return makeSegment([
             { op: "M", x: left, y },
             { op: "L", x: right, y },
-            { op: "L", x: right, y: y + this.thickness },
-            { op: "L", x: left, y: y + this.thickness },
+            { op: "L", x: right, y: y + thickness },
+            { op: "L", x: left, y: y + thickness },
             { op: "Z" },
         ]);
     }

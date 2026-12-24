@@ -13,7 +13,17 @@ import {
     type LayoutPoint,
     type LayoutPrepareContext,
     type Rect,
+    type Scratch,
 } from "./types.js";
+
+/** 每轮排版一份；需要按公共节点共享数据的画法可在自己的键下再建一份 */
+export function createScratch(): Scratch {
+    const values = new Map<object, unknown>();
+    return <T>(owner: object, init: () => T) => {
+        if (!values.has(owner)) values.set(owner, init());
+        return values.get(owner) as T;
+    };
+}
 
 /** 四边的量，正值向外 */
 export type Sides = Record<"left" | "right" | "top" | "bottom", number>;

@@ -32,7 +32,7 @@ test("默认函数注册表、内置函数的定义、音名表、诊断工厂�
     throws(() => Object.assign(NoteNameMap, { C: 1 }), TypeError);
     throws(() => Object.assign(Diagnostic.error, { MissingArg: undefined }), TypeError);
     throws(() => Object.assign(Diagnostic, { warning: {} }), TypeError);
-    // 样式取自 lowering 结果，画笔与测量器拿到的都是借用
+    // 样式在排版时生成，画笔与测量器拿到的都是借用
     for (const source of [
         "#1 b2", "@tempo(84)", "@grace(1,{2})", "@meter(0,0)", "@voices(@voice(1),@voice(2))",
         "@key(D) @meter(4,4) @rest(3) @tuplet({1 2 3},2) $fine",

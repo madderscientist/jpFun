@@ -7,6 +7,7 @@ import type { AttachmentPainter, NotationFactory } from "../src/layout/notation.
 import { isLayoutAttachment, type HostPainter, type LayoutAttachment, type LayoutHost, type Rect } from "../src/layout/types.js";
 import { divLinePortName } from "../src/functions/div/index.js";
 import { GraceTemporal } from "../src/functions/grace/index.js";
+import { SymbolNode } from "../src/functions/symbol/index.js";
 import type { LoweringResult } from "../src/lowering/types.js";
 import { lowerScore } from "../src/pipeline.js";
 import { anchorX, assertNear, axisY, emptyGeometry, firstRegion, layoutContext, probe, recordCommands, regionsOf } from "./helpers.js";
@@ -49,6 +50,19 @@ test("覆盖画法后，关系的留白与微调的占位照常生效，且不�
     const plain = notes(arrange("@box(1@a) 2@b 3 @tie(a,b)", notation));
     assertNear(next.box.x, plain[2].box.x + 10, "微调的占位应作用于覆盖画法");
     deepStrictEqual(recordCommands(arrange(lowering)), before);
+});
+
+test("记谱法按节点或符号定义缓存数据时，歌词行名和符号仍按各自的尺寸排版", () => {
+    const { lowering } = lowerScore("@voice(1,Lead,Row=A) $p");
+    const notation: NotationFactory = ({ timeOrder }, { scratch }) => {
+        for (const node of timeOrder) {
+            scratch(node, () => node.order);
+            const { ast } = node;
+            if (ast instanceof SymbolNode && ast.definition) scratch(ast.definition, () => ast.size);
+        }
+        return {};
+    };
+    deepStrictEqual(recordCommands(arrange(lowering, notation)), recordCommands(arrange(lowering)));
 });
 
 test("改画附件：它的留白与行划分限制随之失效，依赖它的查询读到新几何", () => {

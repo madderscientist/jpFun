@@ -23,7 +23,7 @@ import { BeamLayoutAttachment } from "../beam/layout.js";
 import { DIV_ADDON_KEY } from "../div/index.js";
 import { deepFreeze } from "../../freeze.js";
 
-/** 倚音相对宿主的字号比例 */
+/** 倚音相对宿主的排版倍率 */
 const GRACE_SCALE = 0.7;
 /**
  * 肩线端口：倚音相对宿主的纵向定位基准
@@ -34,22 +34,6 @@ const GRACE_SCALE = 0.7;
 const SHOULDER_PORT = "shoulder";
 
 type GraceSide = "pre" | "post";
-
-/**
- * 递归缩小一棵子树里所有已冻结的字号
- *
- * 字号在 parse 时就冻结进各具体函数的 size 字段，而「谁是倚音」要到关系去糖时才知道，
- * 所以只能在此刻回头改。这发生在 parse 进行中，不违反「AST parse 后只读」。
- */
-function scaleFontSize(node: ASTNodeBase, factor: number) {
-    const sized = node as { size?: number; gap?: number; minGap?: number; aboveGaps?: number[]; belowGaps?: number[] };
-    if (typeof sized.size === "number") sized.size *= factor;
-    if (typeof sized.gap === "number") sized.gap *= factor;
-    if (typeof sized.minGap === "number") sized.minGap *= factor;
-    sized.aboveGaps?.forEach((_, i, a) => a[i] *= factor);
-    sized.belowGaps?.forEach((_, i, a) => a[i] *= factor);
-    for (const child of node.children ?? []) scaleFontSize(child, factor);
-}
 
 export class GraceNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -154,7 +138,6 @@ export class GraceNode extends ASTFunctionNode {
         }
         this.adopt(this.host);
         this.adopt(this.grace);
-        scaleFontSize(this.grace, GRACE_SCALE);
     }
 
     private adopt(node: ASTNodeBase) {
@@ -168,7 +151,7 @@ export class GraceNode extends ASTFunctionNode {
         const { host, grace } = this;
 
         // 倚音内容是一个子域：在私有根轨上展开，根轨不挂进宿主轨的分组，其中的并行结构另开声部
-        const root = new Track(track);
+        const root = new Track(track, undefined, GRACE_SCALE);
         let hostEvents: TemporalNodeBase[] = [];
         let columns: TemporalNodeBase[][] = [];
         const attachments: LoweringAttachment[] = [];
@@ -240,18 +223,11 @@ const GRACE_RISE = 0.18;
 
 /** 倚音复合体：宿主与倚音都折叠在这一个盒子里，对外只是一个可见事件 */
 export class GraceTemporal extends TemporalNodeBase {
-    declare ast: GraceNode;
-
-    readonly host: TemporalNodeBase;
     /** 可见倚音按局部时间成列，同列成员分属不同声部 */
     readonly graceColumns: readonly (readonly TemporalNodeBase[])[];
     /** graceColumns 按列展开 */
     readonly graces: readonly TemporalNodeBase[];
 
-    /** 倚音子域的根轨：由宿主轨分出，不挂进它的分组，子域之外不可见 */
-    private readonly root: Track;
-    /** 倚音内容里声明的附件，随子域排版 */
-    private readonly attachments: readonly LoweringAttachment[];
     /**
      * 倚音内容的全部事件（含不可见的状态事件）按局部时间列展开，映射到已随时值减半的局部起点
      * 成员的 t 包含借时，倚音之间的书写顺序与相接看这里
@@ -260,19 +236,16 @@ export class GraceTemporal extends TemporalNodeBase {
     private readonly members: readonly TemporalNodeBase[];
 
     constructor(
-        ast: GraceNode,
-        host: TemporalNodeBase,
+        override ast: GraceNode,
+        readonly host: TemporalNodeBase,
         columns: readonly (readonly TemporalNodeBase[])[],
-        root: Track,
-        attachments: readonly LoweringAttachment[],
+        /** 倚音子域的根轨：由宿主轨分出，不挂进它的分组，子域之外不可见 */
+        private readonly root: Track,
+        /** 倚音内容里声明的附件，随子域排版 */
+        private readonly attachments: readonly LoweringAttachment[],
         ctx: LoweringContext,
     ) {
         super();
-        this.ast = ast;
-        this.host = host;
-        this.root = root;
-        this.attachments = attachments;
-
         this.T.copyFrom(host.T);
         this.mergeKey = host.mergeKey;
 
@@ -400,7 +373,7 @@ export class GraceTemporal extends TemporalNodeBase {
         const hostWidth = context.prepareHost(host);
         const { box, ports } = self;
 
-        const graceEm = this.ast.size * GRACE_SCALE;
+        const graceEm = this.ast.size * this.root.scale;
         const sideGap = graceEm * 0.2;
         const rise = graceEm * GRACE_RISE;
         const pre = this.ast.side === "pre";
@@ -446,7 +419,7 @@ export class GraceTemporal extends TemporalNodeBase {
 
         const { hookOrigin } = data;
         if (!hookOrigin) return;
-        const graceEm = this.ast.size * GRACE_SCALE;
+        const graceEm = this.ast.size * this.root.scale;
         const dir = this.ast.side === "pre" ? 1 : -1;
         painter.drawPath(
             HOOK_COMMANDS,

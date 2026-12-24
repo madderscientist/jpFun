@@ -90,7 +90,7 @@ export function solveVerticalAxes(
         let extent: Extent | null = row?.hosts.length ? { top: row.top, bottom: row.bottom } : null;
         if (row?.local.length) extent = measure(row.local, row, extent);
         if (row?.through !== undefined) extent = includeExtent(extent, 0, 0);
-        if (solved.length) extent = arrange(solved, row, extent);
+        if (solved.length) extent = arrange(solved, row, extent, track.scale);
         if (row?.group.length) {
             project(track, 0, true);
             extent = measure(row.group, row, extent);
@@ -100,7 +100,7 @@ export function solveVerticalAxes(
     };
 
     /** 先合并能居中的分组，等宿主占用完整后再排其余分组 */
-    const arrange = (solved: readonly Solved[], own: Row | undefined, extent: Extent | null) => {
+    const arrange = (solved: readonly Solved[], own: Row | undefined, extent: Extent | null, scale: number) => {
         const centered = own ? [own] : [];
         const spanned = own?.spans || own?.through !== undefined;
         const yields = (first: number, end: number) => {
@@ -110,7 +110,7 @@ export function solveVerticalAxes(
             return false;
         };
         const apply = ({ group, members }: Solved, host?: Extent) => {
-            group.measure(members, host).forEach((placement, i) => {
+            group.measure(members, host, scale).forEach((placement, i) => {
                 if (!placement) return;
                 const { offset, extent: { top, bottom } } = placement;
                 offsets.set(group.members[i], offset);

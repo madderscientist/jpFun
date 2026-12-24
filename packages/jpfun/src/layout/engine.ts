@@ -1,13 +1,13 @@
 import { Diagnostic } from "../diagnostic.js";
 import { sizeOf, type TemporalNodeBase } from "../functions/temporal.js";
 import type { LoweringResult } from "../lowering/types.js";
-import { ABSENT, createHost, isSettled, localBounds, offsetOf, placeHost } from "./host.js";
+import { ABSENT, createHost, createScratch, isSettled, localBounds, offsetOf, placeHost } from "./host.js";
 import { alignHorizontalBars, prepareHorizontalLine, type HorizontalWindow } from "./horizontal.js";
 import { createMeasurement } from "./measure.js";
 import { bindNotation, type NotationFactory } from "./notation.js";
 import { paginateLayoutLines, PageLayoutError, placePageNumbers, splitLayoutLines, type DocumentLayoutPage } from "./page.js";
 import { createSubdomains } from "./subdomain.js";
-import type { HorizontalSolver, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect, Scratch } from "./types.js";
+import type { HorizontalSolver, LayoutContext, LayoutHost, LayoutPrepareContext, LayoutResources, LineOf, PlacedAttachment, Rect } from "./types.js";
 import type { VerticalSolution } from "./vertical.js";
 
 
@@ -48,11 +48,6 @@ export function layoutDocument(
     const { lines, lineOf } = splitLayoutLines(result);
     const hosts = new Map<TemporalNodeBase, LayoutHost>();
     const diagnostics = [...result.diagnostics];
-    const scratches = new Map<object, unknown>();
-    const scratch: Scratch = <T>(owner: object, init: () => T) => {
-        if (!scratches.has(owner)) scratches.set(owner, init());
-        return scratches.get(owner) as T;
-    };
     // 准备主体之外的一切只读本轮：主体只由画法在准备时新建，几何不会静默落在原点
     const query: LayoutContext = {
         textMeasurer: resources.textMeasurer,
@@ -63,7 +58,7 @@ export function layoutDocument(
             if (!host || !isSettled(host)) throw new Error(`Layout host requested for unprepared node "${node.kind}"`);
             return host;
         },
-        scratch,
+        scratch: createScratch(),
     };
     const notation = bindNotation(result, query, options.notation);
     const { hostPainter, rowOf } = notation;

@@ -10,7 +10,7 @@ import {
     ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
     type LengthValue, type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { MERGE_KEY_ANCHOR, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 
 // 同刻先确定拍号，休止只与休止合列，普通音符随后进入
 const REST_KEY = Number.MAX_VALUE;
@@ -143,21 +143,18 @@ export class RestNode extends ASTFunctionNode {
 RestNode satisfies ASTFunctionClass;
 
 interface RestLayout {
+    textStyle: TextStyle;
     metrics: GlyphMetrics;
     lineWidth: number;
 }
 
 class RestTemporal extends TemporalNodeBase {
-    declare ast: RestNode;
     readonly measureDuration = new Fraction();
-    private readonly textStyle: TextStyle;
 
-    constructor(ast: RestNode) {
+    constructor(override ast: RestNode) {
         super();
-        this.ast = ast;
         this.mergeKey = REST_KEY;
         (this as RestHost)[REST_HOST] = this;
-        this.textStyle = Object.freeze({ fontSize: ast.size, fontFamily: ast.font, fontWeight: ast.weight, textAlign: "center" });
     }
 
     override onTimeState(state: TimeState) {
@@ -183,14 +180,15 @@ class RestTemporal extends TemporalNodeBase {
     }
 
     override prepareLayout(host: LayoutHost<RestLayout>, context: LayoutPrepareContext) {
-        const size = this.ast.size;
+        const size = sizeOf(this);
         const { box } = host;
         // 抵消布局器的时长平方根缩放，左右弹簧自然长度固定为 6px
         const alpha = 6 / Math.sqrt(this.T.toNumber());
         host.springConfig.alpha_L = host.springConfig.alpha_R = alpha;
-        const metrics = context.textMeasurer.measureText(String(this.ast.count), this.textStyle);
+        const textStyle = Object.freeze({ fontSize: size, fontFamily: this.ast.font, fontWeight: this.ast.weight, textAlign: "center" });
+        const metrics = context.textMeasurer.measureText(String(this.ast.count), textStyle);
         const lineWidth = Math.max(this.ast.width, metrics.w + size * 0.5);
-        host.data = { metrics, lineWidth };
+        host.data = { textStyle, metrics, lineWidth };
         box.w = lineWidth + size * 0.25;
         box.h = metrics.h + size * 0.5;
         box.anchor = size * 0.4;
@@ -210,7 +208,7 @@ class RestTemporal extends TemporalNodeBase {
         const snug: HorizontalLayoutHook = ({ start, snug }) => snug(start);
         const before = barAt(column - 1);
         if (before !== node) {
-            const gap = this.ast.size * 0.25;
+            const gap = sizeOf(this) * 0.25;
             line.registerHorizontalLayoutHook([node, node], ({ start, separate }) => separate(start, gap));
             line.registerHorizontalLayoutHook([before, node], snug);
         }
@@ -218,8 +216,8 @@ class RestTemporal extends TemporalNodeBase {
         if (after !== node) line.registerHorizontalLayoutHook([node, after], snug);
     }
 
-    override paint({ box, data: { metrics, lineWidth } }: LayoutHost<RestLayout>, painter: Painter) {
-        const { size, count } = this.ast;
+    override paint({ box, data: { textStyle, metrics, lineWidth } }: LayoutHost<RestLayout>, painter: Painter) {
+        const size = textStyle.fontSize;
         const left = box.x;
         const axis = box.y + box.visualAxis;
         const stroke = size * 0.12;
@@ -229,6 +227,6 @@ class RestTemporal extends TemporalNodeBase {
         painter.drawRect(left, axis - barStroke / 2, lineWidth, barStroke, style);
         painter.drawRect(left, axis - capHeight / 2, stroke, capHeight, style);
         painter.drawRect(left + lineWidth - stroke, axis - capHeight / 2, stroke, capHeight, style);
-        painter.drawText(String(count), left + lineWidth / 2, box.y + metrics.baseline, this.textStyle);
+        painter.drawText(String(this.ast.count), left + lineWidth / 2, box.y + metrics.baseline, textStyle);
     }
 }

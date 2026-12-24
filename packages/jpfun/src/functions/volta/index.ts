@@ -8,6 +8,7 @@ import type {
 } from "../../layout/types.js";
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { Track } from "../../lowering/track.js";
 import { MERGE_KEY_ANCHOR, sizeOf, type TemporalNodeBase } from "../temporal.js";
 import type { Painter, TextMeasurer, TextStyle } from "../../render/types.js";
 import type { PlaybackColumnOf, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
@@ -77,7 +78,7 @@ export class VoltaNode extends ASTFunctionNode {
     readonly open?: ASTFunctionNode;
 
     /** volta 不推进时间，只把 AST 端点解析成稳定的 temporal 引用 */
-    override loweringEnter(ctx: LoweringContext) {
+    override loweringEnter(ctx: LoweringContext, track: Track) {
         const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
         const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
         if (!from || !to) {
@@ -88,7 +89,7 @@ export class VoltaNode extends ASTFunctionNode {
         if (this.open && !open) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("volta", this.sourceSpan));
         }
-        ctx.addAttachment(new VoltaAttachment(this, from, to, open));
+        ctx.addAttachment(new VoltaAttachment(this, track, from, to, open));
         return [];
     }
 
@@ -136,6 +137,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
 
     constructor(
         private readonly ast: VoltaNode,
+        private readonly sourceTrack: Track,
         readonly from: TemporalNodeBase,
         readonly to: TemporalNodeBase,
         readonly open?: TemporalNodeBase,
@@ -164,7 +166,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
     }
 
     /** 首末列的首个主体与紧邻的小节线，两端贴着它们；标签不可见或不在列中时不画 */
-    private anchorsOf(lines: readonly LineView[], { lineOf, scratch }: LayoutContext) {
+    private anchorsOf(lines: readonly LineView[], { lineOf, scratch, textMeasurer }: LayoutContext) {
         return scratch(this, () => {
             const locate = (node: TemporalNodeBase) => {
                 if (!node.visual) return undefined;
@@ -186,6 +188,7 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
                 tail: tail.view.columns[tail.column][0],
                 leftBar: barIn(first.view.columns[first.column - 1]),
                 rightBar: barIn(tail.view.columns[tail.column + 1]),
+                label: this.label(textMeasurer),
             };
         });
     }
@@ -204,47 +207,41 @@ class VoltaAttachment implements LayoutAttachment, PlaybackFlow {
 
     /** 遍数标签从房子左端起，不压首端钩的内沿：startWidth 是房子左端（含半个线宽）到标签右缘 */
     private label(textMeasurer: TextMeasurer) {
-        const { size, font, passes } = this.ast;
+        const { font, passes } = this.ast;
+        const size = this.ast.size * this.sourceTrack.scale;
         const style: TextStyle = { fontSize: size * 0.6, fontFamily: font, textAlign: "left", fill: "#000" };
         const text = passes.map(pass => `${pass}.`).join("");
         const metrics = textMeasurer.measureText(text, style);
         const strokeWidth = Math.max(1, size * 0.055);
         const textX = Math.max(size * 0.15, strokeWidth / 2);
-        return { style, text, metrics, strokeWidth, textX, startWidth: Math.max(strokeWidth, strokeWidth / 2 + textX + metrics.w) };
+        return { size, style, text, metrics, strokeWidth, textX, startWidth: Math.max(strokeWidth, strokeWidth / 2 + textX + metrics.w) };
     }
 
     /**
+     * 房子在同一行上容下自己的标签：不足时撑开两端（小节线或首末主体）之间的距离，同列时向右让出；两端的墨迹记在端点上，包住它的框因此容下
+     *
      * 同一行上房子伸出两端锚点的距离与最小外宽（见 reserveSpan）。两端的位置见 createGeometry：左端在小节线右侧 5 处或首个主体的 body.left，
      * 右端在小节线上或末个主体的 body.right，线宽各有一半在外；跨列的闭合房子的标签不越过末端钩
      */
-    private extent(
-        { head, tail, leftBar, rightBar }: { head: LayoutHost; tail: LayoutHost; leftBar?: LayoutHost; rightBar?: LayoutHost },
-        textMeasurer: TextMeasurer,
-    ) {
-        const { strokeWidth, startWidth } = this.label(textMeasurer);
-        const local = !leftBar && !rightBar && head === tail;
-        return {
-            left: (leftBar ? -5 : head.box.anchor - (head.ports["body.left"]?.x ?? 0)) + strokeWidth / 2,
-            right: (rightBar ? 0 : (tail.ports["body.right"]?.x ?? tail.box.w) - tail.box.anchor) + strokeWidth / 2,
-            width: startWidth + (local || this.open ? 0 : strokeWidth),
-        };
-    }
-
-    /** 房子在同一行上容下自己的标签：不足时撑开两端（小节线或首末主体）之间的距离，同列时向右让出；两端的墨迹记在端点上，包住它的框因此容下 */
     prepareHorizontal(lines: readonly LineView[], context: LayoutContext) {
         const anchors = this.anchorsOf(lines, context);
         if (!anchors || anchors.firstLine !== anchors.lastLine) return;
-        const { leftBar, rightBar, head, tail } = anchors;
-        reserveSpan(lines[anchors.firstLine], (leftBar ?? head).node, (rightBar ?? tail).node, this.extent(anchors, context.textMeasurer));
+        const { leftBar, rightBar, head, tail, label } = anchors;
+        const { strokeWidth, startWidth } = label;
+        const local = !leftBar && !rightBar && head === tail;
+        reserveSpan(lines[anchors.firstLine], (leftBar ?? head).node, (rightBar ?? tail).node, {
+            left: (leftBar ? -5 : head.box.anchor - (head.ports["body.left"]?.x ?? 0)) + strokeWidth / 2,
+            right: (rightBar ? 0 : (tail.ports["body.right"]?.x ?? tail.box.w) - tail.box.anchor) + strokeWidth / 2,
+            width: startWidth + (local || this.open ? 0 : strokeWidth),
+        });
     }
 
     createGeometry(context: AttachmentLayoutContext) {
         const { line } = context;
-        const { firstLine, lastLine, head, tail, leftBar, rightBar } = this.anchorsOf(context.lines, context)!;
+        const { firstLine, lastLine, head, tail, leftBar, rightBar, label } = this.anchorsOf(context.lines, context)!;
         const closed = !this.open;
 
-        const size = this.ast.size;
-        const { style, text, metrics, strokeWidth, textX, startWidth } = this.label(context.textMeasurer);
+        const { size, style, text, metrics, strokeWidth, textX, startWidth } = label;
         const halfStroke = strokeWidth / 2;
         const hook = metrics.h * 1.2;
         // 标签在下折钩的高度里垂直居中

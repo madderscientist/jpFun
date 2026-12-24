@@ -1,6 +1,6 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { MERGE_KEY_DEFAULT, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
@@ -31,7 +31,7 @@ export class DashNode extends ASTFunctionNode {
         return { next: start + 1, node };
     };
 
-    /** 字号；位于倚音中时，倚音会在解析后经 scaleFontSize 回头缩小它 */
+    /** 基准字号，排版时按所在轨道缩放 */
     size: number;
     /**
      * 与数字音符相同的测量字体，盒宽由此决定
@@ -61,17 +61,15 @@ export class DashNode extends ASTFunctionNode {
 DashNode satisfies ASTFunctionClass;
 
 class DashTemporalNode extends TemporalNodeBase {
-    declare ast: DashNode;
-
-    constructor(ast: DashNode) {
+    constructor(override ast: DashNode) {
         super();
-        this.ast = ast;
         this.T.set(1);
         this.mergeKey = MERGE_KEY_DEFAULT;
     }
 
     override prepareLayout({ box, ports }: LayoutHost, context: LayoutPrepareContext) {
-        const { size, font, weight } = this.ast;
+        const { font, weight } = this.ast;
+        const size = sizeOf(this);
         // dash 与数字音符共享盒宽、视觉中心和完整字号高度，线在盒内居中
         // 线本身位于数字视觉中心，不使用极小的 glyph 高度作为轨道高度
         // 测量样式在此现场组装，字号取当前 size，见 DashNode.font
@@ -118,8 +116,9 @@ class DashTemporalNode extends TemporalNodeBase {
     }
 
     override paint({ box }: LayoutHost, painter: Painter) {
-        const w = this.ast.size * 0.42;
-        const h = Math.max(1, this.ast.size * 0.1);
+        const size = sizeOf(this);
+        const w = size * 0.42;
+        const h = Math.max(1, size * 0.1);
         painter.drawRect(
             box.x + box.anchor - w / 2,
             box.y + box.visualAxis - h / 2,

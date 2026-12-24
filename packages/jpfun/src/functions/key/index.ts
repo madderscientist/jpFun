@@ -1,4 +1,4 @@
-import { DEFAULT_TONALITY, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { DEFAULT_TONALITY, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "../note/noteName.js";
@@ -101,26 +101,14 @@ KeyNode satisfies ASTFunctionClass;
 const PREFIX = "1=";
 
 interface KeyLayout {
+    style: TextStyle;
     accidentals: PlacedAccidental[];
     nameX: number;
     textBaselineY: number;
 }
 
 class KeyTemporalNode extends TemporalNodeBase {
-    declare ast: KeyNode;
-
-    /** 字号在解析时已经固化，样式随之不再变 */
-    private readonly style: TextStyle;
-
-    constructor(ast: KeyNode) {
-        super();
-        this.ast = ast;
-        this.style = Object.freeze({
-            fontSize: ast.size,
-            fontFamily: ast.font,
-            fill: "#000",
-        });
-    }
+    constructor(override ast: KeyNode) { super(); }
 
     override onTimeState(state: TimeState) {
         state.keySignature = this.ast.tonality;
@@ -128,8 +116,8 @@ class KeyTemporalNode extends TemporalNodeBase {
     }
 
     override prepareLayout(host: LayoutHost<KeyLayout>, context: LayoutPrepareContext) {
-        const size = this.ast.size;
-        const { style } = this;
+        const size = sizeOf(this);
+        const style = Object.freeze({ fontSize: size, fontFamily: this.ast.font, fill: "#000" });
         const { box } = host;
         const prefix = context.textMeasurer.measureText(PREFIX, style);
         const name = context.textMeasurer.measureText(this.ast.displayName, style);
@@ -142,7 +130,7 @@ class KeyTemporalNode extends TemporalNodeBase {
         const shift = -top;
         for (const p of placed) p.y += shift;
 
-        host.data = { accidentals: placed, nameX: right, textBaselineY: shift + prefix.baseline };
+        host.data = { style, accidentals: placed, nameX: right, textBaselineY: shift + prefix.baseline };
         box.w = right + name.w;
         box.h = shift + Math.max(prefix.h, name.h);
         // 与 @text 同规则：对齐点在第一个字符的中心
@@ -151,7 +139,7 @@ class KeyTemporalNode extends TemporalNodeBase {
     }
 
     override paint({ box, data }: LayoutHost<KeyLayout>, painter: Painter) {
-        const { style } = this;
+        const { style } = data;
         painter.drawText(PREFIX, box.x, box.y + data.textBaselineY, style);
         for (const placed of data.accidentals) paintAccidental(painter, placed, box, "#000");
         painter.drawText(this.ast.displayName, box.x + data.nameX, box.y + data.textBaselineY, style);
