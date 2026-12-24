@@ -35,22 +35,12 @@ export function child(parent: MusicXmlElement, name: string) {
     } return void 0;
 }
 
-/** 按文档顺序深度优先查找第一个同名后代元素 */
-export function descendant(parent: MusicXmlElement, name: string): MusicXmlElement | undefined {
+/** 按文档顺序深度优先遍历后代，单个记号和全部同名记号共用这一顺序 */
+export function* descendants(parent: MusicXmlElement): Generator<MusicXmlElement> {
     for (const item of children(parent)) {
-        if (nameOf(item) === name) return item;
-        const nested = descendant(item, name);
-        if (nested) return nested;
-    } return void 0;
-}
-
-/** 按文档顺序收集全部同名后代元素 */
-export function descendants(parent: MusicXmlElement, name: string): MusicXmlElement[] {
-    const result: MusicXmlElement[] = [];
-    for (const item of children(parent)) {
-        if (nameOf(item) === name) result.push(item);
-        result.push(...descendants(item, name));
-    } return result;
+        yield item;
+        yield* descendants(item);
+    }
 }
 
 /** 读取自身或同名直接子元素的去空白文本 */
@@ -62,11 +52,9 @@ export function text(parent: MusicXmlElement | undefined, name?: string) {
 /** 读取有限数值，缺失时使用显式 fallback 或抛错 */
 export function number(parent: MusicXmlElement | undefined, name: string, fallback?: number) {
     const source = text(parent, name);
-    if (source === "") {
-        if (fallback !== undefined) return fallback;
-        throw new RangeError(`MusicXML <${name}> must contain a finite number`);
-    }
-    const value = Number(source);
-    if (Number.isFinite(value)) return value;
+    if (source) {
+        const value = Number(source);
+        if (Number.isFinite(value)) return value;
+    } else if (fallback !== undefined) return fallback;
     throw new RangeError(`MusicXML <${name}> must contain a finite number`);
 }

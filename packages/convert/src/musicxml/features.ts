@@ -1,22 +1,21 @@
 import {
-    child, children, descendant, descendants, nameOf, number, text,
+    child, children, nameOf, number, text,
     type MusicXmlElement,
 } from "./dom.js";
 import type {
-    MusicXmlArpeggio, MusicXmlDiagnostic, MusicXmlDirectionPoint,
-    MusicXmlEvent, MusicXmlPitch, MusicXmlRepeatPoint, MusicXmlRepeatSymbol, ParsedMusicXmlScore,
+    Arpeggio, DirectionPoint, MusicEvent, MusicXmlDiagnostic, ParsedScore, Pitch, RepeatPoint, RepeatSymbol,
 } from "./model.js";
 import { NoteNameMap, SHARP_NOTE_NAMES, type Fraction } from "jpfun";
 
 /** 统一两种 MusicXML 根结构中的小节内容与外层小节容器 */
-export interface MusicXmlMeasureSource {
+interface MeasureSource {
     body: MusicXmlElement;
     container: MusicXmlElement;
 }
 
 const DYNAMIC_NAME = /^(?:p+|f+|mp|mf)$/;
 const MAX_ENDING_PASS = 256;
-const SOUND_REPEATS: readonly [string, MusicXmlRepeatSymbol][] = [
+export const SOUND_REPEATS: readonly [string, RepeatSymbol][] = [
     ["segno", "segno"],
     ["coda", "coda"],
     ["dacapo", "dc"],
@@ -26,7 +25,7 @@ const SOUND_REPEATS: readonly [string, MusicXmlRepeatSymbol][] = [
 ];
 
 /** 识别 <words> 中的标准反复跳转与终止术语 */
-export function repeatWordSymbol(value: string): MusicXmlRepeatSymbol | undefined {
+function repeatWordSymbol(value: string): RepeatSymbol | undefined {
     const normalized = value.trim().replace(/\s+/g, " ");
     if (/^(?:d\.\s*c\.?|da\s+capo)(?:\s+al\s+(?:fine|coda)\.?)?$/i.test(normalized)) return "dc";
     if (/^(?:d\.\s*s\.?|dal\s+segno)(?:\s+al\s+(?:fine|coda)\.?)?$/i.test(normalized)) return "ds";
@@ -46,6 +45,9 @@ const DIAGNOSTICS = {
     dynamicHost: ["UNATTACHED_CONTENT", "Dynamic {value} has no target voice and was omitted."],
     directionOutput: ["UNATTACHED_CONTENT", "Direction mark has no generated output position and was omitted."],
     tempoReplaced: ["UNATTACHED_CONTENT", "Tempo {value} was replaced by a different tempo at the same time and was omitted."],
+    tempoStop: ["UNRESOLVED_RELATION", "Tempo line has no matching stop. Only the tempo words were used."],
+    tempoEndpoints: ["UNRESOLVED_RELATION", "Could not place both ends of the tempo change. Its words were retained as text."],
+    tempoTarget: ["UNRESOLVED_RELATION", "The tempo change would reach a non-positive BPM. Its words were retained as text."],
     keyConflict: ["APPROXIMATED", "Conflicting concert key signature; the key from part {value} was retained."],
     arpeggioOutput: ["UNSUPPORTED_ELEMENT", "Arpeggiate mark requires at least two pitches in one event and was omitted."],
     multipleRest: ["APPROXIMATED", "Multiple-rest grouping could not be preserved without discarding musical content; individual rests were retained."],
@@ -80,28 +82,24 @@ export function reportDiagnostic(
 
 /** 查询不改变覆盖状态；解析结果写入语义模型后显式确认，未确认项按 XML 顺序报告 */
 export class MusicXmlReader {
-    private readonly accepted: MusicXmlElement[] = [];
-    constructor(private readonly roots: readonly MusicXmlElement[]) {}
+    private readonly accepted = new Set<MusicXmlElement>();
+    constructor(private readonly elements: readonly MusicXmlElement[]) {}
 
-    read(name: string, deep = false, parent?: MusicXmlElement) {
-        for (const root of parent ? [parent] : this.roots) {
-            const element = deep ? descendant(root, name) : child(root, name);
-            if (element) return element;
-        }
-        return undefined;
+    read(name: string) {
+        return this.elements.find(element => nameOf(element) === name);
     }
 
-    readAll(name: string, deep = false) {
-        return this.roots.flatMap(root => deep ? descendants(root, name) : children(root, name));
+    readAll(name: string) {
+        return this.elements.filter(element => nameOf(element) === name);
     }
 
     accept(element: MusicXmlElement | undefined) {
-        if (element) this.accepted.push(element);
+        if (element) this.accepted.add(element);
     }
 
     report(diagnostics: MusicXmlDiagnostic[], location: MusicXmlDiagnostic["location"], parent?: MusicXmlElement) {
-        for (const root of parent ? [parent] : this.roots) for (const element of children(root)) {
-            if (this.accepted.includes(element)) continue;
+        for (const element of parent ? children(parent) : this.elements) {
+            if (this.accepted.has(element)) continue;
             const name = nameOf(element);
             reportDiagnostic(diagnostics, "unsupported", { ...location, element: name }, name);
         }
@@ -109,14 +107,14 @@ export class MusicXmlReader {
 }
 
 /** 读取上下方位置，非法或缺失值回落到调用方默认值 */
-function placementOf(element: MusicXmlElement, fallback: "above" | "below") {
+export function placementOf(element: MusicXmlElement, fallback: "above" | "below" = "above") {
     const placement = element.getAttribute("placement");
     return placement === "above" || placement === "below" ? placement : fallback;
 }
 
 /** 将 score-partwise 和 score-timewise 统一为每个 part 的小节序列 */
 export function partMeasures(root: MusicXmlElement) {
-    const result = new Map<string, MusicXmlMeasureSource[]>();
+    const result = new Map<string, MeasureSource[]>();
     const rootName = nameOf(root);
     if (rootName === "score-partwise") {
         for (const part of children(root, "part")) result.set(
@@ -157,7 +155,7 @@ export function readInstrument(midi: MusicXmlElement) {
 }
 
 /** 文档元数据不参与时间推进；仅完整的页面声明覆盖默认页面 */
-export function scoreMetadata(root: MusicXmlElement): Pick<ParsedMusicXmlScore, "title" | "subtitle" | "creator" | "page"> {
+export function scoreMetadata(root: MusicXmlElement): Pick<ParsedScore, "title" | "subtitle" | "creator" | "page"> {
     const credits = children(root, "credit");
     const credit = (type: string) => {
         const item = credits.find(value => text(value, "credit-type") === type);
@@ -168,12 +166,10 @@ export function scoreMetadata(root: MusicXmlElement): Pick<ParsedMusicXmlScore, 
         || (workTitle !== "Untitled Score" && workTitle !== "未命名乐谱" ? workTitle : "")
         || credit("title");
     const subtitle = credit("subtitle");
-    const creator = credit("composer") || (() => {
-        const identification = child(root, "identification");
-        const creators = identification ? children(identification, "creator") : [];
-        return text(creators.find(item => item.getAttribute("type") === "composer") ?? creators[0]);
-    })();
-    let page: ParsedMusicXmlScore["page"];
+    const identification = child(root, "identification");
+    const creators = identification ? children(identification, "creator") : [];
+    const creator = credit("composer") || text(creators.find(item => item.getAttribute("type") === "composer") ?? creators[0]);
+    let page: ParsedScore["page"];
     const defaults = child(root, "defaults");
     const scaling = defaults && child(defaults, "scaling");
     const pageLayout = defaults && child(defaults, "page-layout");
@@ -182,13 +178,13 @@ export function scoreMetadata(root: MusicXmlElement): Pick<ParsedMusicXmlScore, 
         const marginList = children(pageLayout, "page-margins");
         const margins = marginList.find(item => item.getAttribute("type") === "odd") ?? marginList[0];
         if (Number.isFinite(pixelsPerTenth) && pixelsPerTenth > 0) {
+            const margin = (side: string, fallback: number) =>
+                margins ? number(margins, `${side}-margin`, fallback / pixelsPerTenth) * pixelsPerTenth : fallback;
             page = {
                 width: number(pageLayout, "page-width") * pixelsPerTenth,
                 height: number(pageLayout, "page-height") * pixelsPerTenth,
-                top: margins ? number(margins, "top-margin", 48 / pixelsPerTenth) * pixelsPerTenth : 48,
-                bottom: margins ? number(margins, "bottom-margin", 48 / pixelsPerTenth) * pixelsPerTenth : 48,
-                left: margins ? number(margins, "left-margin", 40 / pixelsPerTenth) * pixelsPerTenth : 40,
-                right: margins ? number(margins, "right-margin", 40 / pixelsPerTenth) * pixelsPerTenth : 40,
+                top: margin("top", 48), bottom: margin("bottom", 48),
+                left: margin("left", 40), right: margin("right", 40),
             };
         }
     }
@@ -196,7 +192,10 @@ export function scoreMetadata(root: MusicXmlElement): Pick<ParsedMusicXmlScore, 
 }
 
 /** 解析书面音高及该和弦成员自己的 tie 起止标记 */
-export function parsePitch(note: MusicXmlElement, location: MusicXmlPitch["location"], notations?: MusicXmlReader): MusicXmlPitch | null {
+export function parsePitch(
+    note: MusicXmlElement, location: Pitch["location"], order: number,
+    instrument: Pitch["instrument"], notations?: MusicXmlReader,
+): Pitch | null {
     const tied = notations?.readAll("tied");
     const pitched = child(note, "pitch");
     const pitch = pitched ?? child(note, "unpitched");
@@ -207,9 +206,8 @@ export function parsePitch(note: MusicXmlElement, location: MusicXmlPitch["locat
     if (!/^[A-G]$/.test(step) || !Number.isInteger(alter) || !Number.isInteger(octave)) {
         throw new RangeError("jpFun requires MusicXML pitches with integer step alterations and octaves");
     }
-    const tieTypes = new Set<string>();
     const ties = children(note, "tie");
-    for (const tie of ties) tieTypes.add(tie.getAttribute("type") ?? "");
+    const tieTypes = new Set(ties.map(tie => tie.getAttribute("type")));
     if (tied) for (const tie of tied) {
         const type = tie.getAttribute("type") ?? "";
         tieTypes.add(type);
@@ -217,6 +215,7 @@ export function parsePitch(note: MusicXmlElement, location: MusicXmlPitch["locat
     }
     return {
         location: { ...location, element: ties.length ? "tie" : tied?.length ? "tied" : nameOf(note) },
+        order, instrument,
         step,
         alter,
         octave,
@@ -225,15 +224,24 @@ export function parsePitch(note: MusicXmlElement, location: MusicXmlPitch["locat
     };
 }
 
-/** 按时间排序的序列中最后一项 at <= 查询时间；同刻多项时取最后一项。 */
-export function latestAt<T extends { at: Fraction }>(items: readonly T[], at: Fraction): T | undefined {
-    let lo = 0, hi = items.length;
-    while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (items[mid].at.compare(at) <= 0) lo = mid + 1;
-        else hi = mid;
+function partitionPoint<T>(items: readonly T[], before: (item: T) => boolean) {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (before(items[middle])) low = middle + 1;
+        else high = middle;
     }
-    return items[lo - 1];
+    return low;
+}
+
+export function lowerBoundAt(items: readonly { start: Fraction }[], at: Fraction) {
+    return partitionPoint(items, item => item.start.compare(at) < 0);
+}
+
+/** 按时间排序的序列中最后一项 at <= 查询时间，同刻多项时取最后一项 */
+export function latestAt<T extends { at: Fraction }>(items: readonly T[], at: Fraction): T | undefined {
+    return items[partitionPoint(items, item => item.at.compare(at) <= 0) - 1];
 }
 
 export function readTransposition(element: MusicXmlElement, at: Fraction) {
@@ -246,7 +254,7 @@ export function readTransposition(element: MusicXmlElement, at: Fraction) {
     return { at, chromatic, diatonic, octaves };
 }
 
-export function transposePitch(pitch: MusicXmlPitch, { chromatic, diatonic, octaves }: ReturnType<typeof readTransposition>) {
+export function transposePitch(pitch: Pitch, { chromatic, diatonic, octaves }: ReturnType<typeof readTransposition>) {
     const midi = (pitch.octave + 1) * 12 + NoteNameMap[pitch.step] + pitch.alter + chromatic + octaves * 12;
     if (diatonic === undefined) {
         const spelling = SHARP_NOTE_NAMES[((midi % 12) + 12) % 12];
@@ -262,35 +270,47 @@ export function transposePitch(pitch: MusicXmlPitch, { chromatic, diatonic, octa
     }
 }
 
+const MODIFIERS = {
+    articulations: [
+        ["accent", "accent"], ["staccato", "staccato"], ["tenuto", "tenuto"],
+        ["strong-accent", "marcato"], ["staccatissimo", "staccato"],
+    ],
+    ornaments: [
+        ["trill-mark", "tr"], ["mordent", "mordent"], ["inverted-mordent", "prall"],
+        ["turn", "turn"], ["inverted-turn", "iturn"],
+    ],
+} as const;
+
+const SLIDES = [
+    ["scoop", "pre", "up"], ["plop", "pre", "down"],
+    ["doit", "post", "up"], ["falloff", "post", "down"],
+] as const;
+
 /** 将支持的延长、奏法与装饰音记号转成 jpFun 修饰符 */
 export function noteModifiers(notations: MusicXmlReader | undefined, diagnostics: MusicXmlDiagnostic[], location: MusicXmlDiagnostic["location"]) {
-    const modifiers: MusicXmlEvent["modifiers"] = [];
-    const slides: NonNullable<MusicXmlEvent["slides"]> = [];
+    const modifiers: MusicEvent["modifiers"] = [];
+    const slides: MusicEvent["slides"] = [];
     if (!notations) return { modifiers, slides };
     const fermata = notations.read("fermata");
     if (fermata) {
         modifiers.push({ name: "fermata", placement: placementOf(fermata, fermata.getAttribute("type") === "inverted" ? "below" : "above") });
         notations.accept(fermata);
     }
-    const articulations = notations.read("articulations");
-    if (articulations) {
-        for (const [tag, name] of [
-            ["accent", "accent"], ["staccato", "staccato"], ["tenuto", "tenuto"],
-            ["strong-accent", "marcato"], ["staccatissimo", "staccato"],
-        ] as const) {
-            const articulation = notations.read(tag, false, articulations);
-            if (!articulation) continue;
-            modifiers.push({ name, placement: placementOf(articulation, "above") });
-            notations.accept(articulation);
-            if (tag === "strong-accent" && articulation.getAttribute("type") === "down") {
+    for (const group of ["articulations", "ornaments"] as const) {
+        const container = notations.read(group);
+        if (!container) continue;
+        for (const [tag, name] of MODIFIERS[group]) {
+            const mark = child(container, tag);
+            if (!mark) continue;
+            modifiers.push({ name, placement: placementOf(mark) });
+            notations.accept(mark);
+            if (tag === "strong-accent" && mark.getAttribute("type") === "down"
+                || (tag === "turn" || tag === "inverted-turn") && mark.getAttribute("slash") === "yes") {
                 reportDiagnostic(diagnostics, "symbolStyle", { ...location, element: tag }, tag);
             }
         }
-        for (const [tag, side, direction] of [
-            ["scoop", "pre", "up"], ["plop", "pre", "down"],
-            ["doit", "post", "up"], ["falloff", "post", "down"],
-        ] as const) {
-            for (const articulation of children(articulations, tag)) {
+        if (group === "articulations") for (const [tag, side, direction] of SLIDES) {
+            for (const articulation of children(container, tag)) {
                 slides.push({ side, direction });
                 notations.accept(articulation);
                 if (articulation.getAttribute("line-shape") === "curved"
@@ -299,34 +319,14 @@ export function noteModifiers(notations: MusicXmlReader | undefined, diagnostics
                 }
             }
         }
-        notations.report(diagnostics, location, articulations);
-        notations.accept(articulations);
-    }
-    const ornaments = notations.read("ornaments");
-    if (ornaments) {
-        for (const [tag, name] of [
-            ["trill-mark", "tr"],
-            ["mordent", "mordent"],
-            ["inverted-mordent", "prall"],
-            ["turn", "turn"],
-            ["inverted-turn", "iturn"],
-        ] as const) {
-            const ornament = notations.read(tag, false, ornaments);
-            if (!ornament) continue;
-            modifiers.push({ name, placement: placementOf(ornament, "above") });
-            notations.accept(ornament);
-            if ((tag === "turn" || tag === "inverted-turn") && ornament.getAttribute("slash") === "yes") {
-                reportDiagnostic(diagnostics, "symbolStyle", { ...location, element: tag }, tag);
-            }
-        }
-        notations.report(diagnostics, location, ornaments);
-        notations.accept(ornaments);
+        notations.report(diagnostics, location, container);
+        notations.accept(container);
     }
     return { modifiers, slides };
 }
 
 /** 双音 slide 与 glissando 均是标签关系；与 articulations 下的单音滑音区别处理 */
-export function noteGlissandi(notations: MusicXmlReader | undefined, pitch: MusicXmlPitch | null, diagnostics: MusicXmlDiagnostic[]) {
+export function noteGlissandi(notations: MusicXmlReader | undefined, pitch: Pitch | null, diagnostics: MusicXmlDiagnostic[]) {
     if (!notations || !pitch) return;
     for (const kind of ["slide", "glissando"] as const) {
         for (const element of notations.readAll(kind)) {
@@ -343,7 +343,7 @@ export function noteGlissandi(notations: MusicXmlReader | undefined, pitch: Musi
 }
 
 /** 无箭头不覆盖显式方向，两个相反的显式方向不能属于同一和弦 */
-export function mergeArpeggio(current?: MusicXmlArpeggio, next?: MusicXmlArpeggio) {
+export function mergeArpeggio(current?: Arpeggio, next?: Arpeggio) {
     if (!next || next.direction === "none") return current ?? next;
     if (current && current.direction !== "none" && current.direction !== next.direction) {
         throw new RangeError("Conflicting MusicXML arpeggiate directions in one chord");
@@ -352,9 +352,9 @@ export function mergeArpeggio(current?: MusicXmlArpeggio, next?: MusicXmlArpeggi
 }
 
 /** 读取和弦成员上的琶音方向；none 表示无箭头但仍按自下而上演奏 */
-export function noteArpeggio(notations: MusicXmlReader | undefined, location: MusicXmlPitch["location"]): MusicXmlArpeggio | undefined {
+export function noteArpeggio(notations: MusicXmlReader | undefined, location: Pitch["location"]): Arpeggio | undefined {
     if (!notations) return undefined;
-    let result: MusicXmlArpeggio | undefined;
+    let result: Arpeggio | undefined;
     for (const arpeggiate of notations.readAll("arpeggiate")) {
         const value = arpeggiate.getAttribute("direction") || "none";
         if (value !== "none" && value !== "up" && value !== "down") {
@@ -384,7 +384,7 @@ export function timeModification(note: MusicXmlElement, tuplets: readonly MusicX
 }
 
 /** 和弦成员可重复声明同一边界；仅确认最终事件确实持有的节奏标记 */
-export function acceptTuplets(notations: MusicXmlReader | undefined, tuplets: readonly MusicXmlElement[] | undefined, rhythm: MusicXmlEvent["timeModification"]) {
+export function acceptTuplets(notations: MusicXmlReader | undefined, tuplets: readonly MusicXmlElement[] | undefined, rhythm: MusicEvent["timeModification"]) {
     if (!notations || !tuplets || !rhythm) return;
     for (const tuplet of tuplets) {
         const type = tuplet.getAttribute("type");
@@ -419,80 +419,56 @@ export function directionDynamic(dynamics: MusicXmlElement | undefined, diagnost
     return dynamic;
 }
 
-/** 收集排练标记、反复记号与普通文字，排练标记保留方框语义；空白文字视为空内容 */
+/**
+ * 收集排练标记、反复记号、普通文字与延长线，忽略空白文字
+ * 只有 words 参与反复和变速术语识别，rehearsal 即使同名也保留排练方框
+ */
 export function directionTexts(
     direction: MusicXmlReader,
-    defaultPlacement: "above" | "below" = "above",
-    location?: MusicXmlDiagnostic["location"],
+    defaultPlacement: "above" | "below",
+    location: MusicXmlDiagnostic["location"],
 ) {
-    const texts: MusicXmlDirectionPoint["texts"] = [];
-    const repeats: Omit<MusicXmlRepeatPoint, "at">[] = [];
-    for (const tag of ["segno", "coda"] as const) {
-        for (const node of direction.readAll(tag, true)) {
-            repeats.push({
-                symbol: tag,
-                placement: placementOf(node, defaultPlacement),
-                location: { ...(location ?? { element: tag }), element: tag },
-            });
+    const texts: DirectionPoint["texts"] = [];
+    const lines: DirectionPoint["lines"] = [];
+    const repeats: Omit<RepeatPoint, "at">[] = [];
+    for (const element of ["segno", "coda", "rehearsal", "words"] as const) {
+        for (const node of direction.readAll(element)) {
+            const value = text(node);
+            const symbol = element === "segno" || element === "coda" ? element
+                : element === "words" ? repeatWordSymbol(value) : undefined;
+            if (symbol) repeats.push({ symbol, placement: placementOf(node, defaultPlacement), location: { ...location, element } });
+            else if (value) texts.push({ text: value, boxed: element === "rehearsal" });
             direction.accept(node);
         }
     }
-    for (const name of ["rehearsal", "words"] as const) {
-        for (const node of direction.readAll(name, true)) {
-            const value = node.textContent?.trim();
-            if (value) {
-                const symbol = name === "words" ? repeatWordSymbol(value) : undefined;
-                if (symbol) {
-                    repeats.push({
-                        symbol,
-                        placement: placementOf(node, defaultPlacement),
-                        location: { ...(location ?? { element: name }), element: name },
-                    });
-                } else {
-                    texts.push({ text: value, boxed: name === "rehearsal" });
-                }
-            }
+    for (const element of ["dashes", "bracket"] as const) {
+        for (const node of direction.readAll(element)) {
+            const type = node.getAttribute("type");
+            if (type !== "start" && type !== "continue" && type !== "stop") continue;
+            lines.push({ element, type, number: node.getAttribute("number") || "1" });
             direction.accept(node);
         }
     }
-    return { texts, repeats };
+    return { texts, repeats, lines };
 }
 
-/** 读取 <sound> 上的反复与跳转属性 */
-export function soundRepeats(
-    sound: MusicXmlElement | undefined,
-    placement: "above" | "below",
-    location: MusicXmlDiagnostic["location"],
-): Omit<MusicXmlRepeatPoint, "at">[] {
-    if (!sound) return [];
-    const result: Omit<MusicXmlRepeatPoint, "at">[] = [];
-    for (const [attr, symbol] of SOUND_REPEATS) {
-        const value = sound.getAttribute(attr)?.trim().toLowerCase();
-        if (value && value !== "no") {
-            result.push({ symbol, placement, location: { ...location, element: "sound" } });
-        }
-    }
-    return result;
-}
+const QUARTER_LENGTHS: Record<string, number> = {
+    maxima: 32, long: 16, breve: 8, whole: 4, half: 2, quarter: 1,
+    eighth: 0.5, "16th": 0.25, "32nd": 0.125, "64th": 0.0625,
+    "128th": 0.03125, "256th": 0.015625, "512th": 0.0078125, "1024th": 0.00390625,
+};
 
 /** 将 metronome 的拍单位和附点折算成四分音符 BPM */
 export function metronomeBpm(metronome: MusicXmlElement | undefined) {
     if (!metronome) return undefined;
-    const perMinute = Number(text(metronome, "per-minute"));
-    const unit = text(metronome, "beat-unit");
-    const quarterLengths: Record<string, number> = {
-        maxima: 32, long: 16, breve: 8, whole: 4, half: 2, quarter: 1,
-        eighth: 0.5, "16th": 0.25, "32nd": 0.125, "64th": 0.0625,
-        "128th": 0.03125, "256th": 0.015625, "512th": 0.0078125, "1024th": 0.00390625,
-    };
-    let length = quarterLengths[unit];
+    // 两种拍单位之间的等式可以省略 per-minute，播放速度由同刻的 sound 提供
+    const value = text(metronome, "per-minute");
+    if (!value) return undefined;
+    const perMinute = Number(value);
+    const length = QUARTER_LENGTHS[text(metronome, "beat-unit")];
     if (!Number.isFinite(perMinute) || length === undefined) return undefined;
-    let addition = length / 2;
-    for (const _dot of children(metronome, "beat-unit-dot")) {
-        length += addition;
-        addition /= 2;
-    }
-    return perMinute * length;
+    const dots = children(metronome, "beat-unit-dot").length;
+    return perMinute * (length * (2 - 0.5 ** dots));
 }
 
 /** 将单一或复合拍号归一成一个等值分数 */

@@ -16,19 +16,22 @@ export interface MusicXmlDiagnostic {
     };
 }
 
-type MusicXmlPartLocation = MusicXmlDiagnostic["location"] & {
-    partId: string;
-    measureIndex: number;
-};
+export type MeasureLocation = { partId: string; measureIndex: number; measureNumber?: string };
+type PartLocation = MusicXmlDiagnostic["location"] & MeasureLocation;
 
-export interface MusicXmlArpeggio {
+export interface Arpeggio {
     direction: "none" | "up" | "down";
-    location: MusicXmlPitch["location"];
+    location: Pitch["location"];
+    /** 异音色琶音拆轨后，其他轨的成员用无声槽保留原始起奏次序 */
+    slots?: (Pitch | undefined)[];
 }
 
-/** 单个书面音高，tie 标记保留在音高上以支持和弦成员独立连音 */
-export interface MusicXmlPitch {
-    location: MusicXmlPartLocation & { staff: string; voice: string };
+/** 书面音高按起音时刻的移调换算为实音，和弦成员各自保留连音和滑音端点 */
+export interface Pitch {
+    location: PartLocation & { staff: string; voice: string };
+    /** 拆轨后仍按原始成员顺序配对端点，用乐器 id 跟踪音色变化 */
+    order: number;
+    instrument: { id: string; program?: number };
     step: string;
     alter: number;
     octave: number;
@@ -41,21 +44,23 @@ export interface MusicXmlPitch {
     }[];
 }
 
-/** 一个 lane 上的原子事件，同起止音高已合并为一个和弦事件 */
-export interface MusicXmlEvent {
+/** 同起止的音高先合并为和弦事件，异音色成员在声部整理时拆到并行音轨 */
+export interface MusicEvent {
     start: Fraction;
     duration: Fraction;
-    pitches: MusicXmlPitch[];
+    pitches: Pitch[];
     rest: boolean;
     order: number;
     modifiers: { name: string; placement: "above" | "below" }[];
     annotations: { text: string; placement: "above" | "below"; boxed?: boolean }[];
-    preGraces: MusicXmlPitch[][];
-    postGraces: MusicXmlPitch[][];
+    preGraces: Pitch[][];
+    postGraces: Pitch[][];
     lyrics: Map<string, string>;
-    arpeggio?: MusicXmlArpeggio;
-    slides?: { side: "pre" | "post"; direction: "up" | "down" }[];
+    arpeggio?: Arpeggio;
+    slides: { side: "pre" | "post"; direction: "up" | "down" }[];
     program?: number;
+    /** 受倚音借时和琶音起奏间距约束的最短首片书面时值 */
+    minHead?: Fraction;
     timeModification?: {
         actual: number;
         normal: number;
@@ -64,83 +69,95 @@ export interface MusicXmlEvent {
     };
 }
 
-/** MusicXML 的 part + staff + voice 对应一条 jpFun lane */
-export interface MusicXmlLane {
+/** 同一 part、staff、voice 内有重叠时可拆成多条 lane */
+export interface Lane {
     partId: string;
-    partName: string;
     staff: string;
     voice: string;
-    events: MusicXmlEvent[];
-    dynamics?: ({ at: Fraction; location: MusicXmlDiagnostic["location"] } & MusicXmlEvent["modifiers"][number])[];
+    events: MusicEvent[];
+    /** 同一声部因和弦音色拆轨时，共享原有的事件序列，分别维护连音状态 */
+    origin?: Lane;
+    dynamics?: ({ at: Fraction; location: MusicXmlDiagnostic["location"] } & MusicEvent["modifiers"][number])[];
 }
 
 /** 全谱时间流上的拍号状态点 */
-export interface MusicXmlMeterPoint {
+export interface MeterPoint {
     at: Fraction;
     numerator: number;
     denominator: number;
 }
 
 /** 全谱时间流上的调号状态点 */
-export interface MusicXmlKeyPoint {
+export interface KeyPoint {
     at: Fraction;
     fifths: number;
     mode: string;
 }
 
-export type MusicXmlRepeatSymbol = "segno" | "coda" | "dc" | "ds" | "fine" | "tocoda";
+export interface TempoPoint {
+    at: Fraction;
+    bpm: number;
+    location: MusicXmlDiagnostic["location"];
+}
+
+export type RepeatSymbol = "segno" | "coda" | "dc" | "ds" | "fine" | "tocoda";
 
 /** 全谱时间流上的反复与跳转记号 */
-export interface MusicXmlRepeatPoint {
+export interface RepeatPoint {
     at: Fraction;
-    symbol: MusicXmlRepeatSymbol;
+    symbol: RepeatSymbol;
     placement: "above" | "below";
     location: MusicXmlDiagnostic["location"];
 }
 
-/** 尚未附着到事件的力度或文字方向 */
-export interface MusicXmlDirectionPoint {
-    location: MusicXmlPartLocation & { staff: string };
+/** 尚未附着到事件的力度、文字和延长线 */
+export interface DirectionPoint {
+    location: PartLocation & { staff: string };
     at: Fraction;
     placement: "above" | "below";
     dynamic?: string;
     texts: { text: string; boxed: boolean }[];
+    lines: { element: "dashes" | "bracket"; number: string; type: "start" | "continue" | "stop" }[];
 }
 
 /** 参与楔形线配对的原始起止点 */
-export interface MusicXmlWedgePoint {
-    location: MusicXmlDirectionPoint["location"];
+export interface WedgePoint {
+    location: DirectionPoint["location"];
     at: Fraction;
     number: string;
     type: "crescendo" | "diminuendo" | "stop";
 }
 
 /** 已配对的渐强或渐弱区间 */
-export interface MusicXmlWedgeSpan {
-    from: MusicXmlWedgePoint;
+export interface WedgeSpan {
+    from: WedgePoint;
     end: Fraction;
 }
 
 /** 参与房子配对的原始起止点 */
-export interface MusicXmlEndingPoint {
-    location: MusicXmlPartLocation;
+export interface EndingPoint {
+    location: PartLocation;
     at: Fraction;
     type: "start" | "stop" | "discontinue";
     passes: number[];
 }
 
 /** 已配对的房子区间，遍数语义由起点持有 */
-export interface MusicXmlEndingSpan {
-    from: MusicXmlEndingPoint;
+export interface EndingSpan {
+    from: EndingPoint;
     end: Fraction;
     open: boolean;
 }
 
-/** XML 解析完成后的格式无关乐谱模型，渲染阶段不再读取 DOM */
-export interface ParsedMusicXmlScore {
+/**
+ * 按记谱时间整理的事件、控制点和关系区间，后续阶段无需再读取 XML DOM
+ * 事件描述原谱的起音和时值，一个事件经切分后可以对应多个可标注的片段
+ */
+export interface ParsedScore {
     title: string;
     subtitle: string;
     creator: string;
+    partNames: Map<string, string>;
     page?: {
         width: number;
         height: number;
@@ -149,18 +166,26 @@ export interface ParsedMusicXmlScore {
         left: number;
         right: number;
     };
-    lanes: MusicXmlLane[];
-    meters: MusicXmlMeterPoint[];
-    keys: MusicXmlKeyPoint[];
-    tempos: { at: Fraction; bpm: number; location?: MusicXmlDiagnostic["location"] }[];
-    repeats: MusicXmlRepeatPoint[];
-    wedges: MusicXmlWedgeSpan[];
-    endings: MusicXmlEndingSpan[];
-    bars: Map<string, string>;
-    measureBoundaries: Set<string>;
-    lineBreaks: Set<string>;
+    lanes: Lane[];
+    meters: MeterPoint[];
+    keys: KeyPoint[];
+    tempo: number;
+    tempoChanges: { at: Fraction; bpm: number; lane: Lane }[];
+    tempoCurves: {
+        lane: Lane;
+        at: Fraction;
+        end: Fraction;
+        text: string;
+        delta?: number;
+    }[];
+    repeats: RepeatPoint[];
+    wedges: WedgeSpan[];
+    endings: EndingSpan[];
+    bars: Map<string, { at: Fraction; token: string }>;
+    measureBoundaries: Fraction[];
+    lineBreaks: Fraction[];
     multipleRests: {
-        location: MusicXmlPartLocation;
+        location: PartLocation;
         start: Fraction;
         end?: Fraction;
         count: number;

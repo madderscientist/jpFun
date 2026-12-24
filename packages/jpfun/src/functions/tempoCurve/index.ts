@@ -21,6 +21,11 @@ const presets = new Map([
     ["poco accel", 10], ["稍渐快", 10], ["molto accel", 40],
 ]);
 
+/** 从纯文本速度术语读取默认 BPM 增量，未知术语只显示文字 */
+export function tempoCurveDelta(text: string) {
+    return presets.get(text.trim().toLowerCase().replace(/\.$/, "")) ?? 0;
+}
+
 export class TempoCurveNode extends ASTFunctionNode {
     static override def: FunctionDef = {
         name: ["tempoCurve"],
@@ -123,7 +128,7 @@ TempoCurveNode satisfies ASTFunctionClass;
 
 function defaultDelta(text: string) {
     const plain = parseRichText(text).flat().map(run => run.text).join("");
-    return presets.get(plain.trim().toLowerCase().replace(/\.$/, "")) ?? 0;
+    return tempoCurveDelta(plain);
 }
 
 /** 每段的 BPM 对记谱 QN 线性变化。接近匀速时 log1p 可保留微小的变化量 */

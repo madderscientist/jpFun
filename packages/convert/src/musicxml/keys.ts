@@ -3,9 +3,8 @@
  */
 import type { Fraction } from "jpfun";
 import { latestAt, reportDiagnostic, type readTransposition } from "./features.js";
-import type { MusicXmlDiagnostic, MusicXmlKeyPoint as KeyPoint } from "./model.js";
+import type { KeyPoint, MeasureLocation, MusicXmlDiagnostic } from "./model.js";
 
-type MeasureLocation = { partId: string; measureIndex: number; measureNumber?: string };
 type KeyLocation = MusicXmlDiagnostic["location"] & { partId: string };
 type KeyDeclaration = KeyPoint & { hidden: boolean; location: KeyLocation };
 type LocatedTransposition = ReturnType<typeof readTransposition> & { location: KeyLocation };
