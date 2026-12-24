@@ -1,5 +1,5 @@
 import type { TemporalNodeBase } from "../functions/temporal.js";
-import type { LoweringContent } from "../lowering/types.js";
+import type { LoweringAttachment, LoweringContent } from "../lowering/types.js";
 import type { AttachmentPainter } from "./notation.js";
 import {
     isLayoutAttachment,
@@ -173,6 +173,14 @@ export function unionLayoutBoxes(target: Rect, boxes: Iterable<Rect>): boolean {
     target.w = right - left;
     target.h = bottom - top;
     return true;
+}
+
+/** 默认按端点定位的关系交给包住它的外层容器；自定义读集要到排版时才确定 */
+export function relationEndpoints(attachment: LoweringAttachment) {
+    if (!isLayoutAttachment(attachment) || attachment.reads) return;
+    const { endPoints } = attachment;
+    // 函数可以先登记附件，再从 loweringEnter 返回端点供引擎分轨、编号
+    if (endPoints && endPoints.length > 1 && endPoints.every(node => node.order !== undefined)) return endPoints;
 }
 
 /** getContentBounds 读到的一切：作用域里的可见主体与附件，供包住内容的附件作为 reads */

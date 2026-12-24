@@ -1,6 +1,6 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
-import { composeHost, getLayoutBounds } from "../../layout/host.js";
+import { composeHost, getLayoutBounds, relationEndpoints } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
@@ -94,8 +94,10 @@ export class ArpeggioNode extends ASTFunctionNode {
     }
 
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const events = ctx.isolateFromLoweringGroups(() =>
-            ctx.trackedEvents(this.content, new Fraction(), track).flat());
+        const events = ctx.isolateFromLoweringGroups(
+            () => ctx.trackedEvents(this.content, new Fraction(), track).flat(),
+            relationEndpoints,
+        );
         const fold = events.length === 1 ? readFold(events[0]) : null;
         if (!fold || fold.members.length < 2) {
             throw new ErrorDiagnostic(

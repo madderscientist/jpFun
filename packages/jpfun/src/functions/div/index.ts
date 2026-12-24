@@ -5,14 +5,25 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { registerAutomaticBeams } from "../beam/auto.js";
-import { sizeOf, type TemporalNodeBase } from "../temporal.js";
+import { sizeOf, type TemporalAddon, type TemporalNodeBase } from "../temporal.js";
 
 const DIV_FUNC_NAME = "div";
 export const DIV_ADDON_KEY = functionAddonKey(DIV_FUNC_NAME);
 const DIV_OWNER_KEY = Symbol("div.owner");
+type DivAddon = TemporalAddon & { [DIV_OWNER_KEY]?: DivNode };
+
+/** 每加一层减时线，书面时值减半。隐式减时只加一层，保留已有的 div 作用域 */
+export function applyDiv(node: TemporalNodeBase, owner?: DivNode) {
+    const count = owner?.n ?? 1;
+    const addon: DivAddon = { ...node.addon };
+    addon[DIV_ADDON_KEY] = (Number(addon[DIV_ADDON_KEY]) || 0) + count;
+    if (owner) addon[DIV_OWNER_KEY] = owner;
+    node.addon = addon;
+    node.T.divPow2(count);
+}
 
 export function getDivOwner(node: TemporalNodeBase): DivNode | undefined {
-    return (node.addon as { [DIV_OWNER_KEY]?: DivNode } | undefined)?.[DIV_OWNER_KEY];
+    return (node.addon as DivAddon | undefined)?.[DIV_OWNER_KEY];
 }
 
 /** div 暴露自己的线段端口，不依赖任何关系函数 */
@@ -190,18 +201,13 @@ export class DivNode extends ASTFunctionNode {
     };
 
     override loweringEnter(ctx: LoweringContext) {
-        const count = this.n;
-        if (count === 0) return [];
-        const self = this;
+        if (this.n === 0) return [];
         ctx.deferFinalize(registerAutomaticBeams, -5);
         const group = {
             hasTarget: false,
-            onTemporal(node: TemporalNodeBase) {
+            onTemporal: (node: TemporalNodeBase) => {
                 if (node.visual) group.hasTarget = true;
-                const addon = (node.addon ??= {}) as typeof node.addon & { [DIV_OWNER_KEY]?: DivNode };
-                addon[DIV_ADDON_KEY] = (Number(addon[DIV_ADDON_KEY]) || 0) + count;
-                addon[DIV_OWNER_KEY] = self;
-                node.T.divPow2(count);
+                applyDiv(node, this);
             },
         };
         ctx.beginLoweringGroup(this, group);

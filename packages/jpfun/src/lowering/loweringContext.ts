@@ -29,6 +29,20 @@ import { Track } from "./track.js";
  */
 /** 文档级时间事件观察者（复用于 LoweringContext 内部登记，不额外暴露公开接口） */
 type TemporalObserver = Required<Pick<LoweringGroup, "onTemporal">>;
+type AttachmentMembers = (attachment: LoweringAttachment) => readonly TemporalNodeBase[] | undefined;
+
+interface LoweringScope {
+    /** 折叠隔离域身份（每次进入 isolateFromLoweringGroups 生成独立 symbol） */
+    id: symbol;
+    /** 当前递归路径上正在收集成员的分组栈，由 beginLoweringGroup/endLoweringGroup 维护 */
+    groups: {
+        owner: ASTNodeBase;  // 用于验证分组严格按栈顺序结束
+        group: LoweringGroup;
+        firstOrder: number;  // 分组开始时下一个事件的序号
+    }[];
+    parent?: LoweringScope;
+    expose?: AttachmentMembers;
+}
 
 export class LoweringContext {
     private activeFinalizers = new Map<LoweringFinalizer, number>();
@@ -36,8 +50,7 @@ export class LoweringContext {
     private cnt = 0;  // 生成唯一id的计数器
     private usedTracks = new Set<Track>();
     private temporalObservers?: Map<Function, TemporalObserver>;
-    /** 折叠隔离域身份（每次进入 isolateFromLoweringGroups 生成独立 symbol） */
-    private currentScope = Symbol();
+    private currentScope: LoweringScope = { id: Symbol(), groups: [] };
 
     /** 不推进时间的附属对象 */
     private attachments: LoweringAttachment[] = [];
@@ -47,15 +60,6 @@ export class LoweringContext {
      * 不包含子节点的 TemporalNode
      */
     private astToTemporal = new Map<ASTNodeBase, TemporalNodeBase[]>();
-
-    /**
-     * 当前递归路径上正在收集成员的作用域 的栈
-     * 使用 beginLoweringGroup/endLoweringGroup 维护
-     */
-    private activeLoweringGroups: {
-        owner: ASTNodeBase;  // 用于验证分组严格按栈顺序结束
-        group: LoweringGroup;
-    }[] = [];
 
     /** 收集本轮 lowering 产生的诊断信息 */
     diagnostics: Diagnostic[] = [];
@@ -71,10 +75,9 @@ export class LoweringContext {
         this.activeFinalizers.clear();
         this.forks = new Map();
         this.temporalObservers = undefined;
-        this.currentScope = Symbol();
+        this.currentScope = { id: Symbol(), groups: [] };
         this.attachments = [];
         this.astToTemporal = new Map();
-        this.activeLoweringGroups = [];
         this.diagnostics = diagnostics;
 
         const rootTrack = new Track();
@@ -82,7 +85,7 @@ export class LoweringContext {
         const columns = this.trackedEvents(node, duration, rootTrack);
         const timeOrder: TemporalNodeBase[] = [];
         this.solidifyColumns(columns, duration, timeOrder);
-        if (this.activeLoweringGroups.length > 0)
+        if (this.currentScope.groups.length > 0)
             throw new Error("Lowering groups must be closed before post-processing");
         const result: LoweringResult = {
             diagnostics: this.diagnostics,
@@ -143,7 +146,7 @@ export class LoweringContext {
         owner: ASTNodeBase,
         group: LoweringGroup,
     ) {
-        this.activeLoweringGroups.push({ owner, group });
+        this.currentScope.groups.push({ owner, group, firstOrder: this.cnt });
     }
 
     /**
@@ -151,7 +154,7 @@ export class LoweringContext {
      * 调用方可在退出分组后按需注册自身 attachment，天然实现由内向外计算边界
      */
     endLoweringGroup<T extends LoweringGroup = LoweringGroup>(owner: ASTNodeBase): T {
-        const active = this.activeLoweringGroups.pop();
+        const active = this.currentScope.groups.pop();
         if (!active) throw new Error("No active lowering group to end");
         if (active.owner !== owner) throw new Error("Lowering groups must end in reverse order");
         return active.group as T;
@@ -166,7 +169,7 @@ export class LoweringContext {
     }
 
     /** 当前隔离域身份；与 track 组合即可把折叠内部事件与外层同轨隔离 */
-    get scope(): symbol { return this.currentScope; }
+    get scope(): symbol { return this.currentScope.id; }
 
     /** 按 factory 获取或懒创建本轮文档级时间事件观察者，随每次 lowerDocument 重置 */
     useTemporalObserver<T extends TemporalObserver>(factory: (ctx: LoweringContext) => T): T {
@@ -184,9 +187,17 @@ export class LoweringContext {
      */
     addAttachment(attachment: LoweringAttachment) {
         this.attachments.push(attachment);
-        // 由内向外分组，符合嵌套作用域语义
-        for (let i = this.activeLoweringGroups.length - 1; i >= 0; i--) {
-            this.activeLoweringGroups[i].group.onAttachment?.(attachment);
+        // 由内向外通知。分组尚未结束，只需比较它的起点与附件所需的最早事件
+        let earliest = this.cnt;
+        for (let scope: LoweringScope | undefined = this.currentScope; scope; scope = scope.parent) {
+            const { groups } = scope;
+            for (let i = groups.length - 1; i >= 0; i--) {
+                const { group, firstOrder } = groups[i];
+                if (firstOrder <= earliest) group.onAttachment?.(attachment);
+            }
+            const members = scope.expose?.(attachment);
+            if (!members) break;
+            for (const node of members) earliest = Math.min(earliest, node.order);
         }
     }
 
@@ -196,22 +207,20 @@ export class LoweringContext {
     }
 
     /**
-     * 展开内容，但外层分组看不见它们
+     * 隔离成员事件和配对作用域。附件默认也隔离
+     * expose 返回一组事件时，覆盖它们的外层分组也能观察到该附件；返回 undefined 则止于当前作用域
      *
      * 复合节点把子树折叠成一个符号时，成员不是外层分组的成员，宿主才是。
      * 否则 voice 的歌词按下标配对时，一个和弦会占掉成员数加一个槽位，
      * 而这些槽位都在同一个 x 上，后面的音符全部对不上歌词。
      */
-    isolateFromLoweringGroups<T>(run: () => T): T {
-        const outer = this.activeLoweringGroups;
-        const outerScope = this.currentScope;
-        this.activeLoweringGroups = [];
-        this.currentScope = Symbol();
+    isolateFromLoweringGroups<T>(run: () => T, expose?: AttachmentMembers): T {
+        const parent = this.currentScope;
+        this.currentScope = { id: Symbol(), groups: [], parent, expose };
         try {
             return run();
         } finally {
-            this.activeLoweringGroups = outer;
-            this.currentScope = outerScope;
+            this.currentScope = parent;
         }
     }
 
@@ -315,8 +324,9 @@ export class LoweringContext {
             if (this.temporalObservers) {
                 for (const observer of this.temporalObservers.values()) observer.onTemporal(event);
             }
-            for (let i = this.activeLoweringGroups.length - 1; i >= 0; i--) {
-                this.activeLoweringGroups[i].group.onTemporal?.(event);
+            const { groups } = this.currentScope;
+            for (let i = groups.length - 1; i >= 0; i--) {
+                groups[i].group.onTemporal?.(event);
             }
             const end = (eventEnd ??= new Fraction()).copyFrom(event.t).add(event.T);
             if (end.compare(timeOffset) > 0) timeOffset.copyFrom(end);

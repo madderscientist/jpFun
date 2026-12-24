@@ -12,7 +12,7 @@ import type { TemporalNodeBase } from "../src/functions/temporal.js";
 import {
     anchorX, assert, assertNear, astNodes, attachmentCommands, commandsOfKind, compileValid, expectLayoutError,
     expectLoweringError, layoutContext, layoutOf, lower, nearly, notesOf, parse, playbackOf,
-    recordCommands, regionsOf,
+    recordCommands, regionsOf, sameAs,
 } from "./helpers.js";
 
 function graceLayout(source: string) {
@@ -308,6 +308,7 @@ test("倚音可以含多个声部：同列共用锚点并纵向叠放，声部�
 });
 
 test("每个倚音声部各自连梁，零时长标记只切断所在声部", () => {
+    sameAs("{{1/@a 2/@b @beam(a,b)} & {3 4}}>5", "{{1/ 2/} & {3 4}}>5");
     const beams = layoutOf(`{{1 2} & {3 4}}>5`).attachments;
     assert(beams.length === 2 && Math.abs(beams[0].regions[0].y - beams[1].regions[0].y) > 1,
         "each grace voice must get its own beam at its own height");
@@ -379,6 +380,10 @@ test("倚音子域附件的占用计入块高，每个附件只定尺寸一次",
 });
 
 test("倚音内的显式连梁在所属子域校验：可跨小节线，不能跳过音符或倒序", () => {
+    // 宿主里声明的显式梁先登记，剩余自动段按起音顺序登记
+    const notes = "1@a 2@b @key(C) 3@c 4@d 5@e 6@f 7@g 1@h";
+    sameAs(`{${notes}}>{7 @beam(e,f)}`, `{${notes} @beam(e,f) @beam(a,b) @beam(c,d) @beam(g,h)}>7`);
+
     compileValid("1 @br() @grace(4,{1/@a | 2/@b @beam(a,b)})");
     compileValid("@grace(5,{@grace(4,{1/@a 2/@b @beam(a,b)})})");
     for (const source of [

@@ -4,16 +4,13 @@ import {
 } from "../temporal.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
-import type { LayoutAttachment } from "../../layout/types.js";
+import type { SourceSpan } from "../../parser/types.js";
 import {
     getDivOwner,
     type DivNode,
 } from "../div/index.js";
 import { meterChangeAt } from "../meter/index.js";
-import {
-    collectExplicitBeamEndpoints,
-    BeamLayoutAttachment,
-} from "./layout.js";
+import { BeamLayoutAttachment, hasExplicitBeam } from "./layout.js";
 
 interface AutoBeamGroup {
     nodes: TemporalNodeBase[];
@@ -37,8 +34,9 @@ function collectDivScopes(result: LoweringResult): Map<DivNode, TemporalNodeBase
     } return scopes;
 }
 
-/** 范围覆盖端点所在的最外层 div，作用域连梁跨行时也指向这个 div */
-function createAutoBeam(nodes: TemporalNodeBase[]): LayoutAttachment {
+/** 子域给出自己的范围；正文覆盖端点所在的最外层 div，作用域连梁跨行时也指向这个 div */
+function createAutoBeam(nodes: TemporalNodeBase[], span?: SourceSpan) {
+    if (span) return new BeamLayoutAttachment(nodes, false, span);
     let start = Infinity;
     let end = -Infinity;
     for (const node of nodes) {
@@ -49,34 +47,31 @@ function createAutoBeam(nodes: TemporalNodeBase[]): LayoutAttachment {
     return new BeamLayoutAttachment(nodes, false, { start, end });
 }
 
-/** 同一个 div 内部始终按轨道连接，手工 beam 端点会截断自动片段；跨行由布局报错 */
-function createScopeBeams(
-    scopes: Iterable<readonly TemporalNodeBase[]>,
-    explicitEndpoints: ReadonlySet<TemporalNodeBase>,
-): LayoutAttachment[] {
-    const attachments: LayoutAttachment[] = [];
-    const segments = new Map<TemporalNodeBase["track"], TemporalNodeBase[]>();
-    const flush = (segment: TemporalNodeBase[] | undefined) => {
-        if (segment && segment.length >= 2) attachments.push(createAutoBeam(segment));
-    };
-
-    for (const scopeNodes of scopes) {
-        if (scopeNodes.length < 2) continue;
-        for (const node of scopeNodes) {
-            if (explicitEndpoints.has(node)) {
-                flush(segments.get(node.track));
-                segments.delete(node.track);
-                continue;
-            }
-            const segment = segments.get(node.track);
-            if (segment) segment.push(node);
-            else segments.set(node.track, [node]);
+/** 同一作用域内部按轨道连接，手工 beam 端点和局部断点只截断所在轨；跨行由布局报错 */
+export function* scopeBeams(
+    nodes: readonly TemporalNodeBase[],
+    local?: { span: SourceSpan; breakAt(node: TemporalNodeBase): boolean },
+) {
+    if (nodes.length < 2) return;
+    const active = new Map<TemporalNodeBase["track"], TemporalNodeBase[]>();
+    // 子域按各段的起音顺序交付；正文 div 遇到显式梁就地收尾
+    const ordered: TemporalNodeBase[][] | undefined = local ? [] : undefined;
+    for (const node of nodes) {
+        const segment = active.get(node.track);
+        if (hasExplicitBeam(node) || local?.breakAt(node)) {
+            active.delete(node.track);
+            if (!local && segment && segment.length >= 2) yield createAutoBeam(segment);
+        } else if (segment) {
+            segment.push(node);
+        } else {
+            const start = [node];
+            active.set(node.track, start);
+            ordered?.push(start);
         }
-        for (const segment of segments.values()) flush(segment);
-        segments.clear();
     }
-
-    return attachments;
+    for (const segment of ordered ?? active.values()) {
+        if (segment.length >= 2) yield createAutoBeam(segment, local?.span);
+    }
 }
 
 /**
@@ -86,12 +81,10 @@ function createScopeBeams(
  * 随当前生效的 @meter 分拍（缺省或散板按四分音符，复拍子及 3/8 按三个分母单位，其余短分母按一个分母单位）。
  * 分组不跨轨道、换行或换页列、拍点、小节线、拍号变更、时间间隙、普通长事件、开关边界或显式 beam。
  */
-function createAdjacentBeams(
+function registerAdjacentBeams(
     result: LoweringResult,
     scopes: ReadonlyMap<DivNode, readonly TemporalNodeBase[]>,
-    explicitEndpoints: ReadonlySet<TemporalNodeBase>,
-): LayoutAttachment[] {
-    const attachments: LayoutAttachment[] = [];
+) {
     const groups = new Map<TemporalNodeBase["track"], AutoBeamGroup>();
     const phaseStart = new Fraction();
     const beatTime = new Fraction();
@@ -102,7 +95,7 @@ function createAdjacentBeams(
         const group = groups.get(track);
         if (!group) return;
         groups.delete(track);
-        if (group.nodes.length >= 2) attachments.push(createAutoBeam(group.nodes));
+        if (group.nodes.length >= 2) result.attachments.push(createAutoBeam(group.nodes));
     };
 
     const flushAll = () => {
@@ -140,7 +133,7 @@ function createAdjacentBeams(
                 && owner.autoBeamEnabled
                 && scopes.get(owner)?.length === 1
                 && node.T.compare(candidateDuration) < 0
-                && !explicitEndpoints.has(node);
+                && !hasExplicitBeam(node);
 
             if (!isCandidate) {
                 // 同轨可见元素必须打断相邻关系，即使它本身是零时长文本
@@ -170,16 +163,15 @@ function createAdjacentBeams(
     }
 
     flushAll();
-    return attachments;
 }
 
 /** 收尾时统一登记作用域连接和相邻自动连接，不修改时间流。 */
 export function registerAutomaticBeams(result: LoweringResult) {
     const scopes = collectDivScopes(result);
     if (scopes.size === 0) return;
-    const explicitEndpoints = collectExplicitBeamEndpoints(result.attachments);
-    result.attachments.push(
-        ...createScopeBeams(scopes.values(), explicitEndpoints),
-        ...createAdjacentBeams(result, scopes, explicitEndpoints),
-    );
+    for (const nodes of scopes.values()) {
+        if (nodes.length < 2) continue;
+        for (const beam of scopeBeams(nodes)) result.attachments.push(beam);
+    }
+    registerAdjacentBeams(result, scopes);
 }

@@ -10,7 +10,6 @@ import type {
     AttachmentLayoutContext,
     LineView,
 } from "../../layout/types.js";
-import type { LoweringAttachment } from "../../lowering/types.js";
 import {
     claimDivLine,
     divLinePortName,
@@ -18,15 +17,12 @@ import {
     divLineWidth,
 } from "../div/index.js";
 
-/** 自动连梁避开已被显式连梁占用的端点 */
-export function collectExplicitBeamEndpoints(
-    attachments: readonly LoweringAttachment[],
-): Set<TemporalNodeBase> {
-    const result = new Set<TemporalNodeBase>();
-    for (const attachment of attachments) {
-        if (!(attachment instanceof BeamLayoutAttachment) || !attachment.explicit) continue;
-        for (const endpoint of attachment.endPoints) result.add(endpoint);
-    } return result;
+/** 显式梁登记时就占用端点，折叠子域与正文的自动梁都避开它 */
+const EXPLICIT_BEAM = Symbol("beam.explicit");
+type BeamEndpoint = TemporalNodeBase & { [EXPLICIT_BEAM]?: true };
+
+export function hasExplicitBeam(node: TemporalNodeBase) {
+    return EXPLICIT_BEAM in node;
 }
 
 /** 显式和自动分组共享同一个几何对象 */
@@ -38,7 +34,11 @@ export class BeamLayoutAttachment implements LayoutAttachment {
         readonly endPoints: TemporalNodeBase[],
         readonly explicit: boolean,
         readonly sourceSpan: SourceSpan,
-    ) {}
+    ) {
+        if (explicit) {
+            for (const endpoint of endPoints as BeamEndpoint[]) endpoint[EXPLICIT_BEAM] = true;
+        }
+    }
 
     /** 显式连梁只连同轨、同行的相邻主体（可跨小节线），div 生成的连梁不能跨行；直接相邻的元素使用更短的自然弹簧间距 */
     prepareHorizontal(lines: readonly LineView[], { lineOf }: LayoutContext) {

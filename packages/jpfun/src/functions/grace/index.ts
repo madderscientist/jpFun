@@ -1,5 +1,5 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { composeHost, getLayoutBounds } from "../../layout/host.js";
+import { composeHost, getLayoutBounds, relationEndpoints } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPoint, LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringAttachment, LoweringResult } from "../../lowering/types.js";
@@ -19,8 +19,9 @@ import {
     type FunctionDef,
     type SourceSpan,
 } from "../ASTtypes.js";
+import { scopeBeams } from "../beam/auto.js";
 import { BeamLayoutAttachment } from "../beam/layout.js";
-import { DIV_ADDON_KEY } from "../div/index.js";
+import { applyDiv } from "../div/index.js";
 import { deepFreeze } from "../../freeze.js";
 
 /** 倚音相对宿主的排版倍率 */
@@ -160,10 +161,18 @@ export class GraceNode extends ASTFunctionNode {
         // 按发声顺序展开，事件序号随之有序
         ctx.isolateFromLoweringGroups(() => {
             if (this.side === "post") hostEvents = lower(host, track).flat();
-            ctx.beginLoweringGroup(this, { onAttachment(attachment) { attachments.push(attachment); } });
+            ctx.beginLoweringGroup(this, {
+                // 倚音默认就是八分音符，推进局部时间游标前补一层减时
+                onTemporal(node) { if (node.visual && !node.T.isZero()) applyDiv(node); },
+                onAttachment(attachment) { attachments.push(attachment); },
+            });
             columns = lower(grace, root);
             ctx.endLoweringGroup(this);
             if (this.side === "pre") hostEvents = lower(host, track).flat();
+        }, attachment => {
+            // 梁接管成员的减时线，跨出子域的关系也由外层避让
+            const ends = relationEndpoints(attachment);
+            if (attachment instanceof BeamLayoutAttachment || ends?.some(node => !node.track.within(root))) return ends;
         });
 
         const [hostNode] = hostEvents;
@@ -187,7 +196,11 @@ export class GraceNode extends ASTFunctionNode {
         }
 
         ctx.deferFinalize(placeGraceMembers, -30);
-        return [new GraceTemporal(this, hostNode, columns, root, attachments, ctx)];
+        const composite = new GraceTemporal(this, hostNode, columns, root, attachments);
+        // 折叠成员不进全局时间列；调号、速度这类零时长标记只切断本声部的倚音串
+        const beams = scopeBeams(composite.graces, { span: grace.sourceSpan, breakAt: node => node.T.isZero() });
+        for (const beam of beams) ctx.addAttachment(beam);
+        return [composite];
     }
 
     override toString(source: string) {
@@ -243,7 +256,6 @@ export class GraceTemporal extends TemporalNodeBase {
         private readonly root: Track,
         /** 倚音内容里声明的附件，随子域排版 */
         private readonly attachments: readonly LoweringAttachment[],
-        ctx: LoweringContext,
     ) {
         super();
         this.T.copyFrom(host.T);
@@ -258,8 +270,8 @@ export class GraceTemporal extends TemporalNodeBase {
         const graceColumns: TemporalNodeBase[][] = [];
         const starts = new Map<TemporalNodeBase, Fraction>();
         for (const column of columns) {
-            // 倚音默认就是八分音符，局部时间整体减半；成员的 t 随后与宿主同步，所以局部起点另存
-            const start = column[0].t.clone().divPow2();
+            // 成员的 t 随后与宿主同步，所以局部起点另存
+            const start = column[0].t.clone();
             const visible: TemporalNodeBase[] = [];
             for (const event of column) {
                 event.foldedInto = this;
@@ -272,31 +284,6 @@ export class GraceTemporal extends TemporalNodeBase {
         this.graces = graceColumns.flat();
         this.starts = starts;
         this.members = ast.side === "pre" ? [...starts.keys(), host] : [host, ...starts.keys()];
-
-        // 承担节奏的倚音成员按声部与零时长标记切段；同段视觉上首尾相接，无条件连成一束减时线
-        // 折叠成员不进全局时间列，autobeam 看不到它们，要手动调用且强制连接
-        const runs = new Map<Track, TemporalNodeBase[]>();
-        const graceRuns: TemporalNodeBase[][] = [];
-        for (const grace of this.graces) {
-            // 调号、速度这类零时长标记不承担节奏，还会在视觉上把本声部的倚音串切断
-            if (grace.T.isZero()) {
-                runs.delete(grace.track);
-                continue;
-            }
-            let run = runs.get(grace.track);
-            if (!run) {
-                runs.set(grace.track, run = []);
-                graceRuns.push(run);
-            }
-            run.push(grace);
-            // 补一条减时线，书面时值随之减半
-            const addon = grace.addon = { ...grace.addon };
-            addon[DIV_ADDON_KEY] = (Number(addon[DIV_ADDON_KEY]) || 0) + 1;
-            grace.T.divPow2();
-        }
-        for (const run of graceRuns) {
-            if (run.length >= 2) ctx.addAttachment(new BeamLayoutAttachment(run, false, ast.grace.sourceSpan));
-        }
     }
 
     /** 成员共享全局时间状态，按发声顺序固化 */

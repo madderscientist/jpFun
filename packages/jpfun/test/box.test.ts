@@ -57,6 +57,7 @@ test("box 的边框覆盖成员自身的图形，只有写在框内的关系才�
     for (const source of [
         `@box({1/ 2/},padding=0px,stroke=1px)`,
         `@box({1/@a 2/@b},padding=0px,stroke=1px) @beam(a,b)`,
+        `@box(@arp(@up(@grace(4,{@adjust({1@a 2@b},dy=-50px) @beam(a,b)}),5)))`,
     ]) {
         const layout = layoutOf(source);
         const [frame] = layers(layout, "background");
@@ -74,6 +75,14 @@ test("box 的边框覆盖成员自身的图形，只有写在框内的关系才�
         const tie = layout.attachments.find(item => item.sourceSpan?.start === source.indexOf("@tie"));
         assert(frame && tie, source);
         strictEqual(contains(frame, tie.regions[0]), captured, source);
+    }
+
+    const nested = layoutOf("@box({1@a @box(@down(2,@grace(4,{3@b @tie(a,b,height=30px)})))})");
+    const tie = firstRegion(nested, "tie");
+    deepStrictEqual(framesOf(nested).map(frame => contains(frame, tie)), [false, true]);
+
+    for (const mark of ["@box(@text(Long))", "2<{3 4 5}"]) {
+        assertNear(framesOf(`@box(@up(1,${mark}))`).at(-1)!.w, frameOf("@box(1)").w, mark);
     }
 });
 
@@ -136,6 +145,7 @@ test("交叉与过窄的 box 各自报告到它的声明处", () => {
 });
 
 test("box 不得跨行，分居两行的 box 各自取本行边界", () => {
+    compileValid("1 @br() @box(@up({2 @tie()},3))");
     const crossLineSource = `@box({1 @br() 2}, 2px, 1px)`;
     const { span } = expectLayoutError(crossLineSource, "E_BOX_CROSS_LINE");
     assert(crossLineSource.slice(span.start, span.end) === crossLineSource, "a cross-line box diagnostic must point to its declaration");

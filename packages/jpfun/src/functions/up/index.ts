@@ -9,9 +9,10 @@ import {
     type TimeState,
 } from "../temporal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import type { LoweringAttachment } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
 import type { Track } from "../../lowering/track.js";
-import { composeHost, getLayoutBounds } from "../../layout/host.js";
+import { composeHost, getLayoutBounds, relationEndpoints } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
@@ -131,9 +132,15 @@ export class FoldNode extends ASTFunctionNode {
     /** 参数复用普通 hook，并收敛为单个可见 Temporal 成员 */
     override loweringEnter(ctx: LoweringContext, track: Track) {
         const members: TemporalNodeBase[] = [];
+        // 横向只给宿主留宽，其余成员只交出与此前内容相连的关系
+        const expose = (attachment: LoweringAttachment) => {
+            const previous = members.at(-1);
+            const ends = relationEndpoints(attachment);
+            if (!previous || ends?.some(node => node.order <= previous.order)) return ends;
+        };
         for (const content of this.children) {
             // 成员不是外层分组的成员，且各成员彼此隔离（避免 {(1} ^ {2)} 跨成员配对）
-            const columns = ctx.isolateFromLoweringGroups(() => ctx.trackedEvents(content, new Fraction(), track));
+            const columns = ctx.isolateFromLoweringGroups(() => ctx.trackedEvents(content, new Fraction(), track), expose);
             const member = columns.length === 1 && columns[0].length === 1 ? columns[0][0] : undefined;
             if (!member?.visual) {
                 throw new ErrorDiagnostic(

@@ -126,18 +126,17 @@ test("tuplet 主体横移或纵移后仍按最终位置避让", () => {
     }
 });
 
-test("folded tuplets clear nested brackets and enclosed frames", () => {
+test("folded tuplets clear nested brackets, frames and ties", () => {
     for (const content of [
         "@tuplet({@tuplet({2/3/4/},2) 5},3)",
         "@tuplet(@box({2 3 4},padding=12px),2)",
+        "@tuplet({1@a @up(2,{3@b @adjust(@tie(a,b,height=30px),dy=-15px)}) 4},2)",
     ]) {
         const result = layoutOf(`@grace(1,${content})`);
-        const attachments = result.attachments.filter(item =>
-            item.layer === "background" || attachmentCommands(item).some(command => command.kind === "text"));
+        const attachments = result.attachments.filter(item => item.kind !== "beam");
+        strictEqual(attachments.length, 2, content);
         const [inner, outer] = attachments.map(item => item.regions[0]);
-        assert(attachments.length === 2, "expected the inner frame or bracket and the outer tuplet bracket");
-        assert(outer.y + outer.h <= inner.y,
-            "folded tuplets must clear previously placed attachments inside their scope");
+        assert(outer.y + outer.h <= inner.y, content);
     }
 });
 
