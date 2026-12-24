@@ -85,6 +85,7 @@ test("波浪线和箭头完整落在复合盒内", () => {
         `@arpeggio({1 ^ 3 ^ 5})`,
         `@arpeggio({1 ^ 3 ^ 5}, direction=down)`,
         `@arp(7^b6)`,
+        `@arp({@grace({3 ^ #5}, 6, side=post) _ 1})`,
         `@arp({1 ^ {3 ^ b5}})`,
     ]) {
         const layout = layoutOf(source);

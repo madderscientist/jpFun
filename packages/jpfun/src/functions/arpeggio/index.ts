@@ -34,14 +34,11 @@ function readFold(node: TemporalNodeBase | undefined): FoldShape | null {
         : null;
 }
 
-/** 折叠成员共享同一对齐锚点，取最宽左半宽才能避免升降号等越过宿主左界压住琶音线 */
-function foldAnchor(fold: FoldShape, hostOf: LayoutContext["hostOf"]): number {
-    let anchor = hostOf(fold).box.anchor;
-    for (const member of fold.members) {
-        const nested = readFold(member);
-        anchor = Math.max(anchor, nested ? foldAnchor(nested, hostOf) : hostOf(member).box.anchor);
-    }
-    return anchor;
+/** 各行的升降号、前缀等可能越过宿主左界，按实际排好的位置让出琶音线 */
+function leftEdge(host: LayoutHost): number {
+    let left = 0;
+    for (const member of host.members ?? []) left = Math.min(left, member.x + leftEdge(member.host));
+    return left;
 }
 
 export class ArpeggioNode extends ASTFunctionNode {
@@ -169,7 +166,7 @@ class ArpeggioTemporal extends TemporalNodeBase {
         const { commands, width } = prepareArpeggioShape(contentBounds.h, em, this.ast.direction);
         // 局部横排的左侧占位含宿主自身的横向约束（框、滑音、微调），琶音线同时让开它与成员墨迹
         const left = host.box.x + host.box.anchor;
-        const anchor = width + em * 0.16 + Math.max(left, foldAnchor(this.host, context.hostOf));
+        const anchor = width + em * 0.16 + Math.max(left, host.box.anchor - leftEdge(host));
         const hostX = anchor - host.box.anchor;
         self.data = { host, commands };
         box.w = anchor + hostWidth - left;
