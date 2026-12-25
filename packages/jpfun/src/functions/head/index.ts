@@ -5,7 +5,7 @@ import type { LineView, LayoutContext, LayoutHost, Extent } from "../../layout/t
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
 import { sizeOf, TemporalNodeBase } from "../temporal.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarCallNodeTyped, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
 import {
     ASTBraceNode,
@@ -17,10 +17,6 @@ import {
     type LengthValue,
     type SourceSpan,
 } from "../ASTtypes.js";
-import { KeyNode } from "../key/index.js";
-import { MeterNode } from "../meter/index.js";
-import { TempoNode } from "../tempo/index.js";
-import { TextNode } from "../text/index.js";
 
 // 语法糖的预设对齐
 type SlotName = "left" | "center" | "right";
@@ -371,18 +367,18 @@ H.tempo: 94
         const field = sugar.data.field as HeadField;
         let breakAt = at;
         let span = sugar.data.contentSpan as SourceSpan | undefined;
-        let parsed: ASTNodeBase[] | undefined;
+        const sub = new ParserContext(ctx);
         if (!span) {
             for (; breakAt < nodes.length; breakAt++) {
                 const node = nodes[breakAt];
                 if (typeof node === "number" && (ctx.source[node] === "\r" || ctx.source[node] === "\n")) break;
                 if (typeof node !== "number" && node.kind === "sugar" && node.relation === HeadNode.deSugarRelation) break;
             }
-            const sub = new ParserContext(ctx);
             sub.makeNodes(nodes.slice(at, breakAt));
-            parsed = sub.nodes;
-            const last = parsed.at(-1)?.sourceSpan.end ?? sugar.span.end;
+            const last = sub.nodes.at(-1)?.sourceSpan.end ?? sugar.span.end;
             span = { start: skipSpaces(ctx.source, sugar.span.end, last), end: last };
+        } else if (span.start < span.end) {
+            sub.makeNodes(HeadNode.sugarCalls(field, span, ctx.source.slice(span.start, span.end)));
         }
         if (span.start >= span.end) {
             throw new ErrorDiagnostic(
@@ -392,7 +388,6 @@ H.tempo: 94
                 { field },
             );
         }
-        const text = ctx.source.slice(span.start, span.end);
         const previous = ctx.nodes.at(-1);
         // 只有相邻的 H.* 声明合并；普通节点或空行都会切断组合
         const head = previous instanceof HeadNode && previous.createdBySugar
@@ -400,7 +395,7 @@ H.tempo: 94
             : new HeadNode(sugar.span, new Map(), ctx, null);
         head.createdBySugar = true;
         head.slots.find(slot => slot.name === FIELD_SLOT[field])!
-            .addRow(HeadNode.parseSugarRow(ctx, field, span, text, parsed));
+            .addRow(sugarRow(span, sub.nodes));
         head.sourceSpan.end = span.end;
         if (head !== previous) ctx.pushNode(head);
 
@@ -414,28 +409,23 @@ H.tempo: 94
         return next;
     }
 
-    private static parseSugarRow(
-        ctx: ParserContext,
-        field: HeadField,
-        span: SourceSpan,
-        text: string,
-        parsed?: ASTNodeBase[],
-    ): ASTNodeBase {
-        if (parsed !== void 0) return sugarRow(span, parsed);
+    private static sugarCalls(field: HeadField, span: SourceSpan, text: string): GrammarCallNodeTyped[] {
+        const call = (name: string, args: FunctionArgs, sourceSpan = span): GrammarCallNodeTyped =>
+            ({ kind: "call", typed: true, name, args, span: sourceSpan });
         if (field === "signature") {
             const match = /^(1\s*=\s*(\S+))\s+((\d+)\s*\/\s*(\d+))$/.exec(text);
             if (!match) throw new ErrorDiagnostic("E_HEAD_INVALID_SIGNATURE", "H.signature 的格式应为 1=C 4/4", span);
             const keySpan = { start: span.start, end: span.start + match[1].length };
             const meterSpan = { start: span.end - match[3].length, end: span.end };
-            return sugarRow(span, [
-                new KeyNode(keySpan, new Map([["tonality", match[2]]]), ctx, null),
-                new MeterNode(meterSpan, new Map([["num", Number(match[4])], ["den", Number(match[5])]]), ctx, null),
-            ]);
+            return [
+                call("key", new Map([[0, match[2]]]), keySpan),
+                call("meter", new Map([[0, Number(match[4])], [1, Number(match[5])]]), meterSpan),
+            ];
         }
         if (field === "tempo") {
             const bpm = Number(text);
             if (!Number.isFinite(bpm) || bpm <= 0) throw new ErrorDiagnostic("E_HEAD_INVALID_TEMPO", "H.tempo 后必须是正数", span);
-            return sugarRow(span, [new TempoNode(span, new Map([["bpm", bpm]]), ctx, null)]);
+            return [call("tempo", new Map([[0, bpm]]))];
         }
         const args: FunctionArgs = new Map([[0, text]]);
         const preset = TEXT_PRESET[field as keyof typeof TEXT_PRESET];
@@ -443,7 +433,7 @@ H.tempo: 94
             args.set("size", { px: 0, em: preset[0] });
             args.set("align", preset[1]);
         }
-        return sugarRow(span, [new TextNode(span, args, ctx, null)]);
+        return [call("text", args)];
     }
 
     constructor(
