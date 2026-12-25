@@ -144,6 +144,16 @@ const carriesNotes = (node: TemporalNodeBase): boolean => isWrapper(node) ? carr
 export const innerOf = (node: TemporalNodeBase): TemporalNodeBase | undefined => isWrapper(node) ? node.host
     : isFold(node) ? node.members.find(member => (isWrapper(member) || isFold(member)) && carriesNotes(member)) : undefined;
 
+/** 同一个谱面事件的最外层节点，止于倚音子域和五线谱未接管的包装器 */
+export function rootOf(node: TemporalNodeBase) {
+    const stackable = node.foldedInto && carriesNotes(node);
+    for (let parent = node.foldedInto; parent; parent = parent.foldedInto) {
+        if (isFold(parent) && stackable || isWrapper(parent) && parent.host === node) node = parent;
+        else break;
+    }
+    return node;
+}
+
 /** 绘制 node 所在和弦的节点：复合体落到内部主体，折叠体里的谱面元素随折叠体 */
 export function ownerOf(node: TemporalNodeBase): TemporalNodeBase {
     const inner = innerOf(node);
@@ -159,8 +169,11 @@ function soundsOf(node: TemporalNodeBase, out: TemporalNodeBase[] = []) {
     return out;
 }
 
-/** 倚音成员的 t 与宿主同步，先后取它在倚音内的局部起点 */
-const startOf = (node: TemporalNodeBase) => (isGrace(node.foldedInto) && node.foldedInto.starts.get(node)) || node.t;
+/** 按借时前的书写起点判断相接，倚音在子域内用局部起点 */
+function startOf(node: TemporalNodeBase) {
+    const root = rootOf(node);
+    return (isGrace(root.foldedInto) && root.foldedInto.starts.get(root)) || root.t;
+}
 
 /** 倚音块里的分声部：私有轨所在分组的成员，与宿主画在同一套五线里 */
 export function graceVoices(track: Track): readonly Track[] | undefined {
