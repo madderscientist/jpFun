@@ -4,6 +4,7 @@ import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LineOf, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
+import { noteTarget, type NoteTarget } from "../../playback/event.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
@@ -11,20 +12,25 @@ import {
 } from "../ASTtypes.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
-// gliss 判断音高的准则是 resolvedMidi 属性
-function findPitchNode(
-    columns: readonly (readonly TemporalNodeBase[])[],
-    node: TemporalNodeBase,
-    host: TemporalNodeBase,
-) {
-    const check = (item?: TemporalNodeBase) =>
-        typeof (item as { resolvedMidi?: unknown })?.resolvedMidi === "number"
-            ? item as TemporalNodeBase & { resolvedMidi: number }
-            : undefined;
-    if ("resolvedMidi" in node) return check(node);
+/** 外层声明优先。缺省时继续回溯，休止符和打击音的 null 终止回溯 */
+function pitchOf({ node, full, wrappers }: NoteTarget) {
+    let candidate = full ?? node;
+    if (full) {
+        for (const wrapper of wrappers) if ("resolvedMidi" in wrapper) candidate = wrapper;
+    }
+    if (!("resolvedMidi" in candidate)) return;
+    return typeof candidate.resolvedMidi === "number" ? candidate as TemporalNodeBase & { resolvedMidi: number } : null;
+}
+
+function findPitch(columns: LoweringResult["columns"], target: NoteTarget, host: TemporalNodeBase) {
+    const direct = pitchOf(target);
+    if (direct !== undefined) return direct;
     for (let i = columns.findIndex(col => col.includes(host)) - 1; i >= 0; i--) {
-        const previous = columns[i].find(item => item.track === host.track && "resolvedMidi" in item);
-        if (previous) return check(previous);
+        for (const item of columns[i]) {
+            if (item.track !== host.track) continue;
+            const previous = pitchOf(noteTarget(item));
+            if (previous !== undefined) return previous;
+        }
     }
 }
 
@@ -36,7 +42,7 @@ export class GlissNode extends ASTFunctionNode {
 ~~~jpfun
 1 -@a 5@b @gliss(a, b)
 ~~~
-若附属对象无音高，将使用前面最近的同轨有音高对象的音高；播放时从起点音段按半音阶离散过渡至终点音高。`,
+端点可取覆盖完整时值的唯一主体音高，也可沿同轨向前查找。播放时从起点音段按半音阶离散过渡至终点音高。`,
         args: [
             { type: "label" as const, default: null, description: "一个端点的标签，先后按谱面时间确定" },
             { type: "label" as const, default: null, description: "另一个端点的标签" },
@@ -105,9 +111,10 @@ class GlissAttachment implements LayoutAttachment {
             [fromHost, toHost] = [toHost, fromHost];
         }
         const [endpoint, target] = this.endPoints;
-        const sourcePitchNode = findPitchNode(columns, endpoint, fromHost);
-        const targetPitchNode = findPitchNode(columns, target, toHost);
-        if (!sourcePitchNode || !targetPitchNode) {
+        let source = noteTarget(endpoint);
+        const sourcePitch = findPitch(columns, source, fromHost);
+        const targetPitch = findPitch(columns, noteTarget(target), toHost);
+        if (!sourcePitch || !targetPitch) {
             diagnostics.push(new WarningDiagnostic(
                 "W_GLISS_NO_PITCH",
                 "@gliss 端点没有可用音高",
@@ -115,17 +122,29 @@ class GlissAttachment implements LayoutAttachment {
             ));
             return;
         }
-        this.direction = Math.sign(targetPitchNode.resolvedMidi - sourcePitchNode.resolvedMidi);
+        this.direction = Math.sign(targetPitch.resolvedMidi - sourcePitch.resolvedMidi);
 
-        const emit = endpoint.emitPlayback;
-        endpoint.emitPlayback = emitter => {
-            emit?.call(endpoint, emitter);
-            const targetMidi = targetPitchNode.resolvedMidi + emitter.stateAt(targetPitchNode).pitchShift;
+        // 标签可以写在主体内部，代发它的包装器也要经过这次变换
+        while (source.full && source.node.foldedInto) {
+            const parent = noteTarget(source.node.foldedInto);
+            if (parent.full !== source.full) break;
+            source = parent;
+        }
+        const playHost = source.node;
+        const emit = playHost.emitPlayback;
+        playHost.emitPlayback = emitter => {
+            const first = emitter.notes.length;
+            emit?.call(playHost, emitter);
+            const targetMidi = targetPitch.resolvedMidi + emitter.stateAt(targetPitch).pitchShift;
             const { start: glissStart, end: glissEnd, notes, track } = emitter;
-            // 起点可能是增时线，此时同轨最后一个音段刚被延长
-            for (let i = notes.length - 1; i >= 0; i--) {
+            // 增时线延长已有音段，按实际发声的主体选音，回溯得到的音高只决定箭头方向
+            const end = source.full?.noteRole === "sustain" ? first : notes.length;
+            let group = source;
+            for (let i = end - 1; i >= 0; i--) {
                 const note = notes[i];
                 if (note.track !== track) continue;
+                if (i < first && group.node !== note.origins[0].node) group = noteTarget(note.origins[0].node);
+                if (group.full && !group.owns(note)) continue;
                 if (!note.end.equals(glissEnd)) return;
                 emitter.transform(note, (_ctx, owned) => {
                     const item = owned.at(-1)!;
