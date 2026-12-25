@@ -10,10 +10,7 @@ import {
     ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
     type LengthValue, type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { MERGE_KEY_ANCHOR, MERGE_KEY_INSERTION, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
-
-const REST_HOST = Symbol("rest.host");
-type RestHost = { [REST_HOST]?: RestTemporal };
+import { MERGE_KEY_ANCHOR, MERGE_KEY_INSERTION, noteMembers, sizeOf, TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 
 export class RestNode extends ASTFunctionNode {
     static override def: FunctionDef = {
@@ -78,46 +75,50 @@ export class RestNode extends ASTFunctionNode {
     }
 
     private static loweringFinalize(result: LoweringResult) {
-        // 没有全局休止列时，跳过索引扫描和边界补入
-        if (!result.columns.some(column => column.mergeKey === MERGE_KEY_INSERTION)) return;
+        // 只有全局休止列需要校验后继和补入小节边界
+        const rests = new Map<TemporalNodeBase, RestTemporal>();
+        // 首次补入虚拟边界时，跳过所有已分配的事件序号，包括折叠成员
         let order = 0;
-        const onsets = new Map<TemporalNodeBase, TemporalNodeBase>();
-        // 扫描完整来源索引，纳入未直接出现在时间列中的折叠成员
-        for (const nodes of result.astToTemporal.values()) {
-            // 为新增边界预留唯一 order，并记录各宿主的最早音符
-            for (const node of nodes) {
-                order = Math.max(order, node.order + 1);
-                if (!(node.ast instanceof ASTFunctionNode)
-                    || (node.ast.callName !== "note" && node.ast.callName !== "dash")) continue;
-                // 沿折叠链找到最外层宿主，将内部成员归到同一主体
-                const host = node.rootHost;
-                // 私有倚音属于独立轨道，不代表外层宿主的休止或起音
-                if (node.track !== host.track) continue;
-                const onset = onsets.get(host);
-                if (!onset || node.order < onset.order) onsets.set(host, node);
-            }
+        for (const events of result.astToTemporal.values()) for (const event of events) {
+            order = Math.max(order, event.order + 1);
+            if (!(event instanceof RestTemporal) || event.measureDuration.isZero()) continue;
+            // 只登记休止列中与宿主同轨的首个休止，跳过私有倚音
+            const host = event.rootHost;
+            if (host.mergeKey !== MERGE_KEY_INSERTION || host.track !== event.track) continue;
+            const first = rests.get(host);
+            if (!first || event.order < first.order) rests.set(host, event);
         }
+        if (!rests.size) return;
+        // 成员的排列顺序和 AST 索引顺序都可能与创建顺序不同
+        function firstOnTrack(host: TemporalNodeBase) {
+            let first: (TemporalNodeBase & NoteSource) | undefined;
+            for (const member of noteMembers(host)) {
+                // 整休本身也发布无声区间，只有音符或增时线决定是否承接前一整休
+                if (!member.noteRole || member instanceof RestTemporal) continue;
+                if (member.track === host.track && (!first || member.order < first.order)) first = member;
+            }
+            return first;
+        }
+
         const columns: TimeColumn[] = [];
-        const previous = new Map<Track, TemporalNodeBase>();
+        const afterRest = new Set<Track>();
         // 保留原时间列，并在休止列后追加其内部小节边界
         for (const column of result.columns) {
             columns.push(column);
             let longest: RestTemporal | undefined;
             // 检查各轨是否用增时线延续休止，同时选出同列最长休止
             for (const node of column) {
-                if (node.T.compare(0) > 0) {
-                    const onset = onsets.get(node);
-                    const before = previous.get(node.track);
-                    if (before && (before as RestHost)[REST_HOST]
-                        && onset?.ast instanceof ASTFunctionNode && onset.ast.callName === "dash") {
-                        throw new ErrorDiagnostic("E_REST_SUSTAIN", "增时线不能延续整小节休止", onset.ast.sourceSpan);
-                    }
-                    previous.set(node.track, node);
+                if (node.T.compare(0) <= 0) continue;
+                const first = afterRest.delete(node.track) ? firstOnTrack(node) : undefined;
+                if (first?.noteRole === "sustain") {
+                    throw new ErrorDiagnostic("E_REST_SUSTAIN", "增时线不能延续整小节休止", first.ast.sourceSpan);
                 }
-                const rest = (node as RestHost)[REST_HOST];
-                if (rest && (!longest || rest.T.compare(longest.T) > 0)) longest = rest;
+                const rest = rests.get(node);
+                if (!rest) continue;
+                afterRest.add(node.track);
+                if (!longest || rest.T.compare(longest.T) > 0) longest = rest;
             }
-            if (!longest) continue;
+            if (!longest || longest.ast.count === 1) continue;
             const time = column.t.clone();
             // 按小节时长补入 n−1 个不可见边界；时间已固化，不再参与声部归并
             for (let index = 1; index < longest.ast.count; index++) {
@@ -146,9 +147,11 @@ interface RestLayout {
     lineWidth: number;
 }
 
-class RestTemporal extends TemporalNodeBase {
+class RestTemporal extends TemporalNodeBase implements NoteSource {
     override mergeKey = MERGE_KEY_INSERTION;
     readonly measureDuration = new Fraction();
+
+    get noteRole() { return "silent" as const; }
 
     constructor(override ast: RestNode) { super(); }
 
@@ -162,11 +165,6 @@ class RestTemporal extends TemporalNodeBase {
         }
         this.measureDuration.copyFrom(measure);
         this.T.copyFrom(measure).mul(this.ast.count);
-        const host: TemporalNodeBase & RestHost = this.rootHost;
-        // 只登记休止列中与宿主同轨的首个休止，跳过私有倚音
-        if (host.mergeKey === MERGE_KEY_INSERTION && this.track === host.track && (!host[REST_HOST] || this.order < host[REST_HOST].order)) {
-            host[REST_HOST] = this;
-        }
         return this.T;
     }
 

@@ -5,7 +5,7 @@ import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringAttachment, LoweringResult } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
 import { Track } from "../../lowering/track.js";
-import { TemporalNodeBase, type TimeState } from "../temporal.js";
+import { TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { ParserContext } from "../../parser/parserContext.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -235,7 +235,7 @@ const HOOK_WIDTH = 0.07;
 const GRACE_RISE = 0.18;
 
 /** 倚音复合体：宿主与倚音都折叠在这一个盒子里，对外只是一个可见事件 */
-export class GraceTemporal extends TemporalNodeBase {
+export class GraceTemporal extends TemporalNodeBase implements NoteSource {
     /** 可见倚音按局部时间成列，同列成员分属不同声部 */
     readonly graceColumns: readonly (readonly TemporalNodeBase[])[];
     /** graceColumns 按列展开 */
@@ -285,6 +285,8 @@ export class GraceTemporal extends TemporalNodeBase {
         this.starts = starts;
         this.members = ast.side === "pre" ? [...starts.keys(), host] : [host, ...starts.keys()];
     }
+
+    mainMembers() { return [this.host]; }
 
     /** 成员共享全局时间状态，按发声顺序固化 */
     override onTimeState(state: TimeState) {

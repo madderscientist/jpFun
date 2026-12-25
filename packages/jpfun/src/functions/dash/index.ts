@@ -1,6 +1,6 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
-import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase, type NoteSource } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
@@ -60,8 +60,10 @@ export class DashNode extends ASTFunctionNode {
 
 DashNode satisfies ASTFunctionClass;
 
-class DashTemporalNode extends TemporalNodeBase {
+class DashTemporalNode extends TemporalNodeBase implements NoteSource {
     override mergeKey = MERGE_KEY_DEFAULT;
+
+    get noteRole() { return "sustain" as const; }
 
     constructor(override ast: DashNode) {
         super();

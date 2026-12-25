@@ -15,7 +15,7 @@ import {
     type ParserContext,
     type SourceSpan,
 } from "../ASTtypes.js";
-import { sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { sizeOf, TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 import { FoldTemporal } from "../up/index.js";
 import { prepareArpeggioShape } from "./shape.js";
 
@@ -105,7 +105,7 @@ interface ArpeggioLayout {
     commands: PathCommand[];
 }
 
-class ArpeggioTemporal extends TemporalNodeBase {
+class ArpeggioTemporal extends TemporalNodeBase implements NoteSource {
     /** 槽位取自成员顺序；无声成员也占槽，不能按实际发声音符重新编号 */
     private readonly slots: ReadonlyMap<TemporalNodeBase, number>;
 
@@ -120,6 +120,8 @@ class ArpeggioTemporal extends TemporalNodeBase {
         host.addon = void 0;
         host.foldedInto = this;
     }
+
+    mainMembers() { return [this.host]; }
 
     override onTimeState(state: TimeState) {
         this.host.T.copyFrom(this.T);

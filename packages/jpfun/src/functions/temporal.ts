@@ -59,6 +59,20 @@ export const MERGE_KEY_INSERTION = 7;
 /** 音符和增时线共用的节奏位置 */
 export const MERGE_KEY_DEFAULT = Infinity;
 
+/**
+ * 时间事件的可选主体声明。复合记号用 mainMembers 指出直接主体，叶子用 noteRole 声明自身角色
+ * noteMembers 沿主体逐层展开，例如 @up(-, @text(A)) 只取增时线，@grace(1, 2) 只取主音 1
+ *
+ * 新增或替换记号时，主体关系只需在记号自身定义一次，避免各处按函数名或内部字段分别推断
+ * 各功能共享展开规则，各自决定如何使用主体。震音选择起音，整小节休止检查后续增时线，滑音查找音高，五线谱组织符头
+ */
+export interface NoteSource {
+    /** 叶子声明发声起音、无声占位或延续前音，遍历到此为止 */
+    readonly noteRole?: "attack" | "silent" | "sustain";
+    /** 返回直接折叠到自身的主体。可代主体发音或用 emitter.play 委托发音，附属音由独立子项发布 */
+    mainMembers?(): readonly TemporalNodeBase[];
+}
+
 /** 
  * 时间线事件
  * 
@@ -137,6 +151,25 @@ export class TemporalNodeBase implements TimeLineEvent {
     prepareLayout?(host: LayoutHost, context: LayoutPrepareContext): void;
     prepareHorizontal?(host: LayoutHost, line: LineView, context: LayoutContext): void;
     paint?(host: LayoutHost, painter: Painter): void;
+}
+
+/** 收集主体叶子，包装器由内向外记录。保留未声明角色的占时叶子供调用方定位诊断 */
+export function noteMembers(root: TemporalNodeBase, wrappers?: Set<TemporalNodeBase>) {
+    const notes: (TemporalNodeBase & NoteSource)[] = [];
+    function visit(node: TemporalNodeBase & NoteSource) {
+        if (node.noteRole) notes.push(node);
+        else if (typeof node.mainMembers === "function") {
+            const start = notes.length;
+            for (const child of node.mainMembers()) {
+                if (child.foldedInto === node) visit(child);
+            }
+            if (notes.length > start) wrappers?.add(node);
+        } else if (!node.T.isZero()) {
+            notes.push(node);
+        }
+    }
+    visit(root);
+    return notes;
 }
 
 /** 可见函数在当前轨道上的实际 px 字号；没有字号的节点为 0 */

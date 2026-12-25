@@ -6,7 +6,7 @@ import type { LayoutDecoration, LayoutHost, LayoutPrepareContext } from "../../l
 import type { Painter, TextStyle } from "../../render/types.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "./accidentals.js";
 import type { LoweringResult } from "../../lowering/types.js";
-import type { AccidentalMemory, AccidentalReading } from "../../lowering/accidentalMemory.js";
+import type { AccidentalReading } from "../../lowering/accidentalMemory.js";
 import { applySourceEdits, rewriteNotes, selects, type NoteTransform, type SourceEdit } from "./source-transform.js";
 
 export type { NoteTransform, SourceEdit } from "./source-transform.js";
@@ -254,7 +254,7 @@ export class NoteNode extends ASTFunctionNode {
 
 NoteNode satisfies ASTFunctionClass;
 
-import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_DEFAULT, DEFAULT_TONALITY, sizeOf, TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 import {
     acc2Offset,
@@ -277,8 +277,12 @@ interface NoteLayout {
 /** 只导出类型：其他记谱法用 `node.ast instanceof NoteNode` 判别后读取固化的音高 */
 export type { NoteTemporalNode };
 
-class NoteTemporalNode extends TemporalNodeBase {
+class NoteTemporalNode extends TemporalNodeBase implements NoteSource {
     override mergeKey = MERGE_KEY_DEFAULT;
+
+    get noteRole() {
+        return this.ast.name === "0" || this.ast.name === "8" ? "silent" : "attack";
+    }
 
     // 时间固化后的参数
     resolvedMidi: number | null = null; // 按调性解析的记谱音高，不含播放偏移
@@ -386,43 +390,38 @@ class NoteTemporalNode extends TemporalNodeBase {
     /** 固化记谱位置的音高，并保留基于该调性的相对移调能力 */
     override onTimeState(state: TimeState) {
         const keySignature = this.keySignature = state.keySignature;
-        this.resolvedMidi = resolveNoteMidi(this.name, this.acc, this.octave, keySignature);
+        const midi = this.resolvedMidi = resolveNoteMidi(this.name, this.acc, this.octave, keySignature);
+        if (midi === null) {
+            this.octave = 0;
+            this.acc = ""; // 0和8、9不显示升降号
+            return;
+        }
         // 数字音名本身就是简谱显示形式，直接保留原始数字和相对八度
-        if (this.name >= "0" && this.name <= "9") {
-            if (this.name === "0" || this.name >= "8") {
-                this.octave = 0;
-                this.acc = ""; // 0和8、9不显示升降号
-            }
-        } else {
+        const digit = /^[1-7]$/.test(this.name);
+        if (!digit) {
             // 字母音名需要在当前调性下转换成简谱级数
-            const jianpuPitch = resolveLetterNameToJianpu(this.name, this.acc, this.octave, keySignature);
-            if (jianpuPitch) {
-                this.name = jianpuPitch.renderName;
-                this.acc = jianpuPitch.renderAcc;
-                this.octave = jianpuPitch.renderOctave;
-            }
+            const pitch = resolveLetterNameToJianpu(this.name, this.acc, this.octave, keySignature);
+            if (!pitch) return;
+            this.name = pitch.renderName;
+            this.acc = pitch.renderAcc;
+            this.octave = pitch.renderOctave;
         }
         this.transposeDiatonic = createDiatonicTranspose(this.name, this.octave, keySignature);
-        this.applyAccidentals(state.accidentals);
-    }
 
-    /**
-     * 以显示出来的记号写入记忆；carry 下数字音名没写记号时沿用前文，字母音名按前文省略或补记。
-     * force 只改显示：写出实际生效的记号，没有变音时显示还原号。前文要到列末按时间先后结算
-     */
-    private applyAccidentals(memory: AccidentalMemory) {
-        const midi = this.resolvedMidi;
-        if (midi === null || !/^[1-7]$/.test(this.name)) return;
-        if (!this.ast.carry && !this.acc && !this.ast.force) return;
-        memory.read(this.track, `${this.name}:${this.octave}`, reading => {
+        /**
+         * 以显示出来的记号写入记忆；carry 下数字音名没写记号时沿用前文，字母音名按前文省略或补记。
+         * force 只改显示：写出实际生效的记号，没有变音时显示还原号。前文要到列末按时间先后结算
+         */
+        const { carry, force } = this.ast;
+        if (!carry && !this.acc && !force) return;
+        state.accidentals.read(this.track, `${this.name}:${this.octave}`, reading => {
             const { prior } = this.carrySlot = reading;
-            const digit = /^[1-7]$/.test(this.ast.name);
-            const carried = this.ast.carry && digit && !this.acc;
+            const carried = carry && digit && !this.acc;
             const offset = carried ? prior : acc2Offset(this.acc);
             if (carried) this.resolvedMidi = midi + prior;
             const shown = offsetToAccidental(offset) || "n";
-            if (this.ast.force) this.displayAcc = shown;
-            else if (this.ast.carry && !digit) this.displayAcc = offset === prior ? "" : shown;
+            if (force) this.displayAcc = shown;
+            else if (carry && !digit) this.displayAcc = offset === prior ? "" : shown;
             return this.displayAcc ?? this.acc ? offset : undefined;
         });
     }
