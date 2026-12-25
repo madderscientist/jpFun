@@ -1,6 +1,6 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
 import { type ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
-import { TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_BREAK, TemporalNodeBase } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 
 export class BrNode extends ASTFunctionNode {
@@ -53,7 +53,7 @@ export class BrNode extends ASTFunctionNode {
 
     override loweringEnter() {
         const br = new TemporalNodeBase();
-        br.mergeKey = -1;
+        br.mergeKey = MERGE_KEY_BREAK;
         br.addon = { breakBefore: this.lineGap };
         return [br];
     }

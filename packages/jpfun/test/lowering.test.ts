@@ -6,8 +6,8 @@ import { ASTNodeBase } from "../src/functions/ASTtypes.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { Track } from "../src/lowering/track.js";
 import {
-    assert, assertNear, createLowering, expectDiagnostic, layoutContext, layoutOf, lower, parse,
-    playbackOf, playWithStateEdit,
+    anchorX, assert, assertNear, createLowering, expectDiagnostic, layoutContext, layoutOf, lower, parse,
+    pitchesOf, playbackOf, playWithStateEdit,
 } from "./helpers.js";
 
 test("dot 与 div 的嵌套顺序不影响时值和计数", () => {
@@ -33,11 +33,19 @@ test("锚点等其他分支排完后才会合，列时间保持单调", () => {
     deepStrictEqual(columnTimes("@stack({1 | 2 3 4 5}, {1 | 2 | 3})"), ["0", "1", "1", "2", "3", "4", "5", "5"]);
     // 都有锚点时仍会合：较早到达的分支整体后移
     deepStrictEqual(columnTimes("@stack({1 | 2}, {1 2 | 3})"), ["0", "1", "2", "2"]);
-    // 带时值的锚点列作为分支结尾时，后续锚点也要等它结束
-    deepStrictEqual(columnTimes("@stack({@up(1, @bar())}, {1 | | 2})"), ["0", "1", "2", "2"]);
     // 内层并行的会合时刻向外传递，外层按它对齐
     deepStrictEqual(columnTimes("@stack({{1 2 | 3} & {5 - - -} 6}, {1 2 | 3 4 5 6})"),
         ["0", "1", "2", "3", "4", "4", "5", "6", "7"]);
+});
+
+test("带时值的锚点列作为分支结尾时，后续锚点也要等它结束", () => {
+    const context = createLowering();
+    const first = new Track();
+    context.useTemporalObserver(() => ({
+        onTemporal(node) { if (node.track === first) node.T.set(1); },
+    }));
+    const columns = context.trackedEvents(parse("| & {1 | | 2}"), new Fraction(), first);
+    deepStrictEqual(columns.map(column => column.t.toString()), ["0", "1", "2", "2"]);
 });
 
 test("修饰作用域在推进时间前逐个更新事件", () => {
@@ -49,11 +57,41 @@ test("修饰作用域在推进时间前逐个更新事件", () => {
         "one group must keep independent modifier history for each event");
 });
 
-test("控制事件默认独占一列，不吞掉并行轨的同时刻音符", () => {
-    const [tempoMark, upperNote, lowerNote] = layoutOf(`@stack({@tempo(120) 1}, {3})`).hosts;
-    assertNear(upperNote.box.x, lowerNote.box.x,
-        "a control event must not steal the parallel track's first note into its own column");
-    assert(tempoMark.box.x < upperNote.box.x, "a control event sorts left of the notes at the same time");
+test("缺省合列键按创建顺序独占 [0, 1) 内的位置", () => {
+    const keys = lower("@head()").columns.map(column => column.mergeKey);
+    assert(keys.length > 1 && keys.every(key => key >= 0 && key < 1));
+    for (let i = 1; i < keys.length; i++) assert(keys[i] > keys[i - 1]);
+});
+
+test("同类记号按列对齐，单轨多出的文字不占其他声部的音符列", () => {
+    const { columns } = lower(`N: @program(40) "Solo" $p @tempo(90) @key(C) @meter(1,4) 1
+N: @program(41) $f @tempo(90) @key(C) @meter(1,4) 2
+N: 3`);
+    deepStrictEqual(columns.map(c => c.map(n => n.kind)), [
+        ["voice", "voice", "voice"], ["program", "program"], ["text"], ["symbol", "symbol"],
+        ["tempo", "tempo"], ["key", "key"], ["meter", "meter"], ["note", "note", "note"],
+    ]);
+});
+
+test("不同声部同刻的回跳只执行一次，同轨连写仍逐个执行", () => {
+    const expected = [60, 64, 60, 64, 62, 65];
+    deepStrictEqual(pitchesOf("@stack({1 $dc 2}, {3 $p $dc 4})"), expected);
+    deepStrictEqual(pitchesOf("N: 1 $dc 2\nN: 3 4_$dc"), expected);
+    deepStrictEqual(pitchesOf("N: 1 $ds 2\nN: 3 4^$ds"), expected);
+    deepStrictEqual(pitchesOf("1 $dc $dc 2"), [60, 60, 60, 62]);
+});
+
+test("同刻先处理音色，再合并换行，声部名和谱头随正文进入新行", () => {
+    const layout = layoutOf("@stack({1 @br() @voice(2,A)}, {3 @program(40) @br() 4}, {5 @voice(6,B)})");
+    deepStrictEqual(layout.hosts.filter(h => h.node.kind === "voice").map(h => layout.lineOf(h.node)), [1, 1]);
+    strictEqual(layoutOf('@stack({1 @br() 2}, {3 @head(center="A") 4})').lineCount, 2);
+});
+
+test("单轨的速度标记排在两轨的拍号和音符前", () => {
+    const [tempo, meter1, meter2, note1, note2] = layoutOf("@stack({@tempo(120) @meter(1,4) 1}, {@meter(1,4) 3})").hosts;
+    assert(tempo.box.x < meter1.box.x && meter1.box.x < note1.box.x);
+    assertNear(anchorX(meter1), anchorX(meter2));
+    assertNear(anchorX(note1), anchorX(note2));
 });
 
 const curves = '1@a ^ $p 2 3 ^ $edit 4 5@b 6 @dyn(a,b,32) @tempoCurve(a,b,"",-40)';

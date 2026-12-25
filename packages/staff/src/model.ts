@@ -132,7 +132,7 @@ const isWrapper = (node?: TemporalNodeBase): node is GraceTemporal | Arpeggio =>
 
 /** 五线谱接管的节点：谱面元素，以及含谱面元素的复合体 */
 export const isStaffNode = (node: TemporalNodeBase): boolean =>
-    isLeaf(node) || isWrapper(node) || isFold(node) && node.members.some(isStaffNode);
+    isLeaf(node) || isWrapper(node) || isFold(node) && node.timeOrder.some(isStaffNode);
 
 /** 和弦能画在它上面：沿倚音、琶音落到的宿主由五线谱接管（文字等宿主不行） */
 const carriesNotes = (node: TemporalNodeBase): boolean => isWrapper(node) ? carriesNotes(node.host) : isStaffNode(node);
@@ -470,7 +470,7 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
     /** 调号与拍号先于同一列的音生效；行首之前与谱表之外的变更并入下一个行首记号 */
     const changes = (node: TemporalNodeBase) => {
         const staff = staffOf(node.track);
-        for (const member of isFold(node) ? node.members : [node]) {
+        for (const member of isFold(node) ? node.timeOrder : [node]) {
             const { ast } = member;
             if (!prefixes.has(line) && governing.has(node.track) && (ast instanceof KeyNode || ast instanceof MeterNode)) early.push(member);
             if (ast instanceof KeyNode) {
@@ -502,21 +502,25 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
             if (node.ast.side === "pre") visit(node.host, value, grace, extra);
             return;
         }
-        const members = isFold(node) ? node.members : [node];
+        const fold = isFold(node) ? node : undefined;
+        const members = fold?.members ?? [node];
         const inner = innerOf(node);
-        // 承载不了和弦的倚音、琶音（如宿主是文字）照样刻出自己的倚音，和弦归折叠体
-        for (const member of inner ? [] : members) if (isWrapper(member) && !carriesNotes(member)) visit(member, undefined, grace);
         if (inner) {
             // extra 只沿一条路径下传，可以就地追加
             for (const member of members) if (isNote(member)) extra.push(member);
             return visit(inner, value, grace, extra);
         }
+        // 文字等宿主上的倚音仍要独立刻出
+        if (fold) for (const member of fold.timeOrder) {
+            if (isWrapper(member) && !carriesNotes(member)) visit(member, undefined, grace);
+        }
         const staff = staffOf(node.track);
         if (!staff) return;
-        const notes: NoteTemporalNode[] = [];
-        for (const member of members) if (isNote(member)) notes.push(member);
+        const notes = members.filter(isNote);
         notes.push(...extra);
-        const kind = members.find(isLeaf)?.ast;
+        const kind = fold && node.T.isZero()
+            ? fold.timeOrder.find(member => member.ast instanceof BarNode)?.ast
+            : (fold?.rhythm ?? node).ast;
         if (notes.length) {
             lead();
             startEvent(node, staff, notes, value, grace);

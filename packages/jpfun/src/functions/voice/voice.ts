@@ -9,7 +9,7 @@ import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from
 import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
-import { sizeOf, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_VOICE, sizeOf, TemporalNodeBase } from "../temporal.js";
 import { lyricLabels, type LyricSlot, parseLyric, serializeLyric, VoiceLyricsAttachment } from "./lyrics.js";
 import { VoicesNode } from "./voices.js";
 
@@ -399,10 +399,11 @@ L: la la la
 }
 
 export class VoiceNameTemporal extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_VOICE;
+
     /** 名称右侧为大括号预留的空间，由声部组随字号计算或直接指定宽度，0 表示不需要 */
     constructor(override ast: VoiceNode, private readonly brace: VoicesNode | number) {
         super();
-        this.mergeKey = -2;
         // 既没有名称、也不需要括号空间和标签列时只保留不可见的占位事件：
         // 它不进入可见对象，也不让空声部失去默认槽位高度。遮住 prepareLayout 即退出视觉布局
         if (!ast.name && typeof brace === "number" && brace <= 0 && !ast.lyrics.some(lyric => lyric.name)) {

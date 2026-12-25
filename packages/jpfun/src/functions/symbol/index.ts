@@ -2,7 +2,7 @@ import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { deepFreeze } from "../../freeze.js";
 import { createScratch } from "../../layout/host.js";
 import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
-import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_FLOW, MERGE_KEY_SYMBOL, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type {
     PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook, PlaybackState,
@@ -233,12 +233,28 @@ type ResolvedSymbolNode = SymbolNode & { readonly definition: SymbolDefinition }
 type SymbolLayout = { text: string; style: TextStyle; baseline: number } | { bounds: Rect; scale: number };
 
 class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
+    private onVisit: SymbolDefinition["onVisit"];
+
     constructor(override ast: ResolvedSymbolNode) {
         super();
-        this.mergeKey = MERGE_KEY_DEFAULT;
-        this.onPlaybackState = ast.definition.onPlaybackState;
-        this.emitPlayback = ast.definition.emitPlayback;
-        this.playbackMarks = ast.definition.playbackMarks;
+        const { definition } = ast;
+        this.mergeKey = definition.onVisit || definition.playbackMarks ? MERGE_KEY_FLOW : MERGE_KEY_SYMBOL;
+        this.onPlaybackState = definition.onPlaybackState;
+        this.emitPlayback = definition.emitPlayback;
+        this.playbackMarks = definition.playbackMarks;
+        this.onVisit = definition.onVisit;
+        if (definition === dcSymbol || definition === dsSymbol) this.onTimeState = this.registerJump;
+    }
+
+    // 同键回跳由合列处理，跨轨混写时独立记号与折叠记号可能落在同拍的不同列
+    private registerJump(state: TimeState) {
+        const key = `@symbol.${this.ast.definition.name}`;
+        const host = this.rootHost;
+        const previous: TemporalNodeBase | undefined = state[key];
+        if (previous && previous.track !== host.track && previous.mergeKey !== host.mergeKey && previous.t.equals(host.t)) {
+            this.onVisit = undefined;
+            this.playbackMarks = undefined;
+        } else state[key] = host;
     }
 
     override prepareLayout(host: LayoutHost<SymbolLayout>, context: LayoutPrepareContext) {
@@ -273,7 +289,7 @@ class SymbolTemporal extends TemporalNodeBase implements PlaybackFlow {
 
     /** 控制流在生成事件之前展开，emitPlayback 够不到，所以单独接一次 */
     playbackFlow(columnOf: PlaybackColumnOf): PlaybackFlowHook | undefined {
-        const onVisit = this.ast.definition.onVisit;
+        const { onVisit } = this;
         if (!onVisit) return;
         const at = columnOf(this);
         return at === undefined ? undefined : { range: [at, at], run: cursor => onVisit(cursor, at) };

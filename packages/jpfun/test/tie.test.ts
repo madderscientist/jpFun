@@ -486,7 +486,7 @@ test("括号连音线：基础配对、跨结构、番茄栈与播放合并", ()
     deepStrictEqual(singleNested.codes, ["W_TIE_SINGLE_ENDPOINT"]);
 });
 
-test("括号连音线：倚音、琶音、标题越轨保护与物理音轨隔离", () => {
+test("括号连音线：倚音、琶音、跨轨端点与物理音轨隔离", () => {
     deepStrictEqual(tiePairs("(1 < 2 3)").pairs, [["note:1", "note:3"]]);
     deepStrictEqual(tiePairs("(1 2)@a /").pairs, [["note:1", "note:2"]]);
     deepStrictEqual(tiePairs("(@arp({1 ^ 3 ^ 5}) 2)").pairs, [["up:1 ^ 3 ^ 5", "note:2"]]);
@@ -500,11 +500,12 @@ test("括号连音线：倚音、琶音、标题越轨保护与物理音轨隔�
     // 播放跨轨保护：不误把私有后倚音 2 合并到下一拍的 2
     deepStrictEqual(durations("(3 ^ {1 < 2} 2)"), durations("{3 ^ {1 < 2}}@a 2@b @tie(a, b)"));
 
-    // 端点投影不得越轨认领子分支里的可标记对象（如 @head 标题分支中的折叠体）
-    const crossTrackHead = tiePairs("(1 @head(center=@voice({},A)^2))");
-    deepStrictEqual(crossTrackHead.pairs, []);
-    deepStrictEqual(crossTrackHead.codes, ["W_TIE_SINGLE_ENDPOINT"]);
-    deepStrictEqual(tiePairs("(1 @head(center=@voice({},A)^2) 3)").pairs, [["note:1", "note:3"]]);
+    // 主轨留空，倚音宿主 2^4 落在子轨，外层括号应跳过它
+    const crossTrack = "@grace(@stack({}, 2^4), 5)";
+    const single = tiePairs(`(1 ${crossTrack})`);
+    deepStrictEqual(single.pairs, []);
+    deepStrictEqual(single.codes, ["W_ZERO_TIME_TRACK", "W_TIE_SINGLE_ENDPOINT"]);
+    deepStrictEqual(tiePairs(`(1 ${crossTrack} 3)`).pairs, [["note:1", "note:3"]]);
 
     // 复用物理音轨可跨段/跨 @page 持续配对，不同声部编制自动隔离
     deepStrictEqual(tiePairs("{1 2} & {(3 4} | {5 6} & {7) 8}").pairs, [["note:3", "note:7"]]);

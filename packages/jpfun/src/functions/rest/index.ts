@@ -10,10 +10,8 @@ import {
     ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
     type LengthValue, type ParserContext, type SourceSpan,
 } from "../ASTtypes.js";
-import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, MERGE_KEY_INSERTION, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 
-// 同刻先确定拍号，休止只与休止合列，普通音符随后进入
-const REST_KEY = Number.MAX_VALUE;
 const REST_HOST = Symbol("rest.host");
 type RestHost = { [REST_HOST]?: RestTemporal };
 
@@ -81,7 +79,7 @@ export class RestNode extends ASTFunctionNode {
 
     private static loweringFinalize(result: LoweringResult) {
         // 没有全局休止列时，跳过索引扫描和边界补入
-        if (!result.columns.some(column => column.mergeKey === REST_KEY)) return;
+        if (!result.columns.some(column => column.mergeKey === MERGE_KEY_INSERTION)) return;
         let order = 0;
         const onsets = new Map<TemporalNodeBase, TemporalNodeBase>();
         // 扫描完整来源索引，纳入未直接出现在时间列中的折叠成员
@@ -149,13 +147,10 @@ interface RestLayout {
 }
 
 class RestTemporal extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_INSERTION;
     readonly measureDuration = new Fraction();
 
-    constructor(override ast: RestNode) {
-        super();
-        this.mergeKey = REST_KEY;
-        (this as RestHost)[REST_HOST] = this;
-    }
+    constructor(override ast: RestNode) { super(); }
 
     override onTimeState(state: TimeState) {
         const measure = state.meter;
@@ -168,8 +163,8 @@ class RestTemporal extends TemporalNodeBase {
         this.measureDuration.copyFrom(measure);
         this.T.copyFrom(measure).mul(this.ast.count);
         const host: TemporalNodeBase & RestHost = this.rootHost;
-        // 只登记全局休止宿主的同轨成员，私有倚音不接管宿主。
-        if (host.mergeKey === REST_KEY && this.track === host.track && (!host[REST_HOST] || this.order < host[REST_HOST].order)) {
+        // 只登记休止列中与宿主同轨的首个休止，跳过私有倚音
+        if (host.mergeKey === MERGE_KEY_INSERTION && this.track === host.track && (!host[REST_HOST] || this.order < host[REST_HOST].order)) {
             host[REST_HOST] = this;
         }
         return this.T;

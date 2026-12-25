@@ -87,10 +87,8 @@ interface BarLayout {
 }
 
 class BarTemporalNode extends TemporalNodeBase {
-    constructor(override ast: BarNode) {
-        super();
-        this.mergeKey = MERGE_KEY_ANCHOR;
-    }
+    override mergeKey = MERGE_KEY_ANCHOR;
+    constructor(override ast: BarNode) { super(); }
 
     override onTimeState(state: TimeState) {
         state.accidentals.clear(this.track);

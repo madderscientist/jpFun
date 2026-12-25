@@ -44,7 +44,19 @@ export interface TemporalAddon {
 
 /** 时间对齐点（小节线）；必须是最小值，最先出队 */
 export const MERGE_KEY_ANCHOR = -Infinity;
-/** 普通事件的公共组 */
+export const MERGE_KEY_PROGRAM = -4;
+export const MERGE_KEY_BREAK = -3;
+export const MERGE_KEY_VOICE = -2;
+// [0, 1) 留给独占列，行内记号按组对齐，先于休止和音符出队
+export const MERGE_KEY_TEXT = 1;
+export const MERGE_KEY_SYMBOL = 2;
+export const MERGE_KEY_TEMPO = 3;
+export const MERGE_KEY_TONALITY = 4;
+export const MERGE_KEY_METER = 5;
+export const MERGE_KEY_FLOW = 6;
+/** 整小节休止在 onTimeState 中确定时值，同列只插入一次 */
+export const MERGE_KEY_INSERTION = 7;
+/** 音符和增时线共用的节奏位置 */
 export const MERGE_KEY_DEFAULT = Infinity;
 
 /** 
@@ -69,8 +81,8 @@ export class TemporalNodeBase implements TimeLineEvent {
     /**
      * 时间列合并组：同一时刻 mergeKey 相等的事件归并成一列
      *
-     * 缺省取事件自身的 order，因而互不相等、各自独占一列；需要合并的显式取相同的值。
-     * 数值同时决定同时刻的列先后，越小越靠左。已占用的共享常量：-1 换行/换页，-2 声部名
+     * 缺省按 order 映射到 [0, 1)，各自独占一列。需要合列时显式指定相同的共享键
+     * 同刻只比较各分支当前的队首，键越小越先出队
      */
     mergeKey!: number;
 

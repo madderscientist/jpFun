@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual, throws } from "node:assert/strict";
 
+import { MERGE_KEY_VOICE } from "../src/functions/temporal.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { DEFAULT_PAGE_CONFIG, paginateLayoutLines } from "../src/layout/page.js";
 import type { PlacedAttachment } from "../src/layout/types.js";
@@ -329,7 +330,7 @@ N: 6 7 | 1 2 |`);
     const mvAttachment = mvLayout.attachments.find(att => att.layer === "foreground" && att.regions.length === 1)!;
     const mvTexts = textCommands(mvAttachment);
     deepStrictEqual(mvTexts.map(cmd => cmd.text), ["(3)"]);
-    const topName = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.node.mergeKey === -2)!;
+    const topName = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.node.mergeKey === MERGE_KEY_VOICE)!;
     const topNote = mvLayout.hosts.find(host => mvLayout.lineOf(host.node) === 1 && host.node.T.compare(0) > 0)!;
     assert(mvAttachment.regions.every(region => region.y + region.h <= topNote.box.y + 1e-6),
         "multi-voice bar numbers must sit above the whole system");

@@ -316,7 +316,7 @@ export class LoweringContext {
             event.track = track;
             event.ast ??= owner;
             event.order = this.cnt++;
-            event.mergeKey ??= event.order; // 默认为独立成列，用 order 保证唯一性
+            event.mergeKey ??= event.order / (Number.MAX_SAFE_INTEGER + 1); // 默认为独立成列，用 order 保证唯一性。除以 2^53，精确映射到 [0, 1)
             // 记录 AST->TemporalNode 的映射
             const indexed = this.astToTemporal.get(event.ast);
             if (indexed) indexed.push(event);

@@ -61,10 +61,11 @@ export class DashNode extends ASTFunctionNode {
 DashNode satisfies ASTFunctionClass;
 
 class DashTemporalNode extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_DEFAULT;
+
     constructor(override ast: DashNode) {
         super();
         this.T.set(1);
-        this.mergeKey = MERGE_KEY_DEFAULT;
     }
 
     override prepareLayout({ box, ports }: LayoutHost, context: LayoutPrepareContext) {

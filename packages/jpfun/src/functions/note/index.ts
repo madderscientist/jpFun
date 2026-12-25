@@ -278,6 +278,8 @@ interface NoteLayout {
 export type { NoteTemporalNode };
 
 class NoteTemporalNode extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_DEFAULT;
+
     // 时间固化后的参数
     resolvedMidi: number | null = null; // 按调性解析的记谱音高，不含播放偏移
     keySignature = DEFAULT_TONALITY;    // 用于转调时记录大环境
@@ -291,7 +293,6 @@ class NoteTemporalNode extends TemporalNodeBase {
     constructor(override ast: NoteNode) {
         super();
         this.T.set(1);
-        this.mergeKey = MERGE_KEY_DEFAULT;
         this.name = ast.name;
         this.acc = ast.acc;
         this.octave = ast.octave;

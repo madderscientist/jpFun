@@ -9,6 +9,7 @@ import {
     paintVisual,
     reserveHost,
     sizeOf,
+    type FoldTemporal,
     type GraceTemporal,
     type HostPainter,
     type LayoutHost,
@@ -80,6 +81,7 @@ export const staffPainter: HostPainter<Engraved> = Object.freeze<HostPainter<Eng
     },
     // 并入墨迹的和弦成员不经准备，没有 data
     prepareHorizontal(host, line, context) {
+        if (isFold(host.node)) return host.node.prepareHorizontal(host, line, context);
         const first = host.members?.[0]?.host;
         if (first) first.painter.prepareHorizontal?.(first, line, context);
         else host.node.prepareHorizontal?.(host, line, context);
@@ -118,11 +120,35 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
         const { y, h } = getLayoutBounds(base, true);
         [left, right, lo, hi] = [Math.min(left, -reach), Math.max(right, baseWidth - reach), Math.min(lo, y - visualAxis), Math.max(hi, y + h - visualAxis)];
     }
+    // 已刻入谱身的成员固定在原位，同排标注沿它的轴贴在整组墨迹两侧
+    const bodyLeft = left, bodyRight = right;
+    function layoutMarks(group: FoldTemporal, items: readonly TemporalNodeBase[]) {
+        const marks = items.filter(item => !isLeaf(item));
+        if (!marks.length) return;
+        const row = group.layoutRow(marks, context);
+        for (const mark of marks) painted.push(context.hostOf(mark));
+        return row;
+    }
+    function placeSides(group: FoldTemporal, { items, main }: FoldTemporal["rows"][number], axis: number) {
+        if (items.length === 1) return;
+        const at = items.indexOf(main);
+        for (const before of [true, false]) {
+            const row = layoutMarks(group, before ? items.slice(0, at) : items.slice(at + 1));
+            if (!row) continue;
+            const bounds = getLayoutBounds(row);
+            const x = before ? bodyLeft - bounds.w : bodyRight, y = axis - row.box.visualAxis;
+            left = Math.min(left, x);
+            right = Math.max(right, x + bounds.w);
+            lo = Math.min(lo, y + bounds.y);
+            hi = Math.max(hi, y + bounds.y + bounds.h);
+            place(row, x + row.box.x, y);
+        }
+    }
     const heads = item.body?.kind === "chord" ? item.body.heads : [];
     for (let outer: TemporalNodeBase | undefined = node; outer; outer = outer.foldedInto) {
-        if (!isFold(outer)) continue;
-        for (const leaf of outer.members) {
-            if (!isLeaf(leaf) || ownerOf(leaf) !== node) continue;
+        if (!isFold(outer) || ownerOf(outer) !== node) continue;
+        for (const row of outer.rows) for (const leaf of row.items) {
+            if (!isLeaf(leaf)) continue;
             const k = heads.findIndex(head => head.note === leaf);
             const rect = k >= 0 ? ink.heads[k] : { x: ink.left, y: ink.top, w: ink.right - ink.left, h: ink.bottom - ink.top };
             const member = context.hostOf(leaf);
@@ -130,15 +156,20 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
             member.box.h = Math.max(0, rect.h) * space;
             member.box.anchor = member.box.w / 2;
             member.box.visualAxis = member.box.h / 2;
-            place(member, rect.x * space, Number.isFinite(rect.y) ? rect.y * space : 0);
+            const y = Number.isFinite(rect.y) ? rect.y * space : 0;
+            place(member, rect.x * space, y);
+            if (leaf === row.main && !leaf.T.isZero()) placeSides(outer, row, y + member.box.visualAxis);
         }
     }
-    for (let i = 0; fold && i < fold.members.length; i++) {
-        const child = fold.members[i];
-        if (isLeaf(child) || child === inner) continue;
-        const member = context.hostOf(child);
-        context.prepareHost(member);
-        painted.push(member);
+    for (let i = 0; fold && i < fold.rows.length; i++) {
+        const row = fold.rows[i];
+        if (row.main === inner) {
+            placeSides(fold, row, 0);
+            continue;
+        }
+        if (isLeaf(row.main) && !row.main.T.isZero()) continue;
+        const member = layoutMarks(fold, row.items);
+        if (!member) continue;
         const bounds = getLayoutBounds(member);
         const edge = fold.memberTop(i, bounds.h, Math.min(lo, -2 * space), Math.max(hi, 2 * space));
         lo = Math.min(lo, edge);
@@ -160,7 +191,7 @@ function prepareStaff(host: LayoutHost<Engraved>, item: Item, { clef, space }: S
     ports["body.left"] = { x: box.anchor + ink.head[0] * space, y: box.visualAxis };
     ports["body.right"] = { x: box.anchor + ink.head[1] * space, y: box.visualAxis };
     // 与简谱相同的歌词目标：音符与增时线
-    const leaf = fold?.members.find(isLeaf) ?? node;
+    const leaf = fold?.rhythm ?? node;
     const { ast } = leaf;
     if (ast instanceof NoteNode || ast instanceof DashNode) {
         ports["lyric"] = { x: box.anchor, y: box.visualAxis + Math.max(bottom, 2 * space) };

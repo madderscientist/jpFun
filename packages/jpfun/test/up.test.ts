@@ -2,17 +2,16 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
-import { MERGE_KEY_ANCHOR, MERGE_KEY_DEFAULT, type TemporalNodeBase } from "../src/functions/temporal.js";
+import { MERGE_KEY_ANCHOR, MERGE_KEY_DEFAULT } from "../src/functions/temporal.js";
+import type { FoldTemporal } from "../src/functions/up/index.js";
+import type { LayoutHost } from "../src/layout/types.js";
 import {
-    anchorX, assert, assertNear, astNodes, axisY, commandsOfKind, expectCompileError, expectLoweringError, layoutOf,
-    lower, nearly, notesOf, parse, pitchesOf, recordCommands,
+    anchorX, assert, assertNear, astNodes, axisY, commandsOfKind, compileValid, expectCompileError, expectLoweringError,
+    firstRegion, layoutOf, lower, nearly, notesOf, parse, pitchesOf, recordCommands,
 } from "./helpers.js";
 
-type Chord = TemporalNodeBase & {
-    members: readonly (TemporalNodeBase & { resolvedMidi?: number; members?: readonly TemporalNodeBase[] })[];
-};
-
-const chordOf = (source: string) => lower(source).columns[0][0] as Chord;
+const chordOf = (source: string) => lower(source).columns[0][0] as FoldTemporal;
+const memberHosts = (host: LayoutHost) => host.members!.map(member => member.host);
 
 /** 先序遍历 AST，返回第一个满足条件的函数调用节点 */
 function findFunction(source: string, match: (node: ASTFunctionNode) => boolean) {
@@ -32,7 +31,7 @@ const glyphPositions = (source: string) => commandsOfKind(source, "text")
 
 test("up 成员不占全局列，共享和弦的时间位置与轨道", () => {
     const loweredUp = lower(`@up(1, #3', @text("上层")) 4`);
-    const upTemporal = loweredUp.columns[0][0] as Chord;
+    const upTemporal = loweredUp.columns[0][0] as FoldTemporal;
     strictEqual(loweredUp.columns.length, 2);
     strictEqual(upTemporal.members.length, 3);
     assert(upTemporal.T.equals(1), "up duration must come from its first member");
@@ -41,11 +40,47 @@ test("up 成员不占全局列，共享和弦的时间位置与轨道", () => {
         "up members must share the outer temporal time position and track");
 });
 
-test("up 继承成员的锚点合并组，并拒绝非法子节点", () => {
-    strictEqual(lower(`@up(1, @bar()) 2`).columns[0][0].mergeKey, MERGE_KEY_ANCHOR);
-    for (const source of ["@up({1 2}, 3)", "@up({@tempo(90) 1}, 3)", "@up(@stack(1,3),5)", "@up({},3)", "@up(@program(1),3)"]) {
-        expectLoweringError(source, "E_UP_INVALID_CHILD");
+test("折叠体随提供时值的成员合列，全为零时长时沿用宿主的合列键", () => {
+    for (const note of ["2^|", '2 _ {"A" |}', "@up(|, 2)", "@up(@meter(2,4), 2)"]) {
+        const { columns } = lower(`@stack({${note} 3}, {5 6})`);
+        deepStrictEqual(columns.map(column => column.length), [2, 2], note);
     }
+    strictEqual(chordOf('| ^ "A"').mergeKey, MERGE_KEY_ANCHOR);
+    const tempo = chordOf("@tempo(90) ^ |");
+    strictEqual(tempo.mergeKey, tempo.members[0].mergeKey);
+});
+
+test("折叠行校验内容和时值", () => {
+    for (const row of ["{}", "{1 2}", "{3 @rest()}", "@program(1)", "@stack(@key(C),@tempo(90))", '{"A" @br() "B"}']) {
+        expectLoweringError(`@meter(3,4) @up(1, ${row})`, "E_UP_INVALID_CHILD");
+    }
+    expectLoweringError("@head(center=@voice({},A)^2)", "E_HEAD_NONZERO_DURATION");
+});
+
+test("同行按有时值的元素或首项对齐，整行紧排，减时线跟随宿主音符", () => {
+    const { layout, lowering } = compileValid('{"(" 1/ ")"} ^ { @tempo(42) " 向往" } _ 3 2/');
+    const [base, top, bottom] = memberHosts(layout.hosts[0]);
+    const [left, note, right] = memberHosts(base);
+    const [tempo, text] = memberHosts(top);
+    for (const item of [note, tempo, bottom]) assertNear(anchorX(item), anchorX(layout.hosts[0]));
+    for (const [a, b] of [[left, note], [note, right], [tempo, text]]) {
+        assertNear(axisY(a), axisY(b));
+        assertNear(a.box.x + a.box.w, b.box.x);
+    }
+    assertNear(commandsOfKind(layout, "rect")[0].x, note.box.x);
+    assert(layout.hosts[1].node.t.equals(1, 2));
+    deepStrictEqual(notesOf(lowering).map(n => n.bpm), [42, 42, 42]);
+    const framed = layoutOf('1 _ {"前" @box({"框" "字"},width=80px,padding=3px,stroke=2px) "后"}');
+    const frame = firstRegion(framed, "box");
+    assertNear(frame.w, 88);
+    assertNear(commandsOfKind(framed, "text").find(c => c.text === "框")!.x, frame.x + 4, "定宽框把余宽分配到字间");
+});
+
+test("附属记号同行从左到右，先于和弦起音，纯记号宿主行最后生效", () => {
+    deepStrictEqual(notesOf("@up({@tempo(90) 1}, 3)").map(n => n.bpm), [90, 90]);
+    deepStrictEqual(notesOf("1 ^ {$p 3 $f} _ 5").map(n => n.velocity), [96, 96, 96]);
+    deepStrictEqual(notesOf("1 ^ {3 $accent} _ 5 2").map(n => n.velocity), [100, 100, 100, 80]);
+    deepStrictEqual(notesOf("@up({$p $f}, 1) 2").map(n => n.velocity), [80, 96]);
 });
 
 test("折叠小节线保留宿主的横向间距和防压缩规则", () => {
@@ -101,8 +136,8 @@ test("堆叠成员共享第一个成员的时值，零时长成员保持 0", () 
         "a zero-duration up member must stay at zero");
 });
 
-test("up 内外的减时与附点修饰都由宿主承担", () => {
-    // 修饰语义留在折叠体上，由排版把它转交宿主成员绘制
+test("up 内外的减时与附点修饰都由提供时值的成员承担", () => {
+    // 修饰语义留在折叠体上，由排版交还给提供时值的成员绘制
     const dividedChord = chordOf(`@div(@up(@div(1, 1), 3), 1)`);
     assert(dividedChord.T.equals(1, 4) && dividedChord.addon?.["@div"] === 2
         && dividedChord.members.every(member => member.addon === undefined),
@@ -118,6 +153,21 @@ test("up 内外的减时与附点修饰都由宿主承担", () => {
     expectLoweringError(`{1 2}.`, "E_DOT_INVALID_CONTENT");
 });
 
+test("首行只含文字时，基线跟随文字，附点和减时线跟随音符", () => {
+    const { layout, lowering } = compileValid('@down("A", 1/.). 2');
+    const chord = layout.hosts[0];
+    const [text, note] = memberHosts(chord);
+    assertNear(axisY(chord), axisY(text));
+    assert(lowering.columns[1].t.equals(7, 8));
+    const dots = commandsOfKind(layout, "circle");
+    strictEqual(dots.length, 2);
+    for (const dot of dots) assertNear(dot.cy, note.box.y + note.ports["dot"].y);
+
+    const [line] = commandsOfKind(layout, "rect");
+    assertNear(line.x, note.box.x);
+    assert(line.y > axisY(note));
+});
+
 test("和弦的减时线交还给代表成员，落在数字与下八度点之间", () => {
     const commands = recordCommands(`1,,,/^3`);
     const dots = commands.filter(command => command.kind === "circle");
@@ -130,8 +180,7 @@ test("和弦的减时线交还给代表成员，落在数字与下八度点之�
 
 test("up 自己完成成员的堆叠定位与绘制", () => {
     const chord = layoutOf(`1 @up(3, 5) 2`);
-    const chordTemporal = chord.hosts[1].node as Chord;
-    const [chordLow, chordHigh] = chordTemporal.members.map(member => chord.hostOf(member)!);
+    const [chordLow, chordHigh] = memberHosts(chord.hosts[1]);
     strictEqual(chord.hosts.length, 3);
     assertNear(axisY(chordLow), axisY(chord.hosts[0]), "the first up member must sit on the track baseline");
     assert(chordHigh.box.y + chordHigh.box.h <= chordLow.box.y, "later up members must stack above the previous one");
@@ -140,9 +189,9 @@ test("up 自己完成成员的堆叠定位与绘制", () => {
 });
 
 test("大括号阻断展平，内层 up 整体折叠成外层的一个成员", () => {
-    const nestedChord = layoutOf(`@up({@up(1,3)}, 5)`).hosts[0].node as Chord;
-    assert(nestedChord.members.length === 2 && nestedChord.members[0].members?.length === 2,
-        "a braced inner up must stay one member of the outer up");
+    const nested = memberHosts(layoutOf("@up({@up(1,3)}, 5)").hosts[0]);
+    strictEqual(nested.length, 2);
+    strictEqual(memberHosts(nested[0]).length, 2);
     assert(glyphPositions(`@up({@up(1,3)}, 5)`) === glyphPositions(`@up(1,3,5)`),
         "a nested up must render exactly like the flattened chord");
     assert(glyphPositions(`@up(@up(1,3), 5)`) === glyphPositions(`1^3^5`),
@@ -152,18 +201,15 @@ test("大括号阻断展平，内层 up 整体折叠成外层的一个成员", (
 test("叠在音符上方的状态标记传出和弦，但不撑宽横向占位", () => {
     const markedTempo = layoutOf(`1 ^ @tempo(150) 1`);
     const markedChord = markedTempo.hosts[0];
-    const [markedLead] = (markedChord.node as Chord).members;
+    const [markedLead] = memberHosts(markedChord);
     assert(notesOf(`1 ^ @tempo(150) 1`).every(note => note.bpm === 150),
         "a tempo stacked by ^ must reach the following notes");
     assert(markedChord.node.mergeKey === MERGE_KEY_DEFAULT, "a folded member's own merge group must not leak to the chord");
-    assert(nearly(markedChord.box.w, markedTempo.hostOf(markedLead)!.box.w)
+    assert(nearly(markedChord.box.w, markedLead.box.w)
         && nearly(markedTempo.hosts[1].box.x, layoutOf(`1 1`).hosts[1].box.x),
     "only the lead member decides the chord's horizontal footprint, so a wide upper mark must not push the next note away");
 
-    const markedKey = layoutOf(`1 ^ @1(F#) 1`);
-    const markedKeyChord = markedKey.hosts[0].node as Chord;
-    assert(markedKeyChord.members[0].resolvedMidi === 66 && (markedKey.hosts[1].node as { resolvedMidi?: number }).resolvedMidi === 66,
-        "a key stacked by ^ must apply to its own chord and to the following notes");
+    deepStrictEqual(pitchesOf("1 ^ @1(F#) 1"), [66, 66]);
 
     assert(notesOf(`@tempo(60) @tempo(150) > 1 1`).every(note => note.bpm === 150),
         "a tempo written inside a grace must escape the composite too");
@@ -206,8 +252,7 @@ test("混写折叠体的 toString 是可解析的等价写法", () => {
 
 test("up 和 down 支持 gap 参数与 @set 设置，并校验非负长度", () => {
     const gapsOf = (source: string) => {
-        const layout = layoutOf(source);
-        const members = (layout.hosts[0].node as Chord).members.map(member => layout.hostOf(member)!);
+        const members = memberHosts(layoutOf(source).hosts[0]);
         return members.slice(1).map((m, i) => {
             const ref = members[i].box.y < members[0].box.y && m.box.y > members[0].box.y ? members[0] : members[i];
             return ref.box.y >= m.box.y ? ref.box.y - (m.box.y + m.box.h) : m.box.y - (ref.box.y + ref.box.h);

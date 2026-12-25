@@ -69,7 +69,7 @@ test("琶音按方向和视觉顺序错开起音并保持共同终点", () => {
 });
 
 test("不发声成员占用延迟槽，但系统状态仍在和弦时刻生效", () => {
-    for (const source of ["@arpeggio({1 ^ @text(A) ^ 5})", "@arp({1 ^ @tempo(80) ^ 5})"]) {
+    for (const source of ["@arpeggio({1 ^ @text(A) ^ 5})", '@arp({1 ^ {@tempo(80) " 文字"} ^ 5})']) {
         const plan = playbackOf(source);
         const notes = playedNotes(plan);
         deepStrictEqual(notes.map(note => note.start.toString()), ["0", "1/4"], source);
@@ -87,6 +87,7 @@ test("波浪线和箭头完整落在复合盒内", () => {
         `@arp(7^b6)`,
         `@arp({@grace({3 ^ #5}, 6, side=post) _ 1})`,
         `@arp({1 ^ {3 ^ b5}})`,
+        `@arp({1 ^ {"(" 3 ")"}})`,
     ]) {
         const layout = layoutOf(source);
         const { box } = layout.hosts[0];

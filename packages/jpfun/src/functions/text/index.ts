@@ -2,7 +2,7 @@ import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeB
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_TEXT, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -106,10 +106,8 @@ export class TextNode extends ASTFunctionNode {
 TextNode satisfies ASTFunctionClass;
 
 class TextTemporalNode extends TemporalNodeBase {
-    constructor(override ast: TextNode) {
-        super();
-        this.mergeKey = MERGE_KEY_DEFAULT;
-    }
+    override mergeKey = MERGE_KEY_TEXT;
+    constructor(override ast: TextNode) { super(); }
 
     override prepareLayout(host: LayoutHost<PreparedRichLine[]>, context: LayoutPrepareContext) {
         const { text, align, font, lineHeight } = this.ast;

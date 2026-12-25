@@ -1,5 +1,5 @@
 import { WarningDiagnostic } from "../../diagnostic.js";
-import { sizeOf, TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_TEMPO, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { PlaybackState } from "../../playback/types.js";
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
@@ -65,6 +65,7 @@ interface TempoLayout {
 }
 
 class TempoTemporalNode extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_TEMPO;
     constructor(override ast: TempoNode) { super(); }
 
     override onPlaybackState(state: PlaybackState) {

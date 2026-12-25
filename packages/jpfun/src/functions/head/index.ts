@@ -286,8 +286,7 @@ class HeadSlotNode extends ASTNodeBase {
  *    开始向下排列。
  *
  * 2. 每个槽在真实内容前后各产生一个零尺寸 Temporal。边界和每个真实 Temporal
- *    都进入全局 TimeColumn；同一时刻只有 mergeKey 相同的跨轨事件才会合列，
- *    key、meter 等默认仍各自占列，并非一个 Head 槽只有一列。Track 只表达纵向行，
+ *    都进入全局 TimeColumn；槽边界各自独占一列，槽内各行的同类记号可以合列。Track 只表达纵向行，
  *    不取代横向列。Head 因此仍可行内使用（不能嵌套或与并列的 Head 交错），box、tie 等 attachment 也沿用
  *    正常生命周期。
  * 3. 横向求解前，left.start 的回调把最外侧设为自由边、让 center 向两侧撑开，

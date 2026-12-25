@@ -1,7 +1,7 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { Fraction } from "../../fraction.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
-import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { MERGE_KEY_ANCHOR, MERGE_KEY_METER, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackState } from "../../playback/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringResult } from "../../lowering/types.js";
@@ -162,6 +162,7 @@ interface MeterLayout {
 }
 
 class MeterTemporal extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_METER;
     constructor(override ast: MeterNode) { super(); }
 
     override onTimeState(state: TimeState) {

@@ -1,5 +1,5 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import { TemporalNodeBase } from "../temporal.js";
+import { MERGE_KEY_PROGRAM, TemporalNodeBase } from "../temporal.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass, type FunctionDef,
@@ -39,6 +39,7 @@ export class ProgramNode extends ASTFunctionNode {
 
     override loweringEnter() {
         const node = new TemporalNodeBase();
+        node.mergeKey = MERGE_KEY_PROGRAM;
         node.onPlaybackState = state => { state.program = this.program; };
         return [node];
     }

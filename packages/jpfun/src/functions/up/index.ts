@@ -2,49 +2,41 @@ import { type FunctionDef, type ASTNodeBase, type FunctionArgs, type SourceSpan,
 import type { ParserContext } from "../../parser/parserContext.js";
 import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
-import {
-    MERGE_KEY_ANCHOR,
-    MERGE_KEY_DEFAULT,
-    TemporalNodeBase,
-    type TimeState,
-} from "../temporal.js";
+import { MERGE_KEY_DEFAULT, MERGE_KEY_INSERTION, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringAttachment } from "../../lowering/types.js";
 import { Fraction } from "../../fraction.js";
 import type { Track } from "../../lowering/track.js";
-import { composeHost, getLayoutBounds, relationEndpoints } from "../../layout/host.js";
+import { composeHost, getLayoutBounds, liftHost, relationEndpoints } from "../../layout/host.js";
 import type { LineView, LayoutContext, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
 
-/**
- * 函数 up 的设计经历：
- * up 最初的设计是为了解决和弦的柱状音符，进一步拓展到会标记在音符上方的内容，比如小节线上方的小节号、音符上方的变速记号、番茄简谱里的音符注释
- * 于是含义变为了“空间纵向堆叠”。为了让功能更加强大，本来设计是允许 up 每个元素不限制类型的，想放什么就放什么，
- * 这就导致每个元素是独立渲染的，也就是谱中谱，作用域什么的都很复杂（跨作用域格外麻烦），我对实现效果也不满意
- * 而且有三个问题：
- * 1. 排版上不好对齐。只有一个元素可以直接用anchor进行对齐，而多个，甚至是嵌套，对齐锚点应该选择哪个呢？
- * 2. 时间上不好对齐。如果某个元素里面包含了多个事件，在 onTimeState 时应该如何处理？
- * 3. 合并组不好确定。如果某个元素里面有多个事件，该取哪个的 mergeKey 呢？
- *
- * mergeKey 属于一个时间位置，不属于任意大的 AST 子树。所以每个元素必须有以下接口：
- * - box
- * - t/T
- * - mergeKey
- * - onTimeState
- *
- * 此时 up 的每个元素就只允许为一个可见节点，不再需要处理子内容了
+/*
+ * up/down 将同轨的多行内容折叠为一个事件，首行决定基线和横向占位
+ * 每个位置参数占一行，行内从左到右紧排，至多一个元素有时值
+ * 每行选出 main 用于对齐，再从各行的 main 中选出 rhythm，提供整体时值、节奏修饰和合列键
+ * 两次都取首个有时值的元素，若无则取首项
  */
 
 type FoldSide = "above" | "below";
+
+function hasDuration(node: TemporalNodeBase) {
+    return !node.T.isZero() || node.mergeKey === MERGE_KEY_INSERTION;
+}
+
+interface FoldRow {
+    readonly items: readonly TemporalNodeBase[];
+    readonly main: TemporalNodeBase;
+}
 
 const FOLD_ARGS = [{
     name: "gap",
     namedOnly: true,
     type: "length" as const,
     default: { px: 0, em: 0.12 },
-    description: "相邻堆叠成员之间的间距",
+    description: "相邻两行之间的垂直间距",
 }];
 
 function formatStack(
@@ -65,13 +57,7 @@ function formatStack(
     } return result;
 }
 
-/**
- * `@up` / `@down` 共用的折叠容器，不导出
- *
- * `contents[0]` 是宿主，其余向上；`belows` 全部向下。两个方向共用一个容器，
- * 所以混写的 `^` / `_` 会全部绑到同一个宿主，不需要括号分组。
- * 每个参数只能产生一个可见节点，外层统一承担对齐、时值和合列
- */
+/** `^` 和 `_` 共用宿主 contents[0]，contents 的其余行向上，belows 向下 */
 export class FoldNode extends ASTFunctionNode {
     declare static readonly side: FoldSide;
 
@@ -129,30 +115,30 @@ export class FoldNode extends ASTFunctionNode {
         this.sourceSpan.end = Math.max(this.sourceSpan.end, s.end);
     }
 
-    /** 参数复用普通 hook，并收敛为单个可见 Temporal 成员 */
+    /** 每行独立展开，复合成员只按它对外提供的事件计数 */
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const members: TemporalNodeBase[] = [];
+        const rows: FoldRow[] = [];
         // 横向只给宿主留宽，其余成员只交出与此前内容相连的关系
         const expose = (attachment: LoweringAttachment) => {
-            const previous = members.at(-1);
+            const previous = rows.at(-1)?.items.at(-1);
             const ends = relationEndpoints(attachment);
             if (!previous || ends?.some(node => node.order <= previous.order)) return ends;
         };
         for (const content of this.children) {
             // 成员不是外层分组的成员，且各成员彼此隔离（避免 {(1} ^ {2)} 跨成员配对）
             const columns = ctx.isolateFromLoweringGroups(() => ctx.trackedEvents(content, new Fraction(), track), expose);
-            const member = columns.length === 1 && columns[0].length === 1 ? columns[0][0] : undefined;
-            if (!member?.visual) {
+            const items = columns.length === 1 ? columns[0] : columns.flat();
+            if (!items.length || items.some(node => !node.visual || node.track !== track || node.addon?.breakBefore)) {
                 throw new ErrorDiagnostic(
                     "E_UP_INVALID_CHILD",
-                    "@{fn} 的每个参数必须恰好产生一个可见元素，且不能换行或包含多声部结构",
+                    "@{fn} 的每行须包含同轨的可见元素，且不能换行或换页",
                     content.sourceSpan,
                     { fn: this.callName },
                 );
             }
-            members.push(member);
+            rows.push({ items, main: items.find(hasDuration) ?? items[0] });
         }
-        return [new FoldTemporal(this, members)];
+        return [new FoldTemporal(this, rows)];
     }
 
     /** 混写方向时输出等价的嵌套形式，hover 的替换按钮才能生成合法代码 */
@@ -244,9 +230,10 @@ export class UpNode extends FoldNode {
         details: `\
 ~~~jpfun
 @up(1, 3, 5, gap=0.12em)
+1 ^ { @tempo(42) " 向往 期待地" }
 ~~~
 
-第一个内容参数为宿主，其余依次叠在上方；所有成员共享宿主时值。仅命名参数 \`gap\` 指定相邻成员的间距。常用于和弦、速度记号和音符注释。
+每个参数占一行，首行为宿主，其余依次叠在上方。行内从左到右紧排，最多一个元素有时值，按它对齐，全为零时长时按首项对齐。整体跟随首个有时值的成员计时和合列，全为零时长时跟随宿主合列。仅命名参数 \`gap\` 指定行间距。
 
 **简写**：\`1 ^ 3 ^ 5\`。复杂内容可用 \`{...}\` 包裹；需要独立节奏的并行分支时，使用 \`&\` / \`@stack\`。`,
         extraArgs: "content" as const,
@@ -270,7 +257,7 @@ export class DownNode extends FoldNode {
 ~~~jpfun
 @down(1, $p, gap=0.12em)
 ~~~
-第一个内容参数为宿主，其余依次叠在下方并共享其时值，仅命名参数 \`gap\` 指定相邻成员的间距，常用于力度等下方标记。
+首行为宿主，其余依次叠在下方，行内紧排及对齐规则同 \`@up\`，如 \`1 _ { $p " 轻柔地" }\`。仅命名参数 \`gap\` 指定行间距。
 
 **简写**：\`1 _ $p\`。与 \`^\` 混写时共用同一宿主：\`1^2_3\` 将 \`2\` 放在 \`1\` 上方、\`3\` 放在下方。`,
         extraArgs: "content" as const,
@@ -290,88 +277,66 @@ DownNode satisfies ASTFunctionClass;
 export type { FoldTemporal };
 
 class FoldTemporal extends TemporalNodeBase {
-    constructor(
-        override ast: FoldNode,
-        /** 按 ast.children 构建：members[0] 是宿主，`[1, ast.contents.length)` 向上叠，其余向下叠 */
-        readonly members: readonly TemporalNodeBase[],
-    ) {
+    /** 按书写顺序每行取一个代表，琶音等按行计数 */
+    readonly members: readonly TemporalNodeBase[];
+    /** 首个占时值的成员，全为零时长时取宿主 */
+    readonly rhythm?: TemporalNodeBase;
+    /** 固化、播放和记谱共用同一访问顺序 */
+    readonly timeOrder: readonly TemporalNodeBase[];
+
+    constructor(override ast: FoldNode, readonly rows: readonly FoldRow[]) {
         super();
+        this.members = rows.map(row => row.main);
+        this.rhythm = this.members.find(hasDuration) ?? this.members[0];
+        this.mergeKey = this.rhythm?.mergeKey ?? MERGE_KEY_DEFAULT;
+        if (this.rhythm) this.T.copyFrom(this.rhythm.T);
+        if (this.rhythm?.addon) this.addon = { ...this.rhythm.addon };
 
-        const host = members[0];
-        this.mergeKey = host && host.mergeKey !== host.order ? host.mergeKey : MERGE_KEY_DEFAULT;
-        // 普通组保留 `$p ^ 1` 的时值回退，专属组不借附属音符提前推进游标
-        const fallback = this.mergeKey === MERGE_KEY_DEFAULT || this.mergeKey === MERGE_KEY_ANCHOR;
-        if (!fallback && host) this.T.copyFrom(host.T);
-
-        // 宿主决定折叠体的时值，它的修饰语义也随之成为整体的修饰，
-        // 自动连梁等语义处理才能看到这个折叠体的节奏；
-        // 随后外层 LoweringGroup 会在同一 addon 上继续累加
-        const addon = host?.addon;
-        if (addon) this.addon = { ...addon };
-
-        for (const member of members) {
-            if (fallback && this.T.isZero()) this.T.copyFrom(member.T);
-            // 锚点仍优先：`| ^ @text(A)` 得保持小节线语义
-            if (member.mergeKey === MERGE_KEY_ANCHOR) this.mergeKey = MERGE_KEY_ANCHOR;
-            // 时间同步在 onTimeState 里做，避免成员的时间被提前固化（后续时间可能会变）
-            // 修饰已经提升到折叠体上，成员不再单独绘制，
-            // 否则内部会出现多余的减时线或附点
-            member.addon = void 0;
-            // 成员不进入全局 columns，对外由折叠体代表：
-            // beam 使用折叠体事件，tie 仍可沿 AST 索引读取被标注成员的具体几何
-            member.foldedInto = this;
-        }
-    }
-
-    /**
-     * 固化与播放共用的成员顺序：零时长成员（记号、设置、文字）→ 有时长成员 → 宿主，组内倒序。
-     * 记号因此先写入状态、先注册效果，上下两侧的音都能读到；宿主始终最后
-     */
-    private memberOrder(): TemporalNodeBase[] {
+        // 两侧由外向内，行内从左到右。附属记号先于音符，纯记号宿主行最后生效
         const marks: TemporalNodeBase[] = [];
-        const notes: TemporalNodeBase[] = [];
-        for (let i = this.members.length - 1; i > 0; i--) {
-            const member = this.members[i];
-            (member.T.isZero() ? marks : notes).push(member);
+        const tail: TemporalNodeBase[] = [];
+        for (let i = rows.length - 1; i >= 0; i--) {
+            const { items, main } = rows[i];
+            const hostMarks = i === 0 && !hasDuration(main);
+            for (const member of items) {
+                member.addon = undefined;
+                member.foldedInto = this;
+                if (hostMarks || hasDuration(member)) tail.push(member);
+                else marks.push(member);
+            }
         }
-        const host = this.members[0];
-        return host ? [...marks, ...notes, host] : [...marks, ...notes];
+        this.timeOrder = marks.concat(tail);
     }
 
-    /**
-     * 成员共享全局时间状态，按 memberOrder 固化
-     */
     override onTimeState(state: TimeState) {
-        const duration = this.T.clone();
         let offset: Fraction | void = undefined;
-        let durationChanged = false;
-        for (const member of this.memberOrder()) {
-            // 堆叠在一起的成员共享同一个时值，由第一个成员决定；
-            // 本来就没有时长的成员（标注、小节线等）保持 0，不会被拉长
+        for (const member of this.timeOrder) {
             if (!member.T.isZero() && !this.T.isZero()) member.T.copyFrom(this.T);
-            member.track = this.track;
-            offset = state.visit(member);
-            durationChanged ||= !member.T.isZero() && !member.T.equals(duration);
+            const insertion = state.visit(member);
+            if (member === this.rhythm) offset = insertion;
         }
-        const host = this.members[0];
-        if (host && !host.T.isZero()) {
-            this.T.copyFrom(host.T);
-            if (durationChanged) {
-                for (const member of this.members) {
-                    if (!member.T.isZero()) member.T.copyFrom(this.T);
-                }
+        // 整休在 visit 时才确定时值，按实际结果校验每行并统一时值
+        if (this.rhythm && !this.rhythm.T.isZero()) this.T.copyFrom(this.rhythm.T);
+        for (const { items } of this.rows) {
+            let timed = false;
+            for (const member of items) {
+                if (member.T.isZero()) continue;
+                if (timed) throw new ErrorDiagnostic("E_UP_INVALID_CHILD", "堆叠的每行至多有一个元素占时值", member.ast.sourceSpan);
+                timed = true;
+                if (!this.T.isZero()) member.T.copyFrom(this.T);
             }
-        } return offset;
+        }
+        return offset;
     }
 
     override emitPlayback(emitter: PlaybackEmitter) {
-        // 记号先发布，注册的局部变换因此作用到所有有声成员和宿主
-        for (const member of this.memberOrder()) emitter.play(member);
+        for (const member of this.timeOrder) emitter.play(member);
     }
 
-    override prepareHorizontal({ members }: LayoutHost, line: LineView, context: LayoutContext) {
-        const first = members?.[0].host;
-        first?.painter.prepareHorizontal?.(first, line, context);
+    override prepareHorizontal(_host: LayoutHost, line: LineView, context: LayoutContext) {
+        if (!this.rhythm) return;
+        const rhythm = context.hostOf(this.rhythm);
+        rhythm.painter.prepareHorizontal?.(rhythm, line, context);
     }
 
     /** 在已有上下沿外叠放成员，返回其占用上沿；五线谱把符头并入谱身后仍按原下标取间距 */
@@ -384,33 +349,38 @@ class FoldTemporal extends TemporalNodeBase {
         return bottom + belowGaps[index - contents.length] * this.track.scale;
     }
 
-    /**
-     * 宿主留在轨道基线上，其余成员按书写顺序向上或向下叠放
-     *
-     * 成员不进入全局 columns，因此它们的准备、定位和绘制都由本节点负责；
-     * 每个成员独立执行局部横排，宿主继承含框约束的占位，其余成员仍沿宿主锚点悬挂。
-     */
-    override prepareLayout(host: LayoutHost, context: LayoutPrepareContext) {
-        if (!this.members.length) return;
-        const members = this.members.map(node => ({ host: context.hostOf(node), x: 0, y: 0 }));
-        const { box, ports } = host;
-        const first = members[0].host;
-        // 整体的修饰交给宿主绘制：减时线落在它的数字与下八度点之间，而不是压在整个盒子下面
-        first.addon = host.addon;
-        host.addon = undefined;
-        box.w = context.prepareHost(first);
+    /** 单项直接用原主体，多项紧排成一块，沿用代表元素的锚点和端口 */
+    layoutRow(items: readonly TemporalNodeBase[], context: LayoutPrepareContext, main = items[0]) {
+        if (items.length === 1) {
+            const host = context.hostOf(main);
+            context.prepareHost(host);
+            return host;
+        }
+        const block = context.layoutSubdomain(this, items.map(item => [context.hostOf(item)]), this.track, []);
+        const cell = block.members![items.indexOf(main)];
+        block.box.anchor = cell.x + cell.host.box.anchor;
+        liftHost(block, cell.host, cell);
+        return block;
+    }
 
-        // 横向完全等于宿主：上下的标记（变速、注释、力度）常常比音符宽得多，
-        // 让它们撑宽盒子会把右邻推开一大截；它们画在基线外侧，伸出盒外也不会碰撞
+    /** 首行决定基线和横向占位，其余行沿首行锚点向上或向下叠放 */
+    override prepareLayout(host: LayoutHost, context: LayoutPrepareContext) {
+        if (!this.rhythm) return;
+        const { box, ports } = host;
+        // 减时线和附点交还给提供时值的成员绘制
+        context.hostOf(this.rhythm).addon = host.addon;
+        host.addon = undefined;
+        const members = this.rows.map(({ items, main }) => ({ host: this.layoutRow(items, context, main), x: 0, y: 0 }));
+        const first = members[0].host;
         const anchor = first.box.x + first.box.anchor;
         members[0].x = first.box.x;
 
         // 以宿主盒顶为 0，向上得到负坐标、向下得到正坐标，最后整体下移
         const firstBounds = getLayoutBounds(first);
+        box.w = firstBounds.w;
         let top = firstBounds.y, bottom = top + firstBounds.h;
         for (let i = 1; i < members.length; i++) {
             const member = members[i];
-            context.prepareHost(member.host);
             const bounds = getLayoutBounds(member.host);
             const edge = this.memberTop(i, bounds.h, top, bottom);
             member.x = anchor - member.host.box.anchor;
@@ -422,15 +392,14 @@ class FoldTemporal extends TemporalNodeBase {
 
         box.h = bottom - top;
         box.anchor = anchor;
-        // 宿主对齐轨道基线，两侧成员各自向外撑开行高
         box.visualAxis = first.box.visualAxis - top;
-
-        // 宿主代表整个折叠体：弹簧与端口原样上提，减时线、歌词等端口于是与普通音符完全一致，关系函数不需要认识 up
         composeHost(host, members);
 
         // 代表成员没声明核心范围时退回它的整个盒子
-        ports["body.left"] ??= { x: first.box.x, y: box.visualAxis };
-        ports["body.right"] ??= { x: first.box.x + first.box.w, y: box.visualAxis };
+        const main = context.hostOf(this.members[0]);
+        const left = anchor - main.box.anchor;
+        ports["body.left"] ??= { x: left, y: box.visualAxis };
+        ports["body.right"] ??= { x: left + main.box.w, y: box.visualAxis };
 
         // 唯一的例外：连音线要接到最上面那个成员的顶部
         const { host: topMember, y } = members[this.ast.contents.length - 1];
@@ -441,6 +410,10 @@ class FoldTemporal extends TemporalNodeBase {
     }
 
     override paint({ members }: LayoutHost, painter: Painter) {
-        for (const { host } of members ?? []) paintVisual(painter, host);
+        for (const { host } of members ?? []) {
+            if (host.node === this) {
+                for (const cell of host.members!) paintVisual(painter, cell.host);
+            } else paintVisual(painter, host);
+        }
     }
 }

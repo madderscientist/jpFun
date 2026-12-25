@@ -12,7 +12,11 @@ import {
     layoutOf, lower, notesOf, playedNotes, proportionalSolver, recordCommands, regionsOf,
 } from "./helpers.js";
 
-const restHosts = [["@rest(2)", "rest"], ["@up(@rest(2), @text(X))", "up"]] as const;
+const restHosts = [
+    ["@rest(2)", "rest"],
+    ["@up(@rest(2), @bar())", "up"],
+    ['@down("停", {"(" @rest(2) ")"})', "down"],
+] as const;
 const restsOf = (result: LoweringResult) => result.columns.flat().filter(node => node.kind === "rest");
 const hiddenBoundaries = (result: LoweringResult) => result.columns.flat()
     .filter(node => node.mergeKey === MERGE_KEY_ANCHOR && !node.visual)
@@ -66,6 +70,7 @@ test("same-time meter precedes a rest column regardless of voice order", () => {
     for (const voices of [
         "N: | @rest(2) |\nN: | @meter(3,4) @rest(1) |",
         "N: | @meter(3,4) @rest(1) |\nN: | @rest(2) |",
+        "N: | @meter(3,4) @rest() |\nN: | @key(C) @meter(3,4) $p @rest(2) |",
     ]) {
         const { lowering } = compileValid(`@meter(4,4)\n${voices}`);
         assert(lowering.duration.equals(6), voices);
@@ -140,6 +145,7 @@ test("rest keeps compact symmetric bar gaps and rejects invalid arguments or sus
     expectCompileError("@meter(4,4) @rest(2,size=0px)", "E_REST_SIZE");
     expectCompileError("@meter(4,4) | @rest(2) | -", "E_REST_SUSTAIN");
     expectCompileError("@meter(4,4) | @rest(2) | @up(-,1)", "E_REST_SUSTAIN");
+    expectCompileError("@meter(4,4) | @rest() | @up(@rest(), -) |", "E_REST_SUSTAIN");
     compileValid("@meter(2,4) | @rest(2) | @up(1,-) 2 |");
 });
 
@@ -151,8 +157,10 @@ test("labeled rests preserve volta layout and composite wrappers propagate timin
 
     for (const content of [
         '@up(@rest(2), @text(X))',
+        '@up(@bar(), @rest(2))',
         '@grace(@rest(2), {1 2}, side=pre)',
         '@arp(@up(@rest(2), @text(X)))',
+        '@up(@arp({@rest(2)^|}), 1)',
     ]) {
         const res = compileValid(`@set(strict=true) @meter(4,4) | ${content} | 1234 |`);
         assert(res.lowering.duration.equals(12), content);
@@ -162,7 +170,7 @@ test("labeled rests preserve volta layout and composite wrappers propagate timin
 
     const chord = notesOf("@meter(4,4) @up(@rest(2), 1) 2");
     deepStrictEqual(chord.map(note => [note.start.toString(), note.end.toString()]), [["0", "8"], ["8", "9"]]);
-    const secondary = lower("@meter(4,4) @up(1, @rest(2)) -");
+    const secondary = lower("@meter(4,4) @up(1, @rest(2), @bar()) -");
     assert(secondary.columns.flat().find(node => node.kind === "up")!.T.equals(1) && secondary.duration.equals(2),
         "a non-host rest must not take over the fold's rhythm");
 });

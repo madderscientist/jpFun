@@ -124,6 +124,7 @@ test("定宽框只在跨过行首记号时计入其宽度", () => {
 test("和弦的音符落在各自的符头上，含折叠体并入其中倚音、琶音与和弦的音", () => {
     for (const [source, heads, placed] of [
         ["1 ^ 3", [2], 2],
+        ['1 ^ {"(" #3 ")"}', [2], 2],
         ["1 ^ @grace(2, 3)", [1, 2], 1],
         ["1 ^ @arp({2 ^ 3})", [3], 3],
         ["{1 ^ 3} _ $p", [2], 2],
@@ -150,6 +151,13 @@ test("和弦的音符落在各自的符头上，含折叠体并入其中倚音�
     // 琶音隔着以和弦为主体的折叠体，也画在这个和弦上
     const paths = (source: string) => commands(compile(source).layout).filter(c => c.kind === "path").length;
     deepStrictEqual(paths("@arp({{1 ^ 3} _ $p})") - paths("{1 ^ 3} _ $p"), paths("@arp({1 ^ 3})") - paths("1 ^ 3"));
+});
+
+test("折叠行保留标注，歌词和整休跟随时值来源", () => {
+    const { layout } = compile('N: 1 ^ {"(" #3 ")"} ^ {@tempo(42) " 文字"} @up(@key(G), 2) 3\nL: do re mi');
+    deepStrictEqual(texts(layout), ["(", ")", "= 42", " 文字", "do", "re", "mi"]);
+    const { model } = compileModel("@meter(4,4) | @up(@bar(), @rest(2)) |");
+    deepStrictEqual([...model.items.values()].flatMap(({ body }) => body?.kind === "multirest" ? [body.count] : []), [2]);
 });
 
 test("超过两个的升降接在单升降之后，128 与 256 分音符有自己的符尾与休止符", () => {

@@ -1,4 +1,4 @@
-import { DEFAULT_TONALITY, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { DEFAULT_TONALITY, MERGE_KEY_TONALITY, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "../note/noteName.js";
@@ -108,6 +108,7 @@ interface KeyLayout {
 }
 
 class KeyTemporalNode extends TemporalNodeBase {
+    override mergeKey = MERGE_KEY_TONALITY;
     constructor(override ast: KeyNode) { super(); }
 
     override onTimeState(state: TimeState) {
