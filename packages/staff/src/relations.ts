@@ -302,7 +302,7 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
                 let height = Math.min(2, 0.5 + 0.08 * (q.x - p.x) / space);
                 for (const other of obstacles(slur, line, context.lines[line], context.lineOf)) {
                     const { ink, x, y: middle } = place(other, context);
-                    if (!ink.heads.length || x <= p.x || x >= q.x) continue;
+                    if (!ink.heads || x <= p.x || x >= q.x) continue;
                     const dy = (middle - y) / space;
                     const f = (x - p.x) / (q.x - p.x);
                     const chord = p.y + (q.y - p.y) * f;

@@ -1,4 +1,4 @@
-import { pathBounds, type Painter, type PathCommand, type Rect } from "jpfun";
+import { pathBounds, type Painter, type PathCommand, type Rect, type TemporalNodeBase } from "jpfun";
 import { ENGRAVING } from "./bravura.js";
 import { glyphAnchor, glyphBox, glyphPath, type GlyphName } from "./glyph.js";
 import { CLEFS, keyPositions, type Clef } from "./pitch.js";
@@ -44,8 +44,8 @@ export class Ink {
     bottom = -Infinity;
     /** 符头的横向范围，供主体端口使用 */
     head: readonly [number, number] = [0, 0];
-    /** 和弦各符头的矩形，与 Chord.heads 一一对应 */
-    readonly heads: Rect[] = [];
+    /** 来源音符在和弦里的符头矩形 */
+    heads?: Map<TemporalNodeBase, Rect>;
     stem?: Stem;
 
     glyph(name: GlyphName, x: number, y: number, color?: string, scale = 1) {
@@ -194,11 +194,12 @@ function engraveChord(chord: Chord): Ink {
     };
     for (let position = 6; position <= highest; position += 2) ledger(position);
     for (let position = -6; position >= lowest; position -= 2) ledger(position);
+    ink.heads = new Map();
     for (let i = 0; i < heads.length; i++) {
         const head = heads[i];
         const y = -head.position / 2;
         ink.glyph(headGlyph(head, log), xs[i], y, head.color, s);
-        ink.heads.push({ x: xs[i], y: y - s / 2, w: width, h: s });
+        ink.heads.set(head.note, { x: xs[i], y: y - s / 2, w: width, h: s });
     }
 
     // 升降号自上而下贪心分列，纵向不相交的可以共用一列
@@ -371,13 +372,15 @@ function engraveMultiRest({ count, width }: MultiRest): Ink {
 }
 
 /** 琶音波纹竖在和弦左侧，自外侧符头再各伸出半格；自下而上铺满，箭头按方向加在首尾 */
-export function arpeggiate(ink: Ink, direction: "" | "up" | "down") {
-    if (!ink.heads.length) return;
+export function arpeggiate(ink: Ink, direction: "" | "up" | "down", notes: readonly TemporalNodeBase[]) {
     let top = Infinity, bottom = -Infinity;
-    for (const { y, h } of ink.heads) {
-        top = Math.min(top, y - 0.5);
-        bottom = Math.max(bottom, y + h + 0.5);
+    for (const note of notes) {
+        const head = ink.heads?.get(note);
+        if (!head) continue;
+        top = Math.min(top, head.y - 0.5);
+        bottom = Math.max(bottom, head.y + head.h + 0.5);
     }
+    if (top > bottom) return;
     const wiggle = new Ink();
     const lead = direction === "down" ? WIGGLE_DOWN_ADVANCE : 0;
     const tail = direction === "up" ? -glyphBox("wiggleArpeggiatoUpArrow").top : 0;

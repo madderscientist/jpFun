@@ -12,8 +12,8 @@ import {
     type TemporalNodeBase,
 } from "jpfun";
 import type { Ink } from "./engrave.js";
-import { buildModel, type Staff } from "./model.js";
-import { inkOf } from "./painters.js";
+import { buildModel, isFold, isGrace, isWrapper, rootOf, type Staff } from "./model.js";
+import { GRACE_GAP, inkOf } from "./painters.js";
 import { engraving, geometry, staffLines, type Placement } from "./relations.js";
 
 /** 谱表墨迹与正下方简谱的最小间隙，以间距为单位 */
@@ -32,7 +32,7 @@ const voiceNameHolder: HostPainter<PreparedRichLine | null> = {
  * 简线谱对照：`compileScore(source, { notation: staffOverJianpu })`
  *
  * 简谱照常排版，每个分部在首个声部上方加一套五线谱，音符与简谱同列对齐。
- * 每套五线谱是一个叠加附件（Notation.overlays）：端点是它的刻印节点，准备时按墨迹撑开它们的占用；
+ * 每套五线谱是一个叠加附件（Notation.overlays），准备时按墨迹撑开刻印节点和所在折叠体的占用
  * 它读自己的声部，框架是这些声部所在的行，同一框架里的简谱附件（框、连音、连音线、八度号、力度等）先于它测量，
  * 每行整体落在它们的上沿之上，越出主体的部分由纵向求解让出；跨出这套谱表的附件与房子、小节号等整行的附件在它之后测量，排在它之上
  */
@@ -42,16 +42,25 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
     const inks = new Map<TemporalNodeBase, Ink>();
     // 简谱的列只在刻有谱面元素时占着谱表，调号拍号与文字之类可以与行首记号上下错开
     const columns = new Set<TemporalNodeBase>();
+    const folds = new Map<TemporalNodeBase, TemporalNodeBase>();
     for (const [node, item] of model.items) {
         inks.set(node, inkOf(node, item, staffOf(node.track)!.clef));
-        if (item.body) columns.add(node.rootHost);
+        if (!item.body) continue;
+        columns.add(node.rootHost);
+        // 简谱只给折叠体的首行留宽，其他行伸出的五线谱墨迹由整个折叠体预留
+        let root = rootOf(node);
+        while (isWrapper(root)) root = root.host;
+        if (isFold(root)) folds.set(root, node);
     }
     // 墨迹的锚点在简谱主体盒内的横坐标：符头对齐数字，整小节休止的横杠居中（简谱的锚点在它左侧的数字处）
     const anchorOf = (node: TemporalNodeBase, { box }: LayoutHost) => model.items.get(node)!.body?.kind === "multirest" ? box.w / 2 : box.anchor;
+    const graceOffsets = new Map<TemporalNodeBase, number>();
     // 墨迹先落在中线为 0 的谱表上，测量时再整体平移
     const place: Placement["place"] = (node, { hostOf }) => {
         const host = hostOf(node);
-        return { ink: inks.get(node)!, x: host.box.x + anchorOf(node, host), y: 0, space: staffOf(node.track)!.space };
+        let x = host.box.x + anchorOf(node, host);
+        for (let part: TemporalNodeBase | undefined = node; part; part = part.foldedInto) x += graceOffsets.get(part) ?? 0;
+        return { ink: inks.get(node)!, x, y: 0, space: staffOf(node.track)!.space };
     };
     const { beams, ties, slurs, prefixes, staves } = engraving(model, { place, middle: () => 0, occupies: host => columns.has(host.node) });
 
@@ -68,6 +77,7 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
     const overlays = model.staves.map((staff): LayoutAttachment => {
         const on = (node: TemporalNodeBase) => staffOf(node.track) === staff;
         const nodes = [...inks.keys()].filter(on);
+        const containers = [...folds.keys()].filter(node => on(node) && !inks.has(node));
         const groups = [...model.beams.values()].flat().filter(group => on(group[0]));
         const tied = [...model.ties.values()].flat().filter(({ from }) => on(from));
         const slurred = [...model.slurs.values()].flat().filter(({ from }) => on(from));
@@ -76,7 +86,7 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
         return {
             kind: "staff",
             layer: "background",
-            endPoints: nodes,
+            endPoints: [...nodes, ...containers],
             // 每行贯穿谱表所在的行，读刻印节点与在场的每个声部（没有刻印节点的声部读它的首个主体），topOf 因此看得见它们
             reads: lines => [
                 ...lines.flatMap(view => {
@@ -88,9 +98,31 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
             // 墨迹比简谱宽时撑开它的列
             reserve(host) {
                 const { node, box } = host;
-                const { left, right } = inks.get(node)!;
-                const x = anchorOf(node, host);
-                reserveHost(host, { left: box.anchor - x - left * staff.space, right: x + right * staff.space - box.anchor });
+                const owner = folds.get(node);
+                const x = anchorOf(owner ?? node, host);
+                // 折叠体自身还可能写有调号或拍号
+                const own = inks.get(node);
+                const ink = owner ? inks.get(owner)! : own!;
+                let left = x + Math.min(ink.left, own?.left ?? 0) * staff.space;
+                let right = x + Math.max(ink.right, own?.right ?? 0) * staff.space;
+                // 简谱里上下叠放的倚音块在五线谱上共用一条中线，整块向外让开和弦与前一块
+                function fitGraces(parent: LayoutHost, start: number) {
+                    for (const { host: child, x } of parent.members ?? []) {
+                        const at = start + x;
+                        if (!isGrace(parent.node) || child.node !== parent.node) {
+                            fitGraces(child, at);
+                            continue;
+                        }
+                        const gap = GRACE_GAP * staff.space;
+                        const pre = parent.node.ast.side === "pre";
+                        const target = pre ? Math.min(at, left - gap - child.box.w) : Math.max(at, right + gap);
+                        if (pre) left = target;
+                        else right = target + child.box.w;
+                        for (const member of parent.node.graces) graceOffsets.set(member, target - at);
+                    }
+                }
+                if (owner) fitGraces(host, 0);
+                reserveHost(host, { left: box.anchor - left, right: right - box.anchor });
             },
             prepareHorizontal: prefixes,
             createGeometry(context) {
