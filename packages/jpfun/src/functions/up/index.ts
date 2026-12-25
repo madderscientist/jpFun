@@ -274,9 +274,7 @@ export class DownNode extends FoldNode {
 UpNode satisfies ASTFunctionClass;
 DownNode satisfies ASTFunctionClass;
 
-export type { FoldTemporal };
-
-class FoldTemporal extends TemporalNodeBase {
+export class FoldTemporal extends TemporalNodeBase {
     /** 按书写顺序每行取一个代表，琶音等按行计数 */
     readonly members: readonly TemporalNodeBase[];
     /** 首个占时值的成员，全为零时长时取宿主 */
@@ -306,6 +304,12 @@ class FoldTemporal extends TemporalNodeBase {
             }
         }
         this.timeOrder = marks.concat(tail);
+    }
+
+    /** 从下到上每行取一个代表，保留无声行的位置 */
+    membersBottomToTop(): TemporalNodeBase[] {
+        const split = this.ast.contents.length;
+        return [...this.members.slice(split).reverse(), ...this.members.slice(0, split)];
     }
 
     override onTimeState(state: TimeState) {

@@ -16,23 +16,8 @@ import {
     type SourceSpan,
 } from "../ASTtypes.js";
 import { sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import { FoldTemporal } from "../up/index.js";
 import { prepareArpeggioShape } from "./shape.js";
-
-type FoldShape = TemporalNodeBase & {
-    readonly members: readonly TemporalNodeBase[];
-    readonly ast: { readonly contents: readonly ASTNodeBase[] };
-};
-
-/** Fold 保持模块私有；琶音只在自己的边界读取它已经公开在实例上的结构。 */
-function readFold(node: TemporalNodeBase | undefined): FoldShape | null {
-    const candidate = node as unknown as Partial<FoldShape> | undefined;
-    const ast = candidate?.ast as unknown as { callName?: string; contents?: unknown } | undefined;
-    return (ast?.callName === "up" || ast?.callName === "down")
-        && Array.isArray(candidate?.members)
-        && Array.isArray(ast.contents)
-        ? candidate as FoldShape
-        : null;
-}
 
 /** 各行的升降号、前缀等可能越过宿主左界，按实际排好的位置让出琶音线 */
 function leftEdge(host: LayoutHost): number {
@@ -95,8 +80,8 @@ export class ArpeggioNode extends ASTFunctionNode {
             () => ctx.trackedEvents(this.content, new Fraction(), track).flat(),
             relationEndpoints,
         );
-        const fold = events.length === 1 ? readFold(events[0]) : null;
-        if (!fold || fold.members.length < 2) {
+        const [fold] = events;
+        if (events.length !== 1 || !(fold instanceof FoldTemporal) || fold.members.length < 2) {
             throw new ErrorDiagnostic(
                 "E_ARPEGGIO_INVALID_CONTENT",
                 "@arp 只接受至少包含两个成员的同轨 @up/@down 折叠体",
@@ -124,14 +109,10 @@ class ArpeggioTemporal extends TemporalNodeBase {
     /** 槽位取自成员顺序；无声成员也占槽，不能按实际发声音符重新编号 */
     private readonly slots: ReadonlyMap<TemporalNodeBase, number>;
 
-    constructor(override ast: ArpeggioNode, readonly host: FoldShape) {
+    constructor(override ast: ArpeggioNode, readonly host: FoldTemporal) {
         super();
-        const aboveCount = host.ast.contents.length;
-        const bottomToTop = [
-            ...host.members.slice(aboveCount).reverse(),
-            ...host.members.slice(0, aboveCount),
-        ];
-        const members = ast.direction === "down" ? bottomToTop.reverse() : bottomToTop;
+        const members = host.membersBottomToTop();
+        if (ast.direction === "down") members.reverse();
         this.slots = new Map(members.map((member, index) => [member, index]));
         this.T.copyFrom(host.T);
         this.mergeKey = host.mergeKey;

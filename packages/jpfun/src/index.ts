@@ -35,7 +35,7 @@ export * from "./functions/text/index.js";
 export { TieNode } from "./functions/tie/index.js";
 export * from "./functions/tremolo/index.js";
 export * from "./functions/tuplet/index.js";
-export * from "./functions/up/index.js";
+export { FoldNode, UpNode, DownNode, type FoldTemporal } from "./functions/up/index.js";
 export * from "./functions/voice/voice.js";
 export * from "./functions/voice/voices.js";
 export {
