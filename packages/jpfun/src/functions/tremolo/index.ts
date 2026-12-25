@@ -6,12 +6,8 @@ import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, AttachmentRead, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutPoint } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import type {
-    PlaybackNote,
-    PlaybackOrigin,
-    PlaybackSpan,
-    PlaybackTransform,
-} from "../../playback/types.js";
+import { noteTarget } from "../../playback/event.js";
+import type { PlaybackEmitter, PlaybackNote, PlaybackTransform } from "../../playback/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
     ASTFunctionNode,
@@ -25,56 +21,40 @@ import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
 const MAX_SUBNOTES = 256;
 
-function isDash(node: TemporalNodeBase): boolean {
-    return node.ast instanceof ASTFunctionNode && node.ast.callName === "dash";
-}
+type PlayedGroup = Pick<PlaybackEmitter, "spans" | "notes">;
 
-function isAudibleNote(item: PlaybackSpan): item is PlaybackNote {
-    return "midi" in item;
-}
-
-/** 复合体沿宿主或成员展开，收集其中的发声音符 */
-function collectNotes(node: TemporalNodeBase, notes: TemporalNodeBase[] = []): TemporalNodeBase[] {
-    if ("host" in node && (node.host as TemporalNodeBase).visual) {
-        return collectNotes(node.host as TemporalNodeBase, notes);
-    }
-    if ("members" in node && Array.isArray(node.members)) {
-        for (const member of node.members as TemporalNodeBase[]) collectNotes(member, notes);
-        return notes;
-    }
-    if (typeof (node as { resolvedMidi?: unknown }).resolvedMidi === "number"
-        || (node.ast as { name?: unknown }).name === "9") {
-        notes.push(node);
-    }
-    return notes;
-}
-
-function visualCenterY(node: TemporalNodeBase, { hostOf }: AttachmentLayoutContext): number {
-    const axes = collectNotes(node).map(note => hostOf(note).box).map(box => box.y + box.visualAxis);
+function visualCenterY(notes: readonly TemporalNodeBase[], { hostOf }: AttachmentLayoutContext): number {
+    const axes = notes.map(note => hostOf(note).box).map(box => box.y + box.visualAxis);
     return (Math.min(...axes) + Math.max(...axes)) / 2;
 }
 
-function collectVisitSpans(
-    list: readonly PlaybackSpan[],
-    target: TemporalNodeBase,
-    endAt?: Fraction,
-): PlaybackSpan[] {
-    let targetOrigin: PlaybackOrigin | undefined;
-    const matched: PlaybackSpan[] = [];
-    for (let i = list.length - 1; i >= 0; i--) {
-        const item = list[i];
-        if (item.origins.at(-1)!.node.track !== target.track) continue;
-        const origin = item.origins.find(entry => entry.node === target);
-        if (!targetOrigin) {
-            if (!origin) continue;
-            targetOrigin = origin;
-        } else if (origin !== targetOrigin) {
-            break;
-        }
-        if (endAt && !item.end.equals(endAt)) return [];
-        matched.push(item);
+/** 记谱用起音成员定位，播放只收集本次访问新增的主体区间 */
+function tremoloTarget(node: TemporalNodeBase) {
+    const { members, full, owns } = noteTarget(node);
+    if (full?.noteRole === "sustain") return;
+    const attacks = members.filter(({ noteRole, ast }) => {
+        if (!noteRole) throw new ErrorDiagnostic(
+            "E_TREMOLO_CONTENT", "@tremolo 的占时成员须声明 noteRole 或提供 mainMembers()", ast.sourceSpan,
+        );
+        return noteRole === "attack";
+    });
+    const emit = node.emitPlayback;
+    function play(emitter: PlaybackEmitter): PlayedGroup {
+        const spanStart = emitter.spans.length, noteStart = emitter.notes.length;
+        emit?.call(node, emitter);
+        const notes = emitter.notes.slice(noteStart).filter(owns);
+        // 双音震音同步调整无声区间的边界。全部新增区间都有声时复用筛选结果
+        const spans = emitter.spans.length - spanStart === emitter.notes.length - noteStart
+            ? notes : emitter.spans.slice(spanStart).filter(owns);
+        return { spans, notes };
     }
-    return matched;
+    return { node, play, attacks };
+}
+
+/** 双音每轮两格，轮数取整保证两组交替完整 */
+function slotCount(duration: Fraction, rate: number, stride = 1) {
+    const rounds = Math.round(duration.toNumber() * rate / stride);
+    return Math.min(MAX_SUBNOTES / stride, Math.max(2, rounds)) * stride;
 }
 
 /** 单音每格起奏，双音每隔一格起奏。占据末格的音承接增时线 */
@@ -86,6 +66,28 @@ function strokes(note: PlaybackNote, duration: Fraction, slots: number, stride =
         result.push({ ...note, start, end: i + 1 === slots ? note.end.clone() : start.clone().add(step) });
     }
     return result;
+}
+
+/** 两组共用终点，第二组晚一格起奏 */
+function alternate(emitter: PlaybackEmitter, first: PlayedGroup, second: PlayedGroup, rate: number) {
+    const start = first.spans.reduce((min, span) => span.start.compare(min) < 0 ? span.start : min, first.spans[0].start);
+    const end = emitter.end;
+    const duration = end.clone().sub(start);
+    const count = slotCount(duration, rate, 2);
+    const secondStart = start.clone().add(duration.div(count));
+    for (const [i, group] of [first, second].entries()) {
+        const transform: PlaybackTransform = (_, notes) => notes.flatMap(note => {
+            // 前序装饰可能已经把后续延音拆成独立子音，只细分双音窗口内的部分
+            if (note.start.compare(end) >= 0) return note;
+            const until = note.end.compare(end) > 0 ? end : note.end;
+            return strokes(note, until.clone().sub(note.start), count - i, 2);
+        });
+        for (const span of group.spans) {
+            span.start.copyFrom(i === 0 ? start : secondStart);
+            span.end.copyFrom(end);
+        }
+        for (const note of group.notes) emitter.transform(note, transform);
+    }
 }
 
 export class TremoloNode extends ASTFunctionNode {
@@ -134,19 +136,14 @@ export class TremoloNode extends ASTFunctionNode {
                 );
             }
         }
-        const group: TremoloGroup = {
-            nodes: [],
-            onTemporal(node) { if (node.visual) group.nodes.push(node); },
-        };
-        ctx.beginLoweringGroup(this, group);
+        ctx.beginLoweringGroup(this, new TremoloAttachment(this));
         return [];
     }
 
     override loweringExit(ctx: LoweringContext) {
-        const { nodes } = ctx.endLoweringGroup<TremoloGroup>(this);
-        const isSingle = nodes.length >= 1 && !isDash(nodes[0]) && nodes.slice(1).every(isDash);
-        const isPair = nodes.length === 2 && !isDash(nodes[0]) && !isDash(nodes[1]);
-        if ((!isSingle && !isPair) || nodes.some(node => node.T.compare(0) <= 0)) {
+        const attachment = ctx.endLoweringGroup<TremoloAttachment>(this);
+        const { nodes } = attachment;
+        if (!nodes.length || nodes.some(node => node.T.compare(0) <= 0)) {
             throw new ErrorDiagnostic(
                 "E_TREMOLO_CONTENT",
                 "@tremolo 的内容必须是单个音符（可带增时线）或两个等时值的音符/和弦",
@@ -161,9 +158,9 @@ export class TremoloNode extends ASTFunctionNode {
             );
         }
 
-        const attachment = new TremoloAttachment(nodes, this);
         ctx.addAttachment(attachment);
-        ctx.deferFinalize(() => attachment.finalize());
+        // 借时和整休固化后确定端点，供小节号等后续附件读取
+        ctx.deferFinalize(() => attachment.finalize(), -1);
         return [];
     }
 
@@ -174,88 +171,65 @@ export class TremoloNode extends ASTFunctionNode {
 
 TremoloNode satisfies ASTFunctionClass;
 
-interface TremoloGroup extends LoweringGroup {
-    nodes: TemporalNodeBase[];
-}
-
-class TremoloAttachment implements LayoutAttachment {
+class TremoloAttachment implements LoweringGroup, LayoutAttachment {
     readonly kind = "tremolo";
     readonly layer = "foreground" as const;
-    readonly endPoints: readonly TemporalNodeBase[];
+    readonly nodes: TemporalNodeBase[] = [];
+    endPoints: readonly TemporalNodeBase[] = [];
+    private attacks: TemporalNodeBase[][] = [];
     get sourceSpan() { return this.owner.sourceSpan; }
 
-    constructor(
-        private readonly nodes: readonly TemporalNodeBase[],
-        private readonly owner: TremoloNode,
-    ) {
-        const isSingle = nodes.length === 1 || isDash(nodes[1]);
-        this.endPoints = isSingle ? [nodes.at(-1)!] : [nodes[0], nodes[1]];
+    constructor(private readonly owner: TremoloNode) {}
+
+    onTemporal(node: TemporalNodeBase) {
+        if (node.visual) this.nodes.push(node);
     }
 
     finalize() {
-        const { nodes, owner, endPoints } = this;
-        const single = endPoints.length === 1;
-        if (collectNotes(nodes[0]).length === 0 || (!single && collectNotes(nodes[1]).length === 0)) {
+        const { nodes, owner } = this;
+        const [first, ...tail] = nodes.map(tremoloTarget);
+        const second = tail.find(Boolean);
+        if (second && nodes.length !== 2) {
+            throw new ErrorDiagnostic("E_TREMOLO_CONTENT", "@tremolo 的单音目标后只能接独占完整时值的增时线", owner.sourceSpan);
+        }
+        if (!first?.attacks.length || second && !second.attacks.length) {
             throw new ErrorDiagnostic(
                 "E_TREMOLO_CONTENT",
                 "@tremolo 的目标必须包含发声音符",
                 owner.sourceSpan,
             );
         }
-        if (single) {
-            const target = nodes[0];
-            const rate = 1 << owner.n;
+        const rate = 1 << owner.n;
+        if (!second) {
+            this.endPoints = [nodes.at(-1)!];
             const transform: PlaybackTransform = (_, notes) => notes.flatMap(note => {
                 const duration = note.end.clone().sub(note.start);
-                const slots = Math.min(MAX_SUBNOTES, Math.max(2, Math.round(duration.toNumber() * rate)));
-                return strokes(note, duration, slots);
+                return strokes(note, duration, slotCount(duration, rate));
             });
-            const emit = target.emitPlayback;
-            target.emitPlayback = emitter => {
-                emit?.call(target, emitter);
-                for (const span of collectVisitSpans(emitter.spans, target)) {
-                    if (isAudibleNote(span)) emitter.transform(span, transform);
-                }
+            first.node.emitPlayback = emitter => {
+                for (const note of first.play(emitter).notes) emitter.transform(note, transform);
             };
             return;
         }
 
-        const [first, second] = nodes;
-        if (!first.T.equals(second.T)) throw new ErrorDiagnostic(
+        if (!first.node.T.equals(second.node.T)) throw new ErrorDiagnostic(
             "E_TREMOLO_DURATION_MISMATCH",
             "@tremolo 双音震音的两个目标时值必须相等",
             owner.sourceSpan,
         );
-        const emitSecond = second.emitPlayback;
-        second.emitPlayback = emitter => {
-            emitSecond?.call(second, emitter);
-            const { spans, start: secondStart, end: pairEnd } = emitter;
-            const firstSpans = collectVisitSpans(spans, first, secondStart);
-            const secondSpans = collectVisitSpans(spans, second);
-            if (firstSpans.length === 0 || secondSpans.length === 0) return;
-
-            const pairStart = firstSpans.reduce((min, span) =>
-                span.start.compare(min) < 0 ? span.start : min, firstSpans[0].start).clone();
-            const total = pairEnd.clone().sub(pairStart);
-            const pairs = Math.min(
-                MAX_SUBNOTES / 2,
-                Math.max(2, Math.round(total.toNumber() * (1 << (owner.n - 1)))),
-            );
-            const step = total.div(pairs * 2);
-
-            function alternate(spans: PlaybackSpan[], start: Fraction, slots: number) {
-                const transform: PlaybackTransform = (_, notes) => notes.flatMap(note => {
-                    const end = note.end.compare(pairEnd) > 0 ? pairEnd : note.end;
-                    return strokes(note, end.clone().sub(note.start), slots, 2);
-                });
-                for (const span of spans) {
-                    span.start.copyFrom(start);
-                    span.end.copyFrom(pairEnd);
-                    if (isAudibleNote(span)) emitter.transform(span, transform);
-                }
-            }
-            alternate(firstSpans, pairStart, pairs * 2);
-            alternate(secondSpans, pairStart.clone().add(step), pairs * 2 - 1);
+        this.endPoints = nodes;
+        this.attacks = [first.attacks, second.attacks];
+        // 每轮播放编译各有一份 spans，跳转后单独访问第二组时不能重复消费第一组
+        const pending = new WeakMap<PlaybackEmitter["spans"], PlayedGroup>();
+        first.node.emitPlayback = emitter => { pending.set(emitter.spans, first.play(emitter)); };
+        second.node.emitPlayback = emitter => {
+            const { spans, start } = emitter;
+            const firstGroup = pending.get(spans);
+            pending.delete(spans);
+            // 第二组自身的增时线可能延长第一组，先按进入时的边界确认相邻关系
+            const adjacent = firstGroup?.spans.length && firstGroup.spans.every(span => span.end.equals(start));
+            const secondGroup = second.play(emitter);
+            if (adjacent && secondGroup.spans.length) alternate(emitter, firstGroup, secondGroup, rate);
         };
     }
 
@@ -296,7 +270,7 @@ class TremoloAttachment implements LayoutAttachment {
     /** 端点，双音震音还有决定斜线高度的各个发声音符 */
     reads(): readonly AttachmentRead[] {
         const [from, to] = this.endPoints;
-        return to ? [from, to, ...collectNotes(from), ...collectNotes(to)] : this.endPoints;
+        return to ? [from, to, ...this.attacks[0], ...this.attacks[1]] : this.endPoints;
     }
     createGeometry(context: AttachmentLayoutContext) {
         const [host, to] = this.endPoints.map(context.hostOf);
@@ -330,7 +304,7 @@ class TremoloAttachment implements LayoutAttachment {
         }
         const spanX = Math.min(availRight - availLeft, size * 1.2);
         const midX = (availLeft + availRight) / 2;
-        const centerY = (visualCenterY(host.node, context) + visualCenterY(to.node, context)) / 2;
+        const centerY = (visualCenterY(this.attacks[0], context) + visualCenterY(this.attacks[1], context)) / 2;
         const rise = Math.min(size * 0.26, Math.max(size * 0.16, spanX * 0.32));
         return this.strokes(size, midX - spanX / 2, midX + spanX / 2, centerY, rise, size * 0.13);
     }

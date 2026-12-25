@@ -1,7 +1,7 @@
 import { ErrorDiagnostic } from "../diagnostic.js";
 import type { Fraction } from "../fraction.js";
 import type { Track } from "../lowering/track.js";
-import type { TemporalNodeBase } from "../functions/temporal.js";
+import { noteMembers, type TemporalNodeBase } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
 import type { PlaybackNote, PlaybackSpan, PlaybackTransform, PlaybackTransformContext } from "./types.js";
 
@@ -50,6 +50,22 @@ export type PlaybackEvent =
 export interface PlaybackOrigin {
     readonly node: TemporalNodeBase;
 }
+
+/** 播放目标。full 是借时后仍与宿主同轨、覆盖完整演奏区间的唯一主体 */
+export function noteTarget(node: TemporalNodeBase) {
+    const wrappers = new Set<TemporalNodeBase>();
+    const members = noteMembers(node, wrappers);
+    const [member] = members;
+    const full = members.length === 1 && member.track === node.track && member.t.equals(node.t)
+        && (member.playDuration ?? member.T).equals(node.playDuration ?? node.T) ? member : undefined;
+    // 主体可以委托子项发音，包装器只认它直接代发的区间，避免误收附属音
+    const sources = members.length > 1 ? new Set(members) : undefined;
+    const owns = ({ origins }: PlaybackSpan) => wrappers.has(origins.at(-1)!.node)
+        || origins.some(entry => sources ? sources.has(entry.node) : entry.node === member);
+    return { node, members, wrappers, full, owns };
+}
+
+export type NoteTarget = ReturnType<typeof noteTarget>;
 
 const EVENT_PRIORITY = {
     "time-signature": 0,
