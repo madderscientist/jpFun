@@ -3,6 +3,7 @@ import { padSide, reserveSpan } from "../../layout/horizontal.js";
 import { pathBounds } from "../../layout/path.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LineOf, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import { hostColumnIndex } from "../../lowering/search.js";
 import type { LoweringResult } from "../../lowering/types.js";
 import { noteTarget, type NoteTarget } from "../../playback/event.js";
 import type { Painter, PathCommand } from "../../render/types.js";
@@ -25,7 +26,9 @@ function pitchOf({ node, full, wrappers }: NoteTarget) {
 function findPitch(columns: LoweringResult["columns"], target: NoteTarget, host: TemporalNodeBase) {
     const direct = pitchOf(target);
     if (direct !== undefined) return direct;
-    for (let i = columns.findIndex(col => col.includes(host)) - 1; i >= 0; i--) {
+    // 收尾回调可能临时调整列序，按时间找不到时仍按宿主身份定位
+    let i = hostColumnIndex(columns, host) ?? columns.findIndex(column => column.includes(host));
+    for (i -= 1; i >= 0; i--) {
         for (const item of columns[i]) {
             if (item.track !== host.track) continue;
             const previous = pitchOf(noteTarget(item));

@@ -1,11 +1,12 @@
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
+import { boundaryIndex, hostColumnIndex } from "../lowering/search.js";
 import type { Track } from "../lowering/track.js";
 import type { LoweringAttachment, LoweringResult } from "../lowering/types.js";
 import type { TemporalNodeBase } from "../functions/temporal.js";
 import type { SourceSpan } from "../parser/types.js";
 import { ScoreTimelines } from "./state.js";
-import { boundaryIndex, checkWriteTime, Timeline } from "./timeline.js";
+import { checkWriteTime, Timeline } from "./timeline.js";
 import { comparePlaybackEvents, emitNotes, type SpanEffects } from "./event.js";
 import { compileTempo, emitChanges, performanceTimeToSeconds, tempoPoint, type ScaleChange, type TempoPoint } from "./time.js";
 import type {
@@ -43,15 +44,11 @@ function preparePlayback(lowering: LoweringResult, diagnostics: Diagnostic[], ma
     // 折叠成员不单独占列，标记和关系端点都按宿主所在的列定位
     const resolveColumn: PlaybackColumnOf = (node, edge) => {
         const host = node.rootHost;
-        const first = boundaryIndex(columns, column => column.t.compare(host.t) < 0);
-        // 同刻可以有多列，只在这些列里按对象身份找宿主
-        for (let index = first; index < columns.length && columns[index].t.equals(host.t); index++) {
-            if (!columns[index].includes(host)) continue;
-            if (edge !== "end" || host.T.isZero()) return index;
-            // 一个被标签引用的事件，其完整时值覆盖了多个时间列；终点查询不包含结束时刻的列
-            const finish = host.t.clone().add(host.T);
-            return boundaryIndex(columns, column => column.t.compare(finish) < 0) - 1;
-        }
+        const index = hostColumnIndex(columns, host);
+        if (index === undefined || edge !== "end" || host.T.isZero()) return index;
+        // 一个被标签引用的事件，其完整时值覆盖了多个时间列；终点查询不包含结束时刻的列
+        const finish = host.t.clone().add(host.T);
+        return boundaryIndex(columns, column => column.t.compare(finish) < 0) - 1;
     };
 
     // 收集流的控制信息，并直接按生效列建立索引

@@ -105,9 +105,11 @@ export class RestNode extends ASTFunctionNode {
         // 保留原时间列，并在休止列后追加其内部小节边界
         for (const column of result.columns) {
             columns.push(column);
+            if (!afterRest.size && column.mergeKey !== MERGE_KEY_INSERTION) continue;
             let longest: RestTemporal | undefined;
             // 检查各轨是否用增时线延续休止，同时选出同列最长休止
-            for (const node of column) {
+            for (let i = 0; i < column.length; i++) {
+                const node = column[i];
                 if (node.T.compare(0) <= 0) continue;
                 const first = afterRest.delete(node.track) ? firstOnTrack(node) : undefined;
                 if (first?.noteRole === "sustain") {

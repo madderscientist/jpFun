@@ -3,10 +3,11 @@ import type { Fraction } from "../../fraction.js";
 import { resolveRange } from "../../layout/range.js";
 import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import { boundaryIndex } from "../../lowering/search.js";
 import type { Track } from "../../lowering/track.js";
 import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import type { Painter } from "../../render/types.js";
-import { boundaryIndex, nextIndex } from "../../playback/timeline.js";
+import { nextIndex } from "../../playback/timeline.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import {

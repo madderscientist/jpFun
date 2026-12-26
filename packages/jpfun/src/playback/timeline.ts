@@ -1,5 +1,6 @@
 import { ErrorDiagnostic } from "../diagnostic.js";
 import type { Fraction } from "../fraction.js";
+import { boundaryIndex } from "../lowering/search.js";
 import type { SourceSpan } from "../parser/types.js";
 
 export interface TimePoint<T> {
@@ -10,8 +11,7 @@ export interface TimePoint<T> {
 export function checkWriteTime(at: Fraction, span: SourceSpan, start?: Fraction) {
     if (at.compare(0) < 0 || (start && at.compare(start) < 0) || !Number.isFinite(at.toNumber())) {
         throw new ErrorDiagnostic("E_STATE_TIME", "写入位置须为非负有限值且不早于当前位置", span);
-    }
-    return at;
+    } return at;
 }
 
 /** 一条属性时间线。各段的取值算法由写入者决定 */
@@ -45,18 +45,6 @@ export function nextIndex(points: readonly { at: Fraction }[], time: Fraction) {
     const last = points[points.length - 1];
     if (!last || last.at.compare(time) <= 0) return points.length;
     return boundaryIndex(points, point => point.at.compare(time) <= 0);
-}
-
-/** 有序时间线上第一个不满足 before 的位置 */
-export function boundaryIndex<T>(points: readonly T[], before: (point: T) => boolean): number {
-    let low = 0;
-    let high = points.length;
-    while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (before(points[middle])) low = middle + 1;
-        else high = middle;
-    }
-    return low;
 }
 
 /** 查询目标位置已经生效的最后一段 */

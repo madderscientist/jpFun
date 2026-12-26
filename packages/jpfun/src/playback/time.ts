@@ -1,10 +1,11 @@
 import { ErrorDiagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
 import { DEFAULT_BPM } from "../functions/temporal.js";
+import { boundaryIndex } from "../lowering/search.js";
 import type { Track } from "../lowering/track.js";
 import type { SourceSpan } from "../parser/types.js";
 import type { ScoreTimelines, TimeSignature } from "./state.js";
-import { boundaryIndex, nextIndex, stepAt, Timeline, type TimePoint } from "./timeline.js";
+import { nextIndex, stepAt, Timeline, type TimePoint } from "./timeline.js";
 import type { PlaybackEvent } from "./event.js";
 import type { PerformanceState, PlaybackPlan, PlaybackScorePoint, PlaybackTempoPoint } from "./types.js";
 
