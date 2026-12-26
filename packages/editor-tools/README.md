@@ -33,6 +33,7 @@ const markdown = node?.def ? functionDoc(node.def) : undefined;
 ```
 
 - `functionDefinitions`: built-in function definitions indexed by lowercase name, including aliases.
+- `functionDefinitionsAt(source, syntax, pos)` adds callable user functions and score variables visible at the given offset.
 - `functionDoc` / `argumentDoc`: Markdown documentation without HTML or editor objects.
 - `callAt` / `argumentIndexAt`: query the active call and argument from syntax analysis.
 - `parameterDocAt`: returns `{ pos, doc }` or `null`; optionally accepts a custom function-definition map.
@@ -77,11 +78,29 @@ const inserted = applyScoreEditAction(source, compiled, index, null, {
 const nextSource = applySourceEditsToText(source, inserted.edits);
 ```
 
-- `createScoreEditIndex`: indexes editable stream targets (`note`, `dash`, `bar`, `meter`, `key`, `tempo`, `rest`), relation targets (`tie`, `gliss`, `tuplet`, `dyn`, `ottava`, `volta`, `beam`), and the default insertion slot with active meter/measure progress.
+- `createScoreEditIndex`: indexes editable stream targets (`note`, `dash`, `bar`, `meter`, `key`, `tempo`, `rest`), visible relation targets (`tie`, `gliss`, `tuplet`, `dyn`, `ottava`, `volta`, `beam`, `tempocurve`), and the default insertion slot with active meter/measure progress.
 - `editTargetAt` / `editHitAt` / `adjacentEditTarget` / `insertSlotAfter`: resolve targets or insertion slots from source spans or layout coordinates.
 - `applyScoreEditAction`: computes `SourceEdit[]` and the next selection/insertion anchor for note pitch/accidental/octave/rhythm/symbol/grace changes, step note insertion (with optional full-measure auto-barline), barline/meter/key/tempo edits, barline reflow, line-break reflow (`reflow-lines`), and deletion (with orphan `@label` cleanup).
 - `reflowLineBreaks`: pulls compatible systems onto a unified timeline, normalizes unlabeled `@tie` / `@beam` calls with conflict-free explicit `@label`s, converts `@voices` / `@voice` into `V{}:` / `V[]:` / `V|:` / `N:` / `L:` sugar, and re-breaks lines by natural page width (dynamic programming) or a fixed `barsPerLine`, optionally scoped to selection `ranges`. Widths are measured with the remaining options, the same `compileScore` options as the preview (such as `textMeasurer` and `notation`); the `reflow-lines` action takes them too.
-- `applyRelationCommand`: builds multi-endpoint `@tie`, `@gliss`, `@beam`, `@dyn`, `@ottava`, and `@volta` edits from picked targets, reusing existing labels or allocating conflict-free labels automatically. `@tuplet` wraps the selected range directly.
+- `applyRelationCommand` creates `@tie`, `@gliss`, `@beam`, `@dyn`, `@ottava`, `@volta`, or `@tempoCurve` on its own source line after the system containing the last endpoint. It reuses labels and resolves name conflicts. `@tuplet` wraps the selected range directly.
+- `functionFields(def, source?, call?)` returns editable fields for a new or existing call. Each field carries its parameter definition and jpFun argument source in `value`. Use `undefined` to omit a field. `formatFunctionCall(def, fields, source?, call?)` produces the call text, preserving the original formatting for value-only edits.
+- `FunctionDraft` keeps a source snapshot, typed fields and picked endpoints together. Pass a new `{ def }` or the result of `functionSite(context, target)`. Use `fieldType` to select a control, `fieldInput` and `setFieldInput` for scalar values, and `draft.toggle(target)` for labels. `draft.build()` returns the call text, its offset in the edited source (`callStart`), source edits and selection. The host owns the controls and the undo transaction.
+- Use `draft.prepareContent(selection)` to wrap a selection or start with empty slots. Read and write individual slots with `draft.content(field)` and `draft.setContent(field, source)`. For variadic content, `draft.setContentCount(n)` resizes `draft.layers` and `draft.removeLayer(index)` removes a specific layer and adjusts voice connections.
+- Empty voices use `@voice({})` and empty layers use `""`. Pass `{ functions: editorFunctions }` to `compileScore` to give empty string placeholders the dimensions and alignment of the digit 0 without adding duration.
+- `createScoreStructure(context)` maps nested score objects and slots to source spans and layout regions. Use `scoreObjectAt` for hit testing, `objectPath` for parent navigation, `continuousSelection` for same-track ranges and `pageStartAt` for the explicit page settings shared by automatic continuation pages.
+- `deleteScoreSelection(context, items)` accepts a single object or the result of `continuousSelection`. Deleting a voice's last note leaves a slot. Deleting that slot removes the voice and adjusts its group's connections. Removing the last voice removes the group.
+
+```ts
+const curve = applyRelationCommand(source, {
+    kind: "tempoCurve",
+    targets: index.streamTargets.filter(t => t.kind === "note"),
+    text: "rit.",
+    deltas: [-5, -20],
+});
+const withCurve = applySourceEditsToText(source, curve.edits);
+```
+
+The offsets are relative to the starting BPM. Supplying only `deltas` creates a playback-only curve. Omitting both `text` and `deltas` selects `"rit."`.
 
 All utilities are also exported from the package root.
 

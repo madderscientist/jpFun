@@ -18,7 +18,7 @@ Or load via CDN (`globalThis.jpfun`):
 <script src="https://unpkg.com/jpfun"></script>
 ```
 
-This loads `dist/jpfun.min.js` and exposes the public APIs as `globalThis.jpfun`. Pin a version in production, for example `https://unpkg.com/jpfun@2.0.0`.
+This loads `dist/jpfun.min.js` and exposes the public APIs as `globalThis.jpfun`. Pin a version in production, for example `https://unpkg.com/jpfun@2.1.0`.
 
 Conversion scripts are distributed separately by `@jpfun/convert`.
 

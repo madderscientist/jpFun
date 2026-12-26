@@ -17,7 +17,7 @@
 乐谱排版 DSL 并不是一个新鲜玩意。早在 1996 年，LilyPond 就已经实现了一个功能完备的五线谱排版系统（简直是乐谱界的 Latex）。同一时期还有 ABC 记谱法等 DSL 方案。
 
 即使细化到简谱，也已经有了很多优秀的实现：
-- `jianpu-ly`：对 LilyPond 的深度拓展，功能和 LilyPond 一样强大；
+- [`jianpu-ly`](https://github.com/ssb22/jianpu-ly)：对 LilyPond 的深度拓展，功能和 LilyPond 一样强大；
 - [番茄简谱](http://zhipu.lezhi99.com/Zhipu-index.html)：老牌的简谱编辑器，语法简单，谱面美观；
 - [`Sparks NMN`](https://github.com/yezhiyi9670/sparks-notation-1)：新兴的开源简谱 DSL，可设置性较强，功能颇为丰富。
 
@@ -90,6 +90,3 @@ pnpm run typecheck         # 构建包依赖后检查包和编辑器类型（tsx
 2. 从图片到简谱：用 Audiveris 等工具得到 MusicXML，再导入本项目。
 3. 作为大模型操作音乐的工具。比如将 [grammar.md](./packages/jpfun/grammar.md) 交给多模态大模型，直接根据图片谱生成 jpFun 脚本。
 4. 将简谱嵌入自己的网站！就像本项目的教程一样。
-
-## todo
-- [ ] VSCode 插件

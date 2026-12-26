@@ -1,6 +1,6 @@
 {
   "name": "@jpfun/staff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Staff notation for jpFun",
   "type": "module",
   "main": "./dist/index.js",

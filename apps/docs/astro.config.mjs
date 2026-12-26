@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "astro/config";
 import sitemap from "@astrojs/sitemap";
 import starlight from "@astrojs/starlight";
@@ -11,6 +12,11 @@ const base = process.env.BASE_PATH ?? "/";
 export default defineConfig({
   site,
   base,
+  vite: process.env.NODE_ENV === "development" ? {
+    resolve: {
+      alias: { jpfun: fileURLToPath(new URL("../../packages/jpfun/src/index.ts", import.meta.url)) },
+    },
+  } : {},
   markdown: {
     processor: unified({ remarkPlugins: [remarkMath], rehypePlugins: [rehypeKatex] }),
   },

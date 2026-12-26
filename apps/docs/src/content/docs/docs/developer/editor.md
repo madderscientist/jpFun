@@ -85,7 +85,7 @@ Webview 通信只传 SVG、源码范围或其他普通数据，不直接传包�
 
 ## 工作台状态
 
-playground 将源码与播放、谱面与诊断组织为两组视图。视图切换只改变展示和按需计算时机，不改变文档内容；桌面拆分布局与移动端上下布局共用这些状态。
+playground 将源码与播放、谱面与诊断组织为两组视图。视图切换只改变展示和按需计算时机，不改变文档内容；桌面拆分布局与移动端上下布局共用这些状态。上下布局的底部面板默认占屏幕高度的一半。点按工具栏右侧的箭头可折叠或展开面板，按住上下拖动可调整高度，所有标签共用这个高度。
 
 布局选择、编辑器宽度、主题等偏好保存在 `localStorage` 中，存储不可用时退化为会话内状态。编译状态与统计来自当前结果，播放状态来自独立的计划和调度器。持久化失败或设备不可用不应阻断源码编辑与排版。
 
@@ -98,6 +98,49 @@ playground 将源码与播放、谱面与诊断组织为两组视图。视图切
 开启 `note.carry` 后，转相对音高使用字母音名推导出的显示记号，转绝对音高使用按记忆读出的音高；同一小节内 carry 一致时互转保持音高，小节内混用时不保证。升降半音遇到开启 carry 的数字音名时，需要第 5 个参数 `relower(source) => LoweringResult`：先改写选中的音，再反复重新降级比对，每轮只给每个（小节, 键）中第一个音高变化的数字音名补写显式记号，直到其余音高全部不变，例如 `1 1` 升高第一个音得到 `#1 n1`。未传 `relower` 或同一音符的多个实例冲突等无法保持其他音高的情况时报 `E_NOTE_TRANSFORM`。ScorePad 点按变音号是单音原位改写，不走补记，效果与手写一个记号相同。
 
 playground 在执行前确认编译结果未过期，候选源码编译成功后用一次 CodeMirror 事务提交全部 edits，并隔离前后的撤销历史。光标和选区沿修改映射，文件关联不变；文档变化继续触发现有的脏状态、预览与播放失效流程。输入法组合期间不执行变换，失败时保留当前文档和预览，状态栏显示失败原因并自动打开诊断面板；带源码位置的错误可点击跳转。下次变换或重新编译时清除旧的变换失败提示。
+
+## 交互制谱与属性
+
+交互页与源码编辑器共用当前文档和撤销历史。符号面板按用途收纳快捷操作，展开“更多函数”即可浏览当前位置可用的函数，也可按名称或用途搜索、编辑已有调用。选中音符后，点击基础输入的音高键原位改音，使用键盘数字键改音并步进。按住 Shift 点选同一轨道内的另一音符可连续选择，Esc 逐级选中外层结构。
+
+创建倚音、叠层、声部等结构时，已有选区进入第一个内容参数。点击空位继续填写，Tab 切换内容位置。选中叠层或其中的音符，再点一次同方向的叠加按钮即可增加一层。选中音符时，加号用于在它后面续写；选中多声部组时，右下角的箭头用于接着写整组之后的音乐。属性面板可调整层数、声部数和分支数。
+
+属性面板跟随选中对象。点击纸面空白可修改纸张、页边距、编号与排版设置。没有显式页首时，首次修改会在谱首写入 `@page`。自动续页沿用所在分段的页面设置。
+
+- `createScoreStructure` 通过 AST 组织对象、内容容器和待填写位置，`scoreObjectAt`、`objectPath` 和 `continuousSelection` 分别用于命中、层级导航和连续选择。`pageStartAt` 从实际排版页定位生效的页首。
+- `deleteScoreSelection(context, items)` 接收单个对象组成的数组或连续选区。删除声部的最后一个音符会留下空位，删除空位会移除该声部并调整连谱号，删到最后一个声部时一并移除声部组。
+- `functionDefinitionsAt(source, syntax, pos)` 在内置注册表上补充当前位置可见的自定义函数和乐谱变量。先选中一段乐谱作为函数体，选择 `@fun` 并填写函数名与形参后，ScorePad 在谱首生成 `@set(名字 = @fun(...))`。
+- `@jpfun/editor-tools/edit` 的 `FunctionDraft` 管理一次函数编辑。`fields` 按 `FunctionDef.args` 给出普通字段，`addField()` 按 `extraArgs` 添加变长参数。`fieldInput` 和 `setFieldInput` 在控件值与实参源码之间转换。`build()` 返回调用预览 `callText`、源码补丁及下一步选区。
+- 用 `fieldType(field)` 选择控件。乐谱参数通过 `draft.content(field)` 和 `draft.setContent(field, source)` 读写，变长乐谱参数通过 `draft.setContentCount(n)` 调整数量。`emptyContentSlots(source, syntax)` 从已保存的调用中找出空位。
+- 所有 `label` 参数都从谱面点选。点击音符、增时线或整休加入 `picked`，再次点击移除。`@volta` 的第三个端点对应可选的 `open`。`@tie` 和 `@beam` 可继续添加端点。编辑器会复用现有标签、分配新标签并处理同名遮蔽。
+
+Playground 的 `createVisualEditController` 接受 `functionForms`，以函数主名注册参数区的画法。回调可以通过 `renderFields` 给指定参数提供下拉选项，也可以直接向 `container` 添加自定义控件。调用 `editContent(field, title)` 可从自定义控件定位到谱面内容。创建与修改共用参数控件。下例为渐强渐弱的方向提供下拉框，用滑块选择 MIDI 音色编号。
+
+```ts
+import { fieldInput, setFieldInput } from "@jpfun/editor-tools/edit";
+import type { FunctionFormRenderer } from "./visual/function-editor.js";
+
+const functionForms: Record<string, FunctionFormRenderer> = {
+    dyn({ renderFields }) {
+        renderFields({ side: { up: "上方", down: "下方" } });
+    },
+    program({ draft, container, refresh }) {
+        const program = draft.fields[0];
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = "0";
+        slider.max = "127";
+        slider.setAttribute("aria-label", "MIDI 音色编号");
+        slider.value = fieldInput(program) || "0";
+        if (!draft.site.call) setFieldInput(program, slider.value);
+        slider.oninput = () => {
+            setFieldInput(program, slider.value);
+            refresh();
+        };
+        container.append(slider);
+    },
+};
+```
 
 ## 自动断行重排
 
@@ -126,7 +169,7 @@ playground 在执行前确认编译结果未过期，候选源码编译成功后
 
 实现读取已编译的 AST（见 [reflow-lines.ts](https://github.com/madderscientist/jpFun/blob/HEAD/packages/editor-tools/src/edit/reflow-lines.ts)），按页宽断行时还会用 `horizontalOnly: "natural"` 重新编译草稿测宽：
 
-1. **关系标签显式化与去重**：直接读取已编译 AST 中关系节点的端点引用（`endPoints` / `from` / `to`），为隐式无标签的 `@tie` / `@beam` 自动分配不冲突标签并补全为标准调用，同时重命名重排域内的同名覆盖标签；输出时将每条关系挂载到其最晚端点所在系统末尾。
+1. **关系标签显式化与去重**。直接读取已编译 AST 中关系节点的端点引用（`endPoints` / `from` / `to`），为隐式无标签的 `@tie` / `@beam` 自动分配不冲突标签并补全为标准调用，同时重命名重排域内的同名覆盖标签。每条关系在最晚端点所在系统的末尾独占一行源码。
 2. **统一拉平为 `V{}:` / `V[]:` / `V|:` / `N:` / `L:` 语法糖**：将显式 `@voices` / `@voice` 与语法糖声部收敛到统一时间流（纯顶层无词单旋律保持原貌），音符流直接对原文 `SourceSpan` 做无损切片。
 3. **歌词槽位还原与跨行样式闭合**：按各声部带 `lyric` 端口的时间点切分 `LyricSlot[]`——单汉字紧凑连写、ASCII 词空格分词、多字词与一字多音自动包裹 `{...}`，并按位掩码自动闭合/重开跨行或跨 `@` 空槽的 `*` / `**` / `_` / `^` 样式；静默小节若有行名或下方仍有活跃词行则输出 `L: @` 占位防错位。
 4. **按谱面时间映射测宽**：单次自然横排后，按草稿中的源码范围筛选主体，再用二分查找将布局对象的精确谱面时间 `obj.node.t` 归入切点区间（同刻普通小节线归左段，`|: ` 与起音归右段）。
