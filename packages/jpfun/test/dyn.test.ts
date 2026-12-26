@@ -236,29 +236,28 @@ test("dyn 校验增量、音轨和时间跨度", () => {
         "the clamped delta must be used for interpolation");
 });
 
-test("dyn 的闭区间包含端点上的力度记号", () => {
+test("dyn 按缩进后的范围避让端点力度记号", () => {
     const clearance = (source: string) => {
         const { layout, attachment } = hairpin(source);
-        const middle = layout.hosts.find(({ node }) => node.ast.sourceSpan.start === source.indexOf("2"));
-        assert(middle, "the middle note must be visible");
-        const region = attachment.regions[0];
-        return middle.box.y - (region.y + region.h);
+        const middle = layout.hosts[1].box;
+        return attachment.regions[0].y - (middle.y + middle.h);
     };
 
     const plain = clearance(`1@a 2 3 4@b @dyn(a,b,24)`);
-    const marked = clearance(`1@a ^ $p 2 3 4@b ^ $f @dyn(a,b,24)`);
-    assert(marked > plain + 1, "p/f on endpoint columns must raise a closed-range hairpin");
+    const marked = "1@a _ $p 2 3 4@b _ $f";
+    assert(clearance(`${marked} @dyn(a,b,24)`) > plain);
+    assertNear(clearance(`${marked} @dyn(a,b,24,left=0.8em,right=0.8em)`), plain);
 });
 
 test("dyn 避让中间高对象和先注册的 attachment", () => {
-    const raisedSource = `1@a 2 ^ @tempo(120) 3@b @dyn(a,b,20)`;
+    const raisedSource = `1@a 2 ^ @tempo(120) 3@b @dyn(a,b,20,side=up)`;
     const raised = hairpin(raisedSource);
     const tempo = raised.layout.hosts.find(({ node }) => node.ast.sourceSpan.start === raisedSource.indexOf("2 ^"));
     assert(tempo, "the middle folded host must exist");
     assert(raised.attachment.regions[0].y + raised.attachment.regions[0].h <= tempo.box.y + 1e-6,
         "the hairpin must stay above a tall object in its closed interval");
 
-    const nested = layoutOf(`@tuplet({1/@a 2/ 3/@b},2) @dyn(a,b,20)`);
+    const nested = layoutOf(`@tuplet({1/@a 2/ 3/@b},2) @dyn(a,b,20,side=up)`);
     const [tuplet, dyn] = nested.attachments.map(item => item.regions[0]);
     assert(dyn.y + dyn.h <= tuplet.y + 1e-6,
         "a later dyn must clear an earlier overlapping tuplet");
@@ -267,7 +266,7 @@ test("dyn 避让中间高对象和先注册的 attachment", () => {
     const [inner, outer] = stacked.attachments;
     assert(inner.regions.length === 1 && attachmentCommands(inner).filter(command => command.kind === "line").length === 2,
         "a two-note dynamic range must draw one complete hairpin");
-    assert(outer.regions[0].y + outer.regions[0].h <= inner.regions[0].y + 1e-6,
+    assert(inner.regions[0].y + inner.regions[0].h <= outer.regions[0].y + 1e-6,
         "a later hairpin must be placed outside an earlier hairpin");
 });
 
@@ -319,13 +318,13 @@ test("dyn 使用最终端点位置并跨行连续绘制", () => {
     assertNear(voices.lines[2].x1, firstTimedHost.box.x - sizeOf(firstTimedHost.node) / 4);
 });
 
-test("dyn 绘制单行楔形并申报上方占用", () => {
+test("dyn 默认在下方绘制单行楔形并申报占用", () => {
     const { layout: { hosts }, attachment, lines } = hairpin(`1@a 2 3@b @dyn(a,b,20)`);
     assert(lines.length === 2 && nearly(lines[0].y1, lines[1].y1) && lines[1].y2 - lines[0].y2 > 0,
         "a crescendo must open from a closed tip with two strokes");
     assert(nearly(lines[0].x1, hosts[0].box.x)
         && nearly(lines[0].x2, hosts.at(-1)!.box.x + hosts.at(-1)!.box.w),
     "a hairpin must span the complete boxes of both endpoint hosts");
-    assert(attachment.regions[0].y + attachment.regions[0].h < Math.min(...hosts.map(host => host.box.y)),
-        "the hairpin must reserve space above the numbered notes");
+    assert(attachment.regions[0].y > Math.max(...hosts.map(host => host.box.y + host.box.h)),
+        "the hairpin must reserve space below the numbered notes");
 });

@@ -563,7 +563,7 @@ test("括号连音线：宏展开、容器认领与重复 lowering 无污染", (
     strictEqual(revMacro.slice(revTie.sourceSpan!.start, revTie.sourceSpan!.end), "(");
 
     // 实时原位提交：括号连音线排在后续 @dyn 之前，布局互不重叠
-    const dynRes = compileScore("@set(tie.height=30px) (1@a 2@b) @dyn(a, b, 24)");
+    const dynRes = compileScore("@set(tie.height=30px) (1@a 2@b) @dyn(a, b, 24, side=up)");
     const kinds = dynRes.lowering.attachments.map((attachment: Attachment) => attachment.kind);
     assert(kinds.indexOf("tie") < kinds.indexOf("dyn"));
     const tieBox = firstRegion(dynRes.layout, "tie");

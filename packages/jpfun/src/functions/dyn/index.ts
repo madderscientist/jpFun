@@ -1,7 +1,7 @@
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
 import { resolveRange } from "../../layout/range.js";
-import type { AttachmentLayoutContext, LayoutAttachment } from "../../layout/types.js";
+import type { AttachmentLayoutContext, LayoutAttachment, LayoutRange } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { boundaryIndex } from "../../lowering/search.js";
 import type { Track } from "../../lowering/track.js";
@@ -9,12 +9,13 @@ import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import type { Painter } from "../../render/types.js";
 import { nextIndex } from "../../playback/timeline.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
-import { sizeOf, type TemporalNodeBase } from "../temporal.js";
+import type { TemporalNodeBase } from "../temporal.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
+    type LengthValue,
     type ParserContext,
     type SourceSpan,
 } from "../ASTtypes.js";
@@ -40,9 +41,10 @@ function rampGroup(mark?: { at: Fraction; value: number }) {
 
     // 倒序登记，累计每个起点之后的普通渐变在目标处贡献的力度
     function schedule(from: Fraction, ramps: DynAttachment[]) {
-        while (ramps.at(-1)?.fromHost.t.equals(from)) {
-            const { toHost, dv } = ramps.pop()!;
-            const to = toHost.t;
+        while (ramps.at(-1)?.endPoints[0].t.equals(from)) {
+            const { endPoints, ast } = ramps.pop()!;
+            const to = endPoints[1].t;
+            const dv = ast.dv;
             if (mark?.at.equals(to)) targetFrom = from;
             else {
                 const slope = dv / to.clone().sub(from).toNumber();
@@ -95,21 +97,23 @@ const prepareDynamics: PlaybackSetup = (result, time) => {
     }
     const tracks = new Map<Track, TrackRamps>();
     for (const item of result.attachments) {
+        if (!(item instanceof DynAttachment)) continue;
+        const [from, to] = item.endPoints;
         // 倚音序列等局部时间轴上的渐变会投影到同一宿主时刻，只绘制
-        if (!(item instanceof DynAttachment) || item.fromHost.rootHost.t.equals(item.toHost.rootHost.t)) continue;
-        const lane = tracks.get(item.track);
+        if (from.rootHost.t.equals(to.rootHost.t)) continue;
+        const lane = tracks.get(from.track);
         if (lane) lane.ramps.push(item);
-        else tracks.set(item.track, { ramps: [item] });
+        else tracks.set(from.track, { ramps: [item] });
     }
 
     // 同刻的最后一个成员确定初值，往前遇到的第一个固定记号作为下一组的目标
-    for (const { ramps } of tracks.values()) ramps.sort((a, b) => a.fromHost.t.compare(b.fromHost.t));
+    for (const { ramps } of tracks.values()) ramps.sort((a, b) => a.endPoints[0].t.compare(b.endPoints[0].t));
     for (let i = result.timeOrder.length - 1; i >= 0; i--) {
         const node = result.timeOrder[i];
         const { track, t } = node.rootHost;
         const lane = tracks.get(track);
         if (!lane?.ramps.length) continue;
-        if (lane.ramps.at(-1)!.fromHost.t.equals(t)) {
+        if (lane.ramps.at(-1)!.endPoints[0].t.equals(t)) {
             lane.group ??= rampGroup();
             time.edit(node, lane.group.schedule(t, lane.ramps));
         }
@@ -129,19 +133,27 @@ export class DynNode extends ASTFunctionNode {
 ~~~
 端点须位于同一音轨、不同时间。力度增量沿区间线性变化，终点后保持。本例从 \`a\` 到 \`b\` 渐强，终点增加 24 的力度。
 
+楔形默认在下方，\`side=up\` 改放上方。\`left\`、\`right\` 调整首尾的绘制与避让范围，不改变播放区间。
+
 同轨的渐变可以叠加。中途写入力度记号会结束此前的所有渐变和保持值。起点之后的第一个力度记号恰在终点时，以该记号为目标，\`dv\` 只决定楔形方向。
 
 渐变从起点处本轨的力度出发，休止期间也随时间推进。端点也可标在增时线上，延续的音符保持起音时的力度。`,
         args: [
-            { name: "from", description: "渐变起点的标签", type: "label" as const, default: null },
-            { name: "to", description: "渐变终点的标签", type: "label" as const, default: null },
-            { name: "dv", description: "力度变化量，正数渐强，负数渐弱", type: "number" as const, default: null },
+            { name: "from", description: "渐变起点的标签", type: "label", default: null },
+            { name: "to", description: "渐变终点的标签", type: "label", default: null },
+            { name: "dv", description: "力度变化量，正数渐强，负数渐弱", type: "number", default: null },
+            { name: "side", description: "楔形位置，down 下方，up 上方", type: "string", default: "down" },
+            { name: "left", description: "左端缩进，负值向左延长", type: "length", default: { px: 0, em: 0 } },
+            { name: "right", description: "右端缩进，负值向右延长", type: "length", default: { px: 0, em: 0 } },
         ],
     };
 
     readonly from: ASTFunctionNode;
     readonly to: ASTFunctionNode;
     readonly dv: number;
+    readonly side: "up" | "down";
+    readonly left: number;
+    readonly right: number;
     readonly size: number;
 
     override loweringEnter(ctx: LoweringContext, track: Track) {
@@ -156,41 +168,46 @@ export class DynNode extends ASTFunctionNode {
         }
         // 此时的先后已可信（插入偏移只推后后续列）；同刻端点留到时间固化后再判断
         const order = from.t.compare(to.t);
-        const attachment = order > 0 ? new DynAttachment(this, track, to, from) : new DynAttachment(this, track, from, to);
-        ctx.addAttachment(attachment);
-        if (order === 0) ctx.deferFinalize(() => attachment.orient());
+        const ends: [TemporalNodeBase, TemporalNodeBase] = order > 0 ? [to, from] : [from, to];
+        ctx.addAttachment(new DynAttachment(this, track.scale, ends));
+        if (order === 0) ctx.deferFinalize(() => {
+            const cmp = from.rootHost.t.compare(to.rootHost.t);
+            if (cmp === 0) throw new ErrorDiagnostic("E_DYN_ZERO_SPAN", "@dyn 的两个端点必须位于不同时间", this.sourceSpan);
+            if (cmp > 0) ends.reverse();
+        });
         return [];
     }
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, inputDv] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number];
-        let dv = inputDv;
+        const [from, to, dv, side, left, right] = this.getArgValue(args, ctx) as [
+            ASTFunctionNode, ASTFunctionNode, number, string, LengthValue, LengthValue,
+        ];
         if (!Number.isFinite(dv) || dv === 0) {
-            throw new ErrorDiagnostic(
-                "E_DYN_INVALID_DELTA",
-                "@dyn 的 dv 必须是非零有限数",
-                span,
-            );
+            throw new ErrorDiagnostic("E_DYN_INVALID_DELTA", "@dyn 的 dv 必须是非零有限数", span);
         }
-        dv = Math.max(-127, Math.min(127, dv));
-        if (dv !== inputDv) {
+        this.dv = Math.max(-127, Math.min(127, dv));
+        if (this.dv !== dv) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_DYN_DELTA_CLAMPED",
                 "@dyn 的 dv 必须在 -127 到 127 之间，已被限制为 {dv}",
-                span,
-                { dv },
+                span, { dv: this.dv },
             ));
+        }
+        if (side !== "up" && side !== "down") {
+            throw new ErrorDiagnostic("E_DYN_SIDE", "@dyn 的 side 必须是 up 或 down", span);
         }
         this.from = from;
         this.to = to;
-        this.dv = dv;
+        this.side = side;
+        this.left = ctx.length2px(left);
+        this.right = ctx.length2px(right);
         this.size = ctx.variables.fontsize;
     }
 
     override toString(source: string) {
         const name = (node: ASTFunctionNode) => node.label ?? node.toString(source);
-        return `@dyn(${name(this.from)}, ${name(this.to)}, ${this.dv})`;
+        return `@dyn(${name(this.from)}, ${name(this.to)}, ${this.dv}, side=${this.side}, left=${this.left}px, right=${this.right}px)`;
     }
 }
 
@@ -202,97 +219,84 @@ class DynAttachment implements LayoutAttachment {
     readonly playbackSetup = prepareDynamics;
 
     constructor(
-        private readonly ast: DynNode,
-        private readonly sourceTrack: Track,
-        public fromHost: TemporalNodeBase,
-        public toHost: TemporalNodeBase,
+        readonly ast: DynNode,
+        private readonly scale: number,
+        readonly endPoints: LayoutRange,
     ) {}
 
-    /** lowering 时两端同刻，方向要等时间固化后才能确定 */
-    orient() {
-        const cmp = this.fromHost.rootHost.t.compare(this.toHost.rootHost.t);
-        if (cmp === 0) {
-            throw new ErrorDiagnostic("E_DYN_ZERO_SPAN", "@dyn 的两个端点必须位于不同时间", this.sourceSpan);
-        }
-        if (cmp > 0) [this.fromHost, this.toHost] = [this.toHost, this.fromHost];
-    }
-
     get sourceSpan() { return this.ast.sourceSpan; }
-    get endPoints() { return [this.fromHost, this.toHost] as const; }
-    get dv() { return this.ast.dv; }
-    get track() { return this.fromHost.track; }
 
-
-    /** 本段在谱面行 line 上的横向范围；行首段允许左边超出一点 */
-    private rangeOf(context: AttachmentLayoutContext, line: number, size: number) {
-        const to = line === context.lineOf(this.toHost) ? context.hostOf(this.toHost).box : undefined;
-        const span = context.lineSpan(line, this.track);
+    /** 只缩进首尾端点，续行仍从行首稍左处开始 */
+    private rangeOf({ lineOf, hostOf, lineSpan }: AttachmentLayoutContext, line: number) {
+        const { ast, scale } = this;
+        const [fromHost, toHost] = this.endPoints;
+        const from = line === lineOf(fromHost) ? hostOf(fromHost).box : undefined;
+        const to = line === lineOf(toHost) ? hostOf(toHost).box : undefined;
+        const span = from && to ? undefined : lineSpan(line, fromHost.track);
         return {
-            startX: line === context.lineOf(this.fromHost) ? context.hostOf(this.fromHost).box.x : span.left - size / 4,
-            endX: to ? to.x + to.w : span.right,
+            startX: from ? from.x + ast.left * scale : span!.left - ast.size * scale / 4,
+            endX: to ? to.x + to.w - ast.right * scale : span!.right,
         };
     }
 
-    /**
-     * 开口按各行的横向长度连续变化：按布局位置一次算出各段在全长上的起止比例与字号，后置平移只移动各段自己的端点
-     * 只画本轨所在行在范围内有主体的谱面行，字号取这些主体中最大的
-     */
+    /** 跨行只画本轨所在行有内容的段，合并的声部共用一行 */
+    private hasContent({ lines, lineOf, rowOf }: AttachmentLayoutContext, line: number) {
+        const view = lines[line];
+        const row = rowOf(this.endPoints[0].track, line);
+        const { start, end } = resolveRange(view, lineOf, this.endPoints);
+        for (let i = start; i <= end; i++) {
+            if (view.columns[i].some(host => rowOf(host.node.track, line) === row)) return true;
+        }
+        return false;
+    }
+
+    /** 按缩进后的布局长度分配各行开口，后置平移只移动各段自己的端点 */
     private progress(context: AttachmentLayoutContext) {
         return context.scratch(this, () => {
-            const fromLine = context.lineOf(this.fromHost);
-            const toLine = context.lineOf(this.toHost);
-            const lines: number[] = [];
-            let size = this.ast.size * this.sourceTrack.scale;
-            for (let at = fromLine; at <= toLine; at++) {
-                const view = context.lines[at];
-                const row = context.rowOf(this.track, at);
-                const { start, end } = resolveRange(view, context.lineOf, this.endPoints);
-                let empty = true;
-                for (let column = start; column <= end; column++) {
-                    for (const host of view.columns[column]) {
-                        if (context.rowOf(host.node.track, at) !== row) continue;
-                        empty = false;
-                        size = Math.max(size, sizeOf(host.node));
-                    }
-                }
-                if (!empty) lines.push(at);
+            const [from, to] = this.endPoints;
+            const fromLine = context.lineOf(from);
+            const toLine = context.lineOf(to);
+            const segments = new Map<number, readonly [start: number, end: number]>();
+            let total = 0;
+            for (let line = fromLine; line <= toLine; line++) {
+                if (!this.hasContent(context, line)) continue;
+                const { startX, endX } = this.rangeOf(context, line);
+                const width = endX - startX;
+                if (width <= 0) continue;
+                segments.set(line, [total, total + width]);
+                total += width;
             }
-            const widths = lines.map(line => {
-                const { startX, endX } = this.rangeOf(context, line, size);
-                return Math.abs(endX - startX);
-            });
-            const total = widths.reduce((sum, width) => sum + width, 0);
-            const ratios = new Map<number, readonly [start: number, end: number]>();
-            let covered = 0;
-            lines.forEach((line, index) => {
-                if (widths[index]) ratios.set(line, [covered / total, (covered += widths[index]) / total]);
-            });
-            return { size, ratios };
+            return { segments, total };
         });
     }
 
     createGeometry(context: AttachmentLayoutContext) {
-        const { size, ratios } = this.progress(context);
-        const ratio = ratios.get(context.line);
-        if (!ratio) return { regions: [], paint() {} };
-        const { startX, endX } = this.rangeOf(context, context.line, size);
-        const strokeWidth = Math.max(0.75, size * 0.035);
+        const { segments, total } = this.progress(context);
+        const segment = segments.get(context.line);
+        if (!segment) return { regions: [], paint() {} };
+        const { startX, endX } = this.rangeOf(context, context.line);
+        const size = this.ast.size * this.scale;
+        const strokeWidth = Math.max(1, size * 0.06);
         const halfStroke = strokeWidth / 2;
-        const aperture = size * 0.4;    // 最终开口高度
-        const [startOpen, endOpen] = ratio.map(at => aperture * (this.dv > 0 ? at : 1 - at));
-        const hostTop = context.getRangeExtents(this.endPoints, this.track)?.top ?? context.getVisualAxis(this.track);
-        const lineY = hostTop - size * 0.62;
+        const halfOpen = size * 0.45 / 2;
+        const [startOpen, endOpen] = segment.map(at => halfOpen * (this.ast.dv > 0 ? at : total - at) / total);
+        const reach = Math.max(startOpen, endOpen);
+        const left = Math.min(startX, endX) - halfStroke;
+        const right = Math.max(startX, endX) + halfStroke;
+        const { track } = this.endPoints[0];
+        const extent = context.getRangeExtents({ left, right }, track);
+        // 缩进后可能只覆盖两个音符之间的空白
+        const axis = context.getVisualAxis(track);
+        const offset = size * 0.1 + (halfOpen + halfStroke);
+        const lineY = this.ast.side === "up"
+            ? Math.min(axis - size / 2, extent?.top ?? axis) - offset
+            : Math.max(axis + size / 2, extent?.bottom ?? axis) + offset;
         return {
-            regions: [{
-                x: Math.min(startX, endX) - halfStroke,
-                y: lineY - Math.max(startOpen, endOpen) / 2 - halfStroke,
-                w: Math.abs(endX - startX) + strokeWidth,
-                h: Math.max(startOpen, endOpen) + strokeWidth,
-            }],
+            regions: [{ x: left, y: lineY - reach - halfStroke, w: right - left, h: reach * 2 + strokeWidth }],
             paint(painter: Painter) {
                 const style = { stroke: "#000", strokeWidth };
-                painter.drawLine(startX, lineY - startOpen / 2, endX, lineY - endOpen / 2, style);
-                painter.drawLine(startX, lineY + startOpen / 2, endX, lineY + endOpen / 2, style);
+                painter.drawLine(startX, lineY - startOpen, endX, lineY - endOpen, style);
+                painter.drawLine(startX, lineY + startOpen, endX, lineY + endOpen, style);
             },
         };
     }

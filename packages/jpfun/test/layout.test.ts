@@ -239,7 +239,7 @@ test("派生几何跟随它读到的内容：平移只施加一次，括线包�
             - firstRegion(layout, "dyn").y;
     };
     const stack = "@stack({1@a 2@c},{3 4@b})";
-    assertNear(gap(`${stack} @tie(a,b) @dyn(a,c,10)`), gap(`${stack} @adjust(@tie(a,b),dy=-18px) @dyn(a,c,10)`),
+    assertNear(gap(`${stack} @tie(a,b) @dyn(a,c,10,side=up)`), gap(`${stack} @adjust(@tie(a,b),dy=-18px) @dyn(a,c,10,side=up)`),
         "the hairpin keeps its place regardless of the cross-row tie's offset");
 });
 
@@ -248,7 +248,7 @@ test("房子、八度号与力度只避让先写的连音线", () => {
     for (const [notes, mark] of [
         ["| 1@x 2@y", house],
         ["| @adjust(1@x,dx=1px) 2@y", "@ottava(x,y,1)"],
-        ["| 1@x 2@y", "@dyn(x,y,24)"],
+        ["| 1@x 2@y", "@dyn(x,y,24,side=up)"],
         ["@down(1@x,3) @down(2@y,4)", house],
         ["@down(@slide(1@x),3) 2@y 4", house],
         ["@grace(1,2@x) @grace(3,4@y)", house],
@@ -268,7 +268,7 @@ test("房子、八度号与力度只避让先写的连音线", () => {
 });
 
 test("正文和倚音里的力度逐条避让，独立的倚音块各自计算占用", () => {
-    const notes = "2@a 3@b @tie(a,b) @dyn(a,b,24) @dyn(a,b,24)";
+    const notes = "2@a 3@b @tie(a,b) @dyn(a,b,24,side=up) @dyn(a,b,24,side=up)";
     const group = `@grace(1,{${notes}})`;
     for (const source of [notes, group]) {
         const [tie, first, second] = layoutOf(source).attachments.map(a => a.regions[0]);
@@ -279,7 +279,7 @@ test("正文和倚音里的力度逐条避让，独立的倚音块各自计算�
 });
 
 test("document ranges across a multi-voice grace avoid every voice", () => {
-    const source = "1@a {3 & 5}>2 4@b @dyn(a,b,24)";
+    const source = "1@a {3 & 5}>2 4@b @dyn(a,b,24,side=up)";
     const layout = layoutOf(source);
     const grace = layout.hosts.find(({ node }) => node instanceof GraceTemporal)?.node;
     const hairpin = layout.attachments.find(attachment => attachment.sourceSpan?.start === source.indexOf("@dyn"));
