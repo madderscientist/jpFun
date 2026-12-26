@@ -1,7 +1,8 @@
-import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
+import { type Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import { resolveVisualEndpoints } from "../../lowering/search.js";
 import type { Track } from "../../lowering/track.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { Clock, PlaybackSetup, PlaybackState } from "../../playback/types.js";
@@ -65,16 +66,10 @@ export class TempoCurveNode extends ASTFunctionNode {
     }
 
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
-        const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!from?.visual || !to?.visual) {
-            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint(this.callName, this.sourceSpan));
-            return [];
-        }
-        if (from.track !== to.track) {
-            throw new ErrorDiagnostic("E_TEMPO_CURVE_CROSS_TRACK", "@tempoCurve 的两个端点必须位于同一音轨", this.sourceSpan);
-        }
-        const endPoints: [TemporalNodeBase, TemporalNodeBase] = [from, to];
+        const endPoints = resolveVisualEndpoints(ctx, this);
+        if (!endPoints) return [];
+        const [from, to] = endPoints;
+        if (from.track !== to.track) throw new ErrorDiagnostic("E_TEMPO_CURVE_CROSS_TRACK", "@tempoCurve 的两个端点必须位于同一音轨", this.sourceSpan);
         const playbackSetup: PlaybackSetup = (_, time) => {
             const deltas = this.deltas.length ? this.deltas : [defaultDelta(this.text)];
             if (deltas.some(delta => delta !== 0)) {

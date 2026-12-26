@@ -2,6 +2,7 @@ import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContex
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { deSugarTieAtom } from "./sugar.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import { endpointLabels } from "../../lowering/search.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 import { pathBounds } from "../../layout/path.js";
 import { getLayoutBounds, reserveHost } from "../../layout/host.js";
@@ -91,7 +92,7 @@ export class TieNode extends ASTFunctionNode {
 
     static override deSugarAtom = deSugarTieAtom;
 
-    endPoints: ASTFunctionNode[] = [];
+    endPoints: ASTFunctionNode[];
     readonly height: number;
     readonly level: number;
 
@@ -99,14 +100,7 @@ export class TieNode extends ASTFunctionNode {
         super(sourceSpan, parent);
         // 命名选项统一解析默认值，位置参数仍全部作为端点
         [this.height, this.level] = resolveTieOptions(args, ctx, sourceSpan);
-        for (const [key, value] of args) {
-            if (typeof key === "number") this.endPoints.push(value as ASTFunctionNode);
-        }
-        // 数目不足，则找最近的；用 unshift 而不是按下标赋值，否则空洞会让 length 虚高、骗过下面的校验
-        for (let k = ctx.labelableNodes.length - 1; this.endPoints.length < 2 && k >= 0; k--) {
-            const candidate = ctx.labelableNodes[k];
-            if (candidate && !this.endPoints.includes(candidate)) this.endPoints.unshift(candidate);
-        }
+        this.endPoints = endpointLabels(args, ctx.labelableNodes);
         if (this.endPoints.length < 2) {
             throw new ErrorDiagnostic("E_NOT_ENOUGH_ARGS", "@{fn} 连音线需要至少两个端点", sourceSpan, { fn: "tie" });
         }

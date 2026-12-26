@@ -1,15 +1,14 @@
-import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
+import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { Fraction } from "../../fraction.js";
 import { resolveRange } from "../../layout/range.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutRange } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
-import { boundaryIndex } from "../../lowering/search.js";
+import { boundaryIndex, resolveVisualEndpoints } from "../../lowering/search.js";
 import type { Track } from "../../lowering/track.js";
 import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import type { Painter } from "../../render/types.js";
 import { nextIndex } from "../../playback/timeline.js";
 import { dynamicMarkVelocity } from "../symbol/symbols/dynamics.js";
-import type { TemporalNodeBase } from "../temporal.js";
 import {
     ASTFunctionNode,
     type ASTFunctionClass, type FunctionDef,
@@ -157,18 +156,13 @@ export class DynNode extends ASTFunctionNode {
     readonly size: number;
 
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
-        const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!from?.visual || !to?.visual) {
-            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint(this.callName, this.sourceSpan));
-            return [];
-        }
-        if (from.track !== to.track) {
-            throw new ErrorDiagnostic("E_DYN_CROSS_TRACK", "@dyn 的两个端点必须位于同一音轨", this.sourceSpan);
-        }
+        const ends = resolveVisualEndpoints(ctx, this);
+        if (!ends) return [];
+        const [from, to] = ends;
+        if (from.track !== to.track) throw new ErrorDiagnostic("E_DYN_CROSS_TRACK", "@dyn 的两个端点必须位于同一音轨", this.sourceSpan);
         // 此时的先后已可信（插入偏移只推后后续列）；同刻端点留到时间固化后再判断
         const order = from.t.compare(to.t);
-        const ends: [TemporalNodeBase, TemporalNodeBase] = order > 0 ? [to, from] : [from, to];
+        if (order > 0) ends.reverse();
         ctx.addAttachment(new DynAttachment(this, track.scale, ends));
         if (order === 0) ctx.deferFinalize(() => {
             const cmp = from.rootHost.t.compare(to.rootHost.t);

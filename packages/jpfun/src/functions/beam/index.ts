@@ -2,6 +2,7 @@ import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeB
 import type { ParserContext } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import { endpointLabels } from "../../lowering/search.js";
 import type { TemporalNodeBase } from "../temporal.js";
 import { BeamLayoutAttachment } from "./layout.js";
 
@@ -19,37 +20,22 @@ export class BeamNode extends ASTFunctionNode {
         args: [],
     };
 
-    endPoints: ASTFunctionNode[] = [];
+    endPoints: ASTFunctionNode[];
 
     constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
-        for (const [key, value] of args) {
-            if (typeof key === "number") this.endPoints.push(value as ASTFunctionNode);
-        }
-
-        // 未显式给全时，回退到最近可标记对象，至少取两个。
-        let k = ctx.labelableNodes.length - 1;
-        while (this.endPoints.length < 2 && k >= 0) {
-            const candidate = ctx.labelableNodes[k--];
-            if (!candidate || this.endPoints.includes(candidate)) continue;
-            this.endPoints.unshift(candidate);
-        }
-
+        this.endPoints = endpointLabels(args, ctx.labelableNodes);
         if (this.endPoints.length < 2) {
             throw new ErrorDiagnostic("E_NOT_ENOUGH_ARGS", "@{fn} 至少需要两个端点", sourceSpan, { fn: "beam" });
         }
     }
 
-    /** 与 tie 一样，只注册不推进时间的关系排版对象 */
     override loweringEnter(ctx: LoweringContext) {
         const endPoints: TemporalNodeBase[] = [];
         for (const ast of this.endPoints) {
-            // 暂时只用最后一个；理应有且仅有一个
-            const temporal = ctx.getTemporalNodes(ast).at(-1)?.rootHost;
-            if (!temporal) continue;
-            endPoints.push(temporal);
+            const host = ctx.getTemporalNodes(ast).at(-1)?.rootHost;
+            if (host) endPoints.push(host);
         }
-
         if (endPoints.length < 2) {
             ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint("beam", this.sourceSpan));
             return [];

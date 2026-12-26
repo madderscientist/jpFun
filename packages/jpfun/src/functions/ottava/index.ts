@@ -1,8 +1,9 @@
-import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
+import { ErrorDiagnostic } from "../../diagnostic.js";
 import { unionLayoutBoxes } from "../../layout/host.js";
 import { reserveSpan } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, LayoutAttachment, LayoutContext, LayoutRegion, LineView } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
+import { resolveVisualEndpoints } from "../../lowering/search.js";
 import type { Track } from "../../lowering/track.js";
 import type { PlaybackSetup, PlaybackState } from "../../playback/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -51,29 +52,21 @@ export class OttavaNode extends ASTFunctionNode {
 
     constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
-        const [from, to, shift] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number];
-        if (!Number.isSafeInteger(shift) || shift === 0 || !Number.isSafeInteger(shift * 12)) {
+        [this.from, this.to, this.shift] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number];
+        if (!Number.isSafeInteger(this.shift) || this.shift === 0 || !Number.isSafeInteger(this.shift * 12)) {
             throw new ErrorDiagnostic("E_OTTAVA_INVALID_SHIFT", "@ottava 的 shift 必须为有效的非零整数", span);
         }
-        this.from = from;
-        this.to = to;
-        this.shift = shift;
         this.size = ctx.variables.fontsize;
         this.font = ctx.variables.numberfont;
     }
 
     override loweringEnter(ctx: LoweringContext, track: Track) {
-        const from = ctx.getTemporalNodes(this.from).at(0)?.rootHost;
-        const to = ctx.getTemporalNodes(this.to).at(-1)?.rootHost;
-        if (!from?.visual || !to?.visual) {
-            ctx.diagnostics.push(Diagnostic.warning.UnresolvedEndpoint(this.callName, this.sourceSpan));
-            return [];
-        }
-        if (from.track !== to.track) {
-            throw new ErrorDiagnostic("E_OTTAVA_CROSS_TRACK", "@ottava 的两个端点必须位于同一音轨", this.sourceSpan);
-        }
-        const reverse = (from.t.compare(to.t) || from.order - to.order) > 0;
-        ctx.addAttachment(new OttavaAttachment(this, track, reverse ? [to, from] : [from, to]));
+        const ends = resolveVisualEndpoints(ctx, this);
+        if (!ends) return [];
+        const [from, to] = ends;
+        if (from.track !== to.track) throw new ErrorDiagnostic("E_OTTAVA_CROSS_TRACK", "@ottava 的两个端点必须位于同一音轨", this.sourceSpan);
+        if ((from.t.compare(to.t) || from.order - to.order) > 0) ends.reverse();
+        ctx.addAttachment(new OttavaAttachment(this, track, ends));
         return [];
     }
 
