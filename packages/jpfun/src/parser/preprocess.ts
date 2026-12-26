@@ -2,9 +2,9 @@ import type { SourceSpan } from "./types.js";
 import { findClosingQuote } from "./parse-utils/string-utils.js";
 
 /**
- * 预处理核心模块（单次扫描）：
+ * 预处理核心模块（逐行扫描）：
  * 1. 构建 lineStarts（用于 offset -> 行列映射）
- * 2. 处理 `%` 行注释：仅在非字符串上下文触发，注释文本等长替换为空格；引号必须配对才算字符串
+ * 2. 字符串外的 `%` 到行末等长替换为空格，纯注释行连同换行一起替换
  * 3. 处理行尾连续反斜杠：
  *    - 设行尾连续 `\` 个数为 n；
  *    - 第 1/3/5... 个 `\` 替换为空格，第 2/4/6... 个保留；
@@ -70,102 +70,43 @@ export function preprocessSource(source: string): {
         replaceRanges.push(start, end);
     };
 
-    const pushTailBackslashMask = (runStart: number, runCount: number): void => {
-        if (runCount <= 0) return;
-        const runEnd = runStart + runCount;
-        for (let p = runStart; p < runEnd; p += 2) pushReplaceRange(p, p + 1);
-    };
-
-    /**
-     * 扫描状态说明：
-     * - quoteEnd：当前/上一个字符串的闭引号位置，前瞻失败后为 -1；`i <= quoteEnd` 即在字符串内，转义规则只由 findClosingQuote 决定
-     * - noPairedQuoteAfter：前瞻失败过，后文不再有可配对的引号
-     * - pendingCommentStart：>=0 表示已遇到 `%`，等待到行尾/EOF 收口注释
-     * - tailBackslashRunStart/tailBackslashRunCount：
-     *   当前行末尾候选连续 `\` 片段（允许后面跟空白），用于换行处一次性判定
-     */
-    let quoteEnd: number = -1;
-    let noPairedQuoteAfter: boolean = false;
-    let pendingCommentStart: number = -1;
-    let tailBackslashRunStart: number = -1;
-    let tailBackslashRunCount: number = 0;
-
-    const updateLineTailState = (index: number, ch: number): void => {
-        if (ch === CHAR_BACKSLASH) {
-            if (tailBackslashRunCount > 0 && tailBackslashRunStart + tailBackslashRunCount === index) tailBackslashRunCount++;
-            else {
-                tailBackslashRunStart = index;
-                tailBackslashRunCount = 1;
-            }
-            return;
-        }
-        tailBackslashRunStart = -1;
-        tailBackslashRunCount = 0;
-    };
-
+    let quoteEnd = -1;
+    let noPairedQuoteAfter = false;
     for (let i = 0; i < sourceLength;) {
-        const ch = source.charCodeAt(i);
-
-        // 换行是行内规则的结算点：先处理行尾 `\`，再收口注释，最后决定是否吃换行
-        if (ch === CHAR_CR || ch === CHAR_LF) {
-            const newlineWidth = ch === CHAR_CR && i + 1 < sourceLength && source.charCodeAt(i + 1) === CHAR_LF ? 2 : 1;
-            lineStarts.push(i + newlineWidth);
-
-            // 顺序必须保证区间起点递增：行尾反斜杠 < 注释 < 换行
-            const isOddBackslashRun = (tailBackslashRunCount & 1) === 1;
-            pushTailBackslashMask(tailBackslashRunStart, tailBackslashRunCount);
-            if (pendingCommentStart >= 0) {
-                pushReplaceRange(pendingCommentStart, i);
-                commentSpans.push({ start: pendingCommentStart, end: i });
-                pendingCommentStart = -1;
-            }
-            if (isOddBackslashRun) pushReplaceRange(i, i + newlineWidth);
-            else if (i > quoteEnd && newlineWidth === 2) pushReplaceRange(i, i + 1);
-
-            // 新行重置行内状态
-            tailBackslashRunStart = -1;
-            tailBackslashRunCount = 0;
-            i += newlineWidth;
-            continue;
-        }
-
-        // 字符串内不识别引号与注释，只参与行尾反斜杠判定；单独成快路径，字符串密集时比与下方合流快约 20%
-        if (i <= quoteEnd) {
-            if (!isNonLineWhitespace(ch)) updateLineTailState(i, ch);
-            i++;
-            continue;
-        }
-
-        if (ch === CHAR_QUOTE_DOUBLE) {
-            // 配对才算字符串，否则一个孤立引号会让后文的 `%` 全部失去注释语义
-            // 一次前瞻失败即证明剩余源码里没有可配对的引号，置位后不再前瞻，整体仍是 O(n)
-            if (!noPairedQuoteAfter) {
+        const lineStart = i;
+        let commentStart = -1;
+        for (; i < sourceLength; i++) {
+            const ch = source.charCodeAt(i);
+            if (ch === CHAR_CR || ch === CHAR_LF) break;
+            if (i <= quoteEnd || commentStart >= 0) continue;
+            if (ch === CHAR_PERCENT) {
+                commentStart = i;
+            } else if (ch === CHAR_QUOTE_DOUBLE && !noPairedQuoteAfter) {
+                // 只有配对的引号才能屏蔽 %，一次前瞻失败后，后文不再有可配对的引号
                 quoteEnd = findClosingQuote(source, i, sourceLength);
                 noPairedQuoteAfter = quoteEnd < 0;
             }
-        } else if (ch === CHAR_PERCENT) {
-            // `%` 到行尾是注释；直接跳到换行，减少无效判断
-            pendingCommentStart = i;
-            i++;
-            while (i < sourceLength) {
-                const c = source.charCodeAt(i);
-                if (c === CHAR_CR || c === CHAR_LF) break;
-                i++;
-            }
-            continue;
         }
 
-        if (!isNonLineWhitespace(ch)) updateLineTailState(i, ch);
-        i++;
-    }
+        // 从注释前或行尾回看，跳过空白后统计连续反斜杠
+        let contentEnd = commentStart >= 0 ? commentStart : i;
+        while (contentEnd > lineStart && isNonLineWhitespace(source.charCodeAt(contentEnd - 1))) contentEnd--;
+        let slashStart = contentEnd;
+        while (slashStart > lineStart && source.charCodeAt(slashStart - 1) === CHAR_BACKSLASH) slashStart--;
+        for (let p = slashStart; p < contentEnd; p += 2) pushReplaceRange(p, p + 1);
 
-    // EOF 边界：
-    // - 注释若未收口，收到文件末尾
-    // - 行尾连续 `\` 即使没有换行，也执行“隔位空格化”规则（无续行替换）
-    pushTailBackslashMask(tailBackslashRunStart, tailBackslashRunCount);
-    if (pendingCommentStart >= 0) {
-        pushReplaceRange(pendingCommentStart, sourceLength);
-        commentSpans.push({ start: pendingCommentStart, end: sourceLength });
+        if (commentStart >= 0) {
+            pushReplaceRange(commentStart, i);
+            commentSpans.push({ start: commentStart, end: i });
+        }
+        if (i === sourceLength) break;
+
+        const newlineWidth = source.charCodeAt(i) === CHAR_CR && source.charCodeAt(i + 1) === CHAR_LF ? 2 : 1;
+        const commentOnly = commentStart >= 0 && contentEnd === lineStart;
+        if (commentOnly || (contentEnd - slashStart) % 2 === 1) pushReplaceRange(i, i + newlineWidth);
+        else if (i > quoteEnd && newlineWidth === 2) pushReplaceRange(i, i + 1);
+        i += newlineWidth;
+        lineStarts.push(i);
     }
 
     // 无替换快路径：直接复用原字符串

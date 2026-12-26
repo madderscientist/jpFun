@@ -37,7 +37,7 @@ test("lowerScore 保留预处理偏移和解析诊断，并尊重替换的函数
     const source = "% comment\n@note(1)";
     const result = lowerScore(source, { functions: [] });
     deepStrictEqual(result.lineStarts, [0, 10]);
-    strictEqual(result.maskedSource, "         \n@note(1)");
+    strictEqual(result.maskedSource, `${" ".repeat(10)}@note(1)`);
     deepStrictEqual(result.ast.sourceSpan, { start: 0, end: source.length });
     deepStrictEqual(result.diagnostics.map(item => item.code), ["W_UNKNOWN_FUNCTION"]);
     strictEqual(result.diagnostics, result.lowering.diagnostics);
