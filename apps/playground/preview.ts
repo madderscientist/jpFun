@@ -8,7 +8,7 @@ import {
     type Rect,
 } from "jpfun";
 import type { SourceRange } from "./editor.js";
-import type { VisualHighlight } from "./visual-edit.js";
+import type { VisualHighlight } from "./visual/controller.js";
 import { createDropdown, downloadBlob, fileBaseName, requiredElement } from "./platform.js";
 import { createVirtualPages } from "./preview-pages.js";
 import {
@@ -41,7 +41,7 @@ interface PreviewControllerOptions {
     onSeekPlayback(scoreTime: number): void;
     isPlaybackActive(): boolean;
     isVisualEditActive?(): boolean;
-    onVisualClick?(navigation: PreviewNavigationMap, x: number, y: number, tolerance: number): void;
+    onVisualClick?(x: number, y: number, tolerance: number, page: number, extend: boolean): void;
 }
 
 const MIN_ZOOM = 0.25;
@@ -199,41 +199,49 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         clearVisualHighlights();
         if (!result || visualHighlights.length === 0) return;
         let firstElement: HTMLElement | null = null;
+        // 给数字盒两侧各留一个谱面像素，相邻叠层的边框各占自己的行
+        const padding = 2 * zoom;
 
         for (const item of visualHighlights) {
-            const { region, kind, badge } = item;
-            const resolved = resolvePageOverlay(pageIndexOf(region, true));
-            if (!resolved) continue;
-            const { pageRect, overlay } = resolved;
+            const { region, kind } = item;
+            const index = pageIndexOf(region, true);
+            const pageRect = pageBounds[index];
+            const overlay = host.children[index]?.querySelector<HTMLElement>(".preview-overlay");
+            if (!overlay || !pageRect) continue;
 
             const rawX = (region.x - pageRect.x) * zoom;
             const rawY = (region.y - pageRect.y) * zoom;
             const rawW = region.w * zoom;
             const rawH = region.h * zoom;
-            const padX = Math.max(2, Math.min(4, 3 * zoom));
-            const padY = Math.max(2, Math.min(4, 3 * zoom));
-            const width = Math.max(8 * zoom, rawW) + padX * 2;
-            const height = Math.max(12 * zoom, rawH) + padY * 2;
-            const left = rawX + rawW / 2 - width / 2;
-            const top = rawY + rawH / 2 - height / 2;
+            const handle = "activate" in item;
+            const width = kind === "continue" ? Math.max(14, rawW) : kind === "caret" ? 2 : Math.max(8 * zoom, rawW) + padding;
+            const height = kind === "continue" ? Math.max(14, rawH) : kind === "rail" ? 1 : Math.max(12 * zoom, rawH) + padding;
+            const left = rawX + (rawW - width) / 2;
+            const top = kind === "continue" && item.above
+                ? Math.max(0, rawY + rawH - height) : rawY + (rawH - height) / 2;
 
-            const box = document.createElement("span");
+            const box = document.createElement(handle ? "button" : "span");
             box.className = "preview-edit-box";
             box.dataset.kind = kind;
             box.style.left = `${left}px`;
             box.style.top = `${top}px`;
             box.style.width = `${width}px`;
             box.style.height = `${height}px`;
-            if (badge) {
-                const tag = document.createElement("span");
-                tag.className = "preview-edit-badge";
-                tag.textContent = badge;
-                box.append(tag);
-            }
+            if (width < 10 && (kind === "selected" || kind === "empty" || kind === "picked")) box.style.borderWidth = "1px";
+            if (handle) {
+                box.tabIndex = -1;
+                box.textContent = kind === "empty" ? "+" : item.icon;
+                box.title = kind === "empty" ? "填写" : item.title;
+                if (kind === "empty") box.style.fontSize = `${Math.min(14, width)}px`;
+                if (kind === "empty" && item.active) box.setAttribute("aria-current", "true");
+                box.setAttribute("aria-label", box.title);
+                box.onclick = event => {
+                    event.stopPropagation();
+                    item.activate();
+                };
+            } else if (kind === "picked") box.dataset.order = String(item.order);
             overlay.append(box);
-            if (!firstElement) {
-                firstElement = box;
-            }
+            firstElement ??= box;
         }
 
         if (reveal && firstElement) {
@@ -583,8 +591,7 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
         const pageIndex = [...host.children].indexOf(page);
         const bounds = pageBounds[pageIndex];
         const surface = page.querySelector<SVGSVGElement | HTMLCanvasElement>(":scope > svg, :scope > canvas");
-        const currentNavigation = getNavigation();
-        if (!bounds || !surface || !currentNavigation) return;
+        if (!bounds || !surface) return;
         const surfaceBounds = surfaceContentBounds(surface);
         const x = bounds.x + (event.clientX - surfaceBounds.left) / surfaceBounds.width * bounds.w;
         const y = bounds.y + (event.clientY - surfaceBounds.top) / surfaceBounds.height * bounds.h;
@@ -592,18 +599,20 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
             bounds.w / surfaceBounds.width,
             bounds.h / surfaceBounds.height,
         );
+        if (options.isVisualEditActive?.()) {
+            clearPendingSourceClick();
+            event.preventDefault();
+            options.onVisualClick?.(x, y, tolerance, pageIndex, event.shiftKey);
+            return;
+        }
+        const currentNavigation = getNavigation();
+        if (!currentNavigation) return;
         if (options.isPlaybackActive()) {
             clearPendingSourceClick();
             const scoreTime = playbackTimeAt(currentNavigation, x, y, tolerance);
             if (scoreTime === null) return;
             event.preventDefault();
             options.onSeekPlayback(scoreTime);
-            return;
-        }
-        if (options.isVisualEditActive?.()) {
-            clearPendingSourceClick();
-            event.preventDefault();
-            options.onVisualClick?.(currentNavigation, x, y, tolerance);
             return;
         }
         const hit = previewHitAt(currentNavigation, x, y, tolerance);
@@ -627,6 +636,7 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
             result = compiled;
             recordedPages = recordLayoutPages(compiled.layout);
             pageBounds = recordedPages.map(page => page.bounds);
+            visualHighlights = [];
             navigation = null;
             navigationStale = false;
             virtualPages.reset(pageBounds, zoom);
@@ -634,7 +644,6 @@ export function createPreviewController(options: PreviewControllerOptions): Prev
             playbackRegionKey = "";
             if (fitToWidth) fitWidth();
             renderPlaybackCursor(false);
-            renderVisualHighlights(false);
         },
         showError(message) {
             invalidateNavigation();

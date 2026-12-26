@@ -2,7 +2,7 @@
  * AST 父链分析、谱面目标索引与空间命中解析
  *
  * 将一次 CompileScoreResult 的 lowering/layout 产物整理为按源码顺序排列的可编辑流目标（`streamTargets`）、
- * 多音关系附件目标（`relationTargets`）以及带小节拍数进度感知的 `[+]` 插入槽（`ScoreInsertSlot`）。
+ * 多音关系附件目标（`relationTargets`）以及带小节拍数进度感知的插入槽（`ScoreInsertSlot`）
  */
 import {
     MERGE_KEY_ANCHOR,
@@ -12,19 +12,28 @@ import {
     type ASTNodeBase,
     ASTTextNode,
     BarNode,
+    BeamNode,
     DivNode,
+    DynNode,
     Fraction,
+    GlissNode,
     GraceNode,
     KeyNode,
     MeterNode,
     NoteNode,
+    OttavaNode,
     RestNode,
     SymbolNode,
+    TempoCurveNode,
     TempoNode,
+    TieNode,
+    VoiceNameTemporal,
+    VoltaNode,
     getLayoutBounds,
     isLayoutAttachment,
     isPageStart,
     DEFAULT_PAGE_CONFIG,
+    readBrace,
     readCall,
     type CompileScoreResult,
     type Rect,
@@ -139,13 +148,16 @@ function collectLabelNodes(root: ASTNodeBase, map = new Map<ASTNodeBase, ASTLabe
     return map;
 }
 
-export function isDescendantOrSelf(node: ASTNodeBase, ancestor: ASTNodeBase): boolean {
+export function isDescendantOrSelf(node: ASTNodeBase, ancestor: ASTNodeBase | SourceSpan): boolean {
+    if (!("sourceSpan" in ancestor)) {
+        return node.sourceSpan.start >= ancestor.start && node.sourceSpan.end <= ancestor.end;
+    }
     for (let cur: ASTNodeBase | null = node; cur; cur = cur.parent) if (cur === ancestor) return true;
     return false;
 }
 
 /** 收集整棵 AST 中所有绑定目标位于 `deletedRoot` 子树（含自身）内的 `ASTLabelNode` */
-export function collectDeletedLabels(root: ASTNodeBase, deletedRoot: ASTNodeBase, out: ASTLabelNode[] = []): ASTLabelNode[] {
+export function collectDeletedLabels(root: ASTNodeBase, deletedRoot: ASTNodeBase | SourceSpan, out: ASTLabelNode[] = []): ASTLabelNode[] {
     if (root instanceof ASTLabelNode && isDescendantOrSelf(root.target, deletedRoot)) out.push(root);
     for (const child of root.children ?? []) collectDeletedLabels(child, deletedRoot, out);
     return out;
@@ -183,7 +195,7 @@ function resolveNoteAst(
     isGrace: boolean,
     labelNodesByTarget: ReadonlyMap<ASTNodeBase, ASTLabelNode>,
 ) {
-    const noteAst = temporal.ast as unknown as ASTFunctionNode;
+    const noteAst = temporal.ast;
     const stemAst = climbSingleWrappers(noteAst);
     let outerAst = stemAst;
     let foldAst: ASTFunctionNode | undefined;
@@ -228,6 +240,16 @@ function resolveNoteAst(
         symbols,
         rhythm: { div, dot },
     };
+}
+
+/** 按调用参数顺序读取关系端点，供回填和自动断行共用 */
+export function endpointsOf(rel: ASTFunctionNode): readonly ASTFunctionNode[] {
+    if (rel instanceof TieNode || rel instanceof BeamNode) return rel.endPoints;
+    if (rel instanceof VoltaNode) return rel.open ? [rel.from, rel.to, rel.open] : [rel.from, rel.to];
+    if (rel instanceof GlissNode || rel instanceof DynNode || rel instanceof OttavaNode || rel instanceof TempoCurveNode) {
+        return [rel.from, rel.to];
+    }
+    return [];
 }
 
 export interface ParenTieEntry { open: SourceSpan; close: SourceSpan; first: TemporalNodeBase; last: TemporalNodeBase }
@@ -313,7 +335,7 @@ function findBreaksBetween(compiled: CompileScoreResult, fromOffset: number, toO
 }
 
 /**
- * 根据前驱元素区域与换行次数，计算 `[+]` 插入槽在谱面页面坐标系中的矩形框；
+ * 根据前驱元素区域与换行次数，计算插入槽在谱面页面坐标系中的矩形框
  * 换行后若已知新行首元素区域 `lineRegion`，直接对齐到该行（可能已翻到下一页），否则按行距估算
  */
 function computeInsertSlotGeometry(compiled: CompileScoreResult, afterRegion: Rect | null, breaks: ReturnType<typeof findBreaksBetween>, lineRegion?: Rect): Rect {
@@ -340,11 +362,11 @@ function computeInsertSlotGeometry(compiled: CompileScoreResult, afterRegion: Re
 }
 
 /** 扫描 `offset` 之前的谱面时间列，计算该插入点生效的拍号以及前驱元素所在音轨当前小节已消耗/剩余拍数 */
-function computeMeterStateAtOffset(compiled: CompileScoreResult, offset: number, after?: ScoreStreamTarget | null) {
+function computeMeterStateAtOffset(compiled: CompileScoreResult, offset: number, trackIndex = 0) {
     let activeMeter: ActiveMeterInfo | null = null;
     const measureUsed = new Fraction(0, 1);
     const countedHosts = new Set<TemporalNodeBase>();
-    const mainTrack = compiled.lowering.tracks[after?.trackIndex ?? 0] ?? compiled.lowering.rootTrack;
+    const mainTrack = compiled.lowering.tracks[trackIndex] ?? compiled.lowering.rootTrack;
 
     for (const column of compiled.lowering.columns) {
         if (Math.min(...column.map(n => n.ast.sourceSpan.start)) >= offset) break;
@@ -385,6 +407,16 @@ export function insertSlotAfter(
     afterSpan?: SourceSpan | null,
 ): ScoreInsertSlot {
     if (!afterSpan) return index.defaultInsertSlot;
+    // 新声部的空内容没有前驱音符，插入框跟随本声部的名称和连谱号
+    if (afterSpan.start === afterSpan.end) {
+        const voice = compiled.layout.hosts.find(({ node }) => node instanceof VoiceNameTemporal
+            && node.ast.content.sourceSpan.start + 1 === afterSpan.start);
+        if (voice) return {
+            insertAt: afterSpan.start, afterSpan,
+            region: computeInsertSlotGeometry(compiled, voice.box, { count: 0, gap: 0, lastSpan: null, pageLine: undefined }),
+            ...computeMeterStateAtOffset(compiled, afterSpan.start, compiled.lowering.tracks.indexOf(voice.node.track)),
+        };
+    }
     const matched = index.streamTargets.find(t =>
         (t.span.start === afterSpan.start && t.span.end === afterSpan.end)
         || (t.unitSpan.start === afterSpan.start && t.unitSpan.end === afterSpan.end)
@@ -406,7 +438,20 @@ export function insertSlotAfter(
             insertAt: clamped,
             afterSpan,
             region: computeInsertSlotGeometry(compiled, prev ? prev.region : null, breaks),
-            ...computeMeterStateAtOffset(compiled, clamped, prev),
+            ...computeMeterStateAtOffset(compiled, clamped, prev?.trackIndex),
+        };
+    }
+    // 按最近的倚音分支定位，单音组也要停在右括号内，不能跳到主轨的下一行
+    for (let node: ASTNodeBase = matched.ast; node.parent; node = node.parent) {
+        if (!(node.parent instanceof GraceNode) || node.parent.grace !== node) continue;
+        const graceSpan = node.sourceSpan;
+        const { start, end } = graceSpan;
+        const braced = source[start] === "{" && readBrace(compiled.maskedSource, start, end) === end - 1;
+        const insertAt = node instanceof GraceNode ? end : Math.min(matched.postGroupInsertEnd, braced ? end - 1 : end);
+        return {
+            insertAt, afterSpan: matched.span, graceSpan,
+            region: computeInsertSlotGeometry(compiled, matched.region, { count: 0, gap: 0, lastSpan: null, pageLine: undefined }),
+            ...computeMeterStateAtOffset(compiled, insertAt, matched.trackIndex),
         };
     }
     const nextStream = index.streamTargets.find(t => t.span.start >= matched.postGroupInsertEnd);
@@ -416,7 +461,7 @@ export function insertSlotAfter(
         insertAt,
         afterSpan: breaks.lastSpan ?? matched.span,
         region: computeInsertSlotGeometry(compiled, matched.region, breaks, nextStream?.region),
-        ...computeMeterStateAtOffset(compiled, insertAt, matched),
+        ...computeMeterStateAtOffset(compiled, insertAt, matched.trackIndex),
     };
 }
 
@@ -426,20 +471,18 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
 
     const STREAM_KINDS = new Set(["note", "dash", "bar", "meter", "key", "tempo", "rest"]);
     const rawTemporals = [...visuals]
-        .filter(v => v.ast instanceof ASTFunctionNode && STREAM_KINDS.has(v.ast.callName))
+        .filter((v): v is TemporalNodeBase & { ast: ASTFunctionNode } => v.ast instanceof ASTFunctionNode && STREAM_KINDS.has(v.ast.callName))
         .sort((a, b) => a.ast.sourceSpan.start - b.ast.sourceSpan.start || a.order - b.order);
 
-    const ctxByAst = new Map<ASTNodeBase, AncestorContext>();
-    for (const v of rawTemporals) {
-        if (!ctxByAst.has(v.ast)) ctxByAst.set(v.ast, analyzeAncestors(v.ast, astToTemporal));
+    const streams = new Map<ASTFunctionNode, { temporal: TemporalNodeBase; anc: AncestorContext }>();
+    const rawNonHeaderSpans: SourceSpan[] = [];
+    for (const temporal of rawTemporals) {
+        const { ast } = temporal;
+        if (streams.has(ast)) continue;
+        const anc = analyzeAncestors(ast, astToTemporal);
+        streams.set(ast, { temporal, anc });
+        if (!anc.inHeader && !anc.graceBranchParent) rawNonHeaderSpans.push(ast.sourceSpan);
     }
-
-    const rawNonHeaderSpans = rawTemporals
-        .filter(v => {
-            const c = ctxByAst.get(v.ast)!;
-            return !c.inHeader && !c.graceBranchParent;
-        })
-        .map(v => v.ast.sourceSpan);
 
     const labelNodesByTarget = collectLabelNodes(compiled.ast);
     const endPointsBySpan = new Map<string, readonly TemporalNodeBase[]>();
@@ -452,24 +495,18 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         if (spans) parenTies.push({ open: spans[0], close: spans[1], first: att.endPoints[0], last: att.endPoints.at(-1)! });
     }
     const streamTargets: ScoreStreamTarget[] = [];
-    const seenAst = new Set<ASTNodeBase>();
-
-    for (const temporal of rawTemporals) {
-        const ast = temporal.ast as unknown as ASTFunctionNode;
-        if (seenAst.has(ast)) continue;
-        seenAst.add(ast);
-        const callName = ast.callName;
-        const anc = ctxByAst.get(ast)!;
+    for (const [ast, { temporal, anc }] of streams) {
+        const resolved = ast.callName === "note" || ast.callName === "dash"
+            ? resolveNoteAst(source, temporal, !!anc.graceBranchParent, labelNodesByTarget) : undefined;
+        const unitSpan = resolved?.unitSpan ?? { ...ast.sourceSpan };
+        const labelNode = resolved ? resolved.labelNode : labelNodesByTarget.get(ast);
         const base: BaseEditTarget & { readonly ast: ASTFunctionNode } = {
             ast,
-            span: { ...ast.sourceSpan },
-            unitSpan: { ...ast.sourceSpan },
-            postGroupInsertEnd: anc.inHeader || anc.graceBranchParent
-                ? ast.sourceSpan.end
-                : resolvePostGroupInsertOffset(
-                    ast, ast.sourceSpan.end, rawNonHeaderSpans, compiled.maskedSource, parenTies,
-                    labelNodesByTarget.get(ast)?.sourceSpan,
-                ),
+            span: { ...(resolved?.stemAst ?? ast).sourceSpan },
+            unitSpan,
+            postGroupInsertEnd: anc.graceBranchParent || (anc.inHeader && !resolved)
+                ? unitSpan.end
+                : resolvePostGroupInsertOffset(ast, unitSpan.end, rawNonHeaderSpans, compiled.maskedSource, parenTies, labelNode?.sourceSpan),
             region: getLayoutBounds(compiled.layout.hostOf(temporal)!, true),
             compiledDuration: temporal.rootHost.T.clone(),
             enclosingTupletSpan: anc.enclosingTupletSpan,
@@ -477,24 +514,8 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             trackIndex: Math.max(0, compiled.lowering.tracks.indexOf(temporal.rootHost.track)),
         };
 
-        if (callName === "note" || callName === "dash") {
-            const isGrace = Boolean(anc.graceBranchParent);
-            const resolved = resolveNoteAst(source, temporal, isGrace, labelNodesByTarget);
-            const postGroupInsertEnd = isGrace
-                ? resolved.unitSpan.end
-                : resolvePostGroupInsertOffset(
-                    ast, resolved.unitSpan.end, rawNonHeaderSpans, compiled.maskedSource, parenTies,
-                    resolved.labelNode?.sourceSpan,
-                );
-            const common = {
-                ...base,
-                span: { ...resolved.stemAst.sourceSpan },
-                unitSpan: resolved.unitSpan,
-                postGroupInsertEnd,
-                outerSharedDiv: anc.outerSharedDiv,
-                rhythm: resolved.rhythm,
-                labelNode: resolved.labelNode,
-            };
+        if (resolved) {
+            const common = { ...base, outerSharedDiv: anc.outerSharedDiv, rhythm: resolved.rhythm, labelNode };
             if (ast instanceof NoteNode) {
                 const nt = temporal as TemporalNodeBase & { name: string; acc: string; displayAcc?: string; octave: number };
                 streamTargets.push({
@@ -509,7 +530,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
                     octave: nt.octave,
                     symbols: resolved.symbols,
                 });
-            } else if (callName === "dash") {
+            } else if (ast.callName === "dash") {
                 streamTargets.push({ ...common, kind: "dash" });
             }
         } else if (ast instanceof BarNode) {
@@ -521,7 +542,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         } else if (ast instanceof TempoNode) {
             streamTargets.push({ ...base, kind: "tempo", bpm: ast.bpm, inHeader: anc.inHeader });
         } else if (ast instanceof RestNode) {
-            streamTargets.push({ ...base, kind: "rest", measures: ast.count });
+            streamTargets.push({ ...base, kind: "rest", measures: ast.count, labelNode });
         }
     }
 
@@ -536,12 +557,17 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         const eps = endPointsBySpan.get(`${attachment.sourceSpan.start}:${attachment.sourceSpan.end}`);
         const lastEp = eps?.at(-1);
         let postGroupInsertEnd = attachment.sourceSpan.end;
-        if (parenSpans && lastEp) {
+        // 独占源码行的关系仍以末端点为插入和删除后的定位锚点
+        const start = attachment.sourceSpan.start;
+        const separateLine = rawName !== "tuplet" && start > 0 && !source.slice(source.lastIndexOf("\n", start - 1) + 1, start).trim();
+        if ((parenSpans || separateLine) && lastEp) {
             const epSpan = lastEp.ast.sourceSpan;
             const endTarget = [...streamTargets].reverse().find(t =>
                 t.ast === lastEp.ast || (t.span.start >= epSpan.start && t.span.end <= epSpan.end)
             );
-            if (endTarget) postGroupInsertEnd = Math.max(postGroupInsertEnd, endTarget.postGroupInsertEnd);
+            if (endTarget) postGroupInsertEnd = parenSpans
+                ? Math.max(postGroupInsertEnd, endTarget.postGroupInsertEnd)
+                : endTarget.postGroupInsertEnd;
         }
         relationTargets.push({
             kind: "relation",
@@ -576,7 +602,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
             insertAt: defaultInsertAt,
             afterSpan: trailingBreaks.lastSpan ?? (lastMusical ? lastMusical.span : null),
             region: computeInsertSlotGeometry(compiled, lastMusical ? lastMusical.region : null, trailingBreaks),
-            ...computeMeterStateAtOffset(compiled, defaultInsertAt, lastMusical),
+            ...computeMeterStateAtOffset(compiled, defaultInsertAt, lastMusical?.trackIndex),
         },
     };
 }
@@ -612,7 +638,7 @@ export function editTargetAt(index: ScoreEditIndex, spanOrPos: SourceSpan | numb
     return best;
 }
 
-function rectDistance(x: number, y: number, r: Rect): number {
+export function rectDistance(x: number, y: number, r: Rect): number {
     const dx = x < r.x ? r.x - x : x > r.x + r.w ? x - (r.x + r.w) : 0;
     const dy = y < r.y ? r.y - y : y > r.y + r.h ? y - (r.y + r.h) : 0;
     return Math.hypot(dx, dy);

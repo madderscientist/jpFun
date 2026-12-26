@@ -13,7 +13,7 @@ import {
     type SourceSpan,
     type SyntaxAnalysis,
 } from "jpfun";
-import type { RhythmSpec } from "./types.js";
+import type { RhythmSpec, ScoreInsertSlot } from "./types.js";
 
 /** 将一组不重叠的 SourceEdit 补丁合成为新源码文本 */
 export { applySourceEdits as applySourceEditsToText } from "jpfun";
@@ -117,18 +117,29 @@ export function trailingSpace(source: string, pos: number, syntax?: SyntaxAnalys
  * 在指定偏移插入源码片段时，自动按上下文补齐前后分隔空白：
  * - 若插入点位于裸 `H.title: ...` 等头部糖行末尾，必须先补 `\n` 避免新音符被吞入标题文本
  * - 仅在函数实参顶层免除逗号前的分隔空格，防止顶层插入片段与低八度 `,2` 粘连
- * - 返回完整插入串及核心片段在新文档中的起止偏移 `[innerStart, innerEnd]`
+ * - 返回替换范围、完整插入串及核心片段在新文档中的起止偏移 `[innerStart, innerEnd]`
  */
 export function wrapInsertionText(
     source: string,
-    pos: number,
+    slot: number | Pick<ScoreInsertSlot, "insertAt" | "graceSpan">,
     text: string,
     syntax?: SyntaxAnalysis,
-): { fullText: string; innerStart: number; innerEnd: number } {
+) {
+    const pos = typeof slot === "number" ? slot : slot.insertAt;
+    const grace = typeof slot === "number" ? undefined : slot.graceSpan;
+    if (grace && (pos === grace.end || pos === grace.start)) {
+        // 箭头只绑定一个操作数，首次续写时将原倚音与新增内容一起分组
+        const original = source.slice(grace.start, grace.end);
+        const append = pos === grace.end;
+        const fullText = append ? `{${original} ${text}}` : `{${text} ${original}}`;
+        const innerStart = append ? grace.end + 2 : grace.start + 1;
+        return { span: grace, fullText, innerStart, innerEnd: innerStart + text.length };
+    }
     const onBareHeaderLine = pos > 0 && /(?:^|\r?\n)\s*H\.[a-z]+:[^\r\n]*$/.test(source.slice(0, pos));
     const lead = onBareHeaderLine ? "\n" : (pos > 0 && !/[\s({]/.test(source[pos - 1]) ? " " : "");
     const trail = trailingSpace(source, pos, syntax);
     return {
+        span: { start: pos, end: pos },
         fullText: `${lead}${text}${trail}`,
         innerStart: pos + lead.length,
         innerEnd: pos + lead.length + text.length,
@@ -167,9 +178,9 @@ export function isTopLevelLineBreakAllowed(source: string, pos: number, syntax?:
 }
 
 /** 扫描源码中已存在的 `@label`，按前缀（如 `t1`, `t2`）分配不冲突的新标签名 */
-export function allocateLabels(source: string, prefix: string, count: number): string[] {
+export function allocateLabels(source: string, prefix: string, count: number, syntax = analyzeScoreSyntax(source).syntax): string[] {
     const existing = new Set<string>();
-    for (const token of analyzeScoreSyntax(source).syntax.tokens) {
+    for (const token of syntax.tokens) {
         if (token.kind === "label") {
             const raw = source.slice(token.span.start, token.span.end);
             existing.add(raw.startsWith("@") ? raw.slice(1) : raw);

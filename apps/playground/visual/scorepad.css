@@ -1,0 +1,268 @@
+.scorepad {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    outline: none;
+    overflow: auto;
+    container-type: size;
+    font-size: 14px;
+    --pad-x: 12px;
+    --pad-gap: 6px;
+    --tint: color-mix(in srgb, var(--accent) 9%, var(--surface));
+    [hidden] { display: none !important; }
+    :where(button, input, select, textarea) {
+        min-width: 0;
+        padding: 5px 9px;
+        border: 1px solid var(--line-subtle);
+        border-radius: 4px;
+        background: var(--surface);
+        color: inherit;
+        font: inherit;
+    }
+    button { cursor: pointer; user-select: none; min-height: 30px; }
+    button:disabled { opacity: .45; cursor: default; }
+    button:where(:enabled:hover) { border-color: var(--accent); background: var(--tint); }
+    button[aria-pressed=true], #commandConfirm {
+        background: var(--accent);
+        color: white;
+        border-color: var(--accent);
+    }
+    #padDelete { color: var(--error); border-color: color-mix(in srgb, var(--error) 28%, var(--line)); }
+    #padDelete:hover { background: var(--error-surface); }
+    .context, #path, .heading, .row, .tabs {
+        display: flex;
+        align-items: center;
+        gap: var(--pad-gap);
+    }
+    .tabs { gap: 0; flex: none; }
+    .tabs button {
+        height: 36px;
+        border: 0;
+        border-radius: 0;
+    }
+    .tabs button[aria-pressed=true] {
+        color: var(--accent);
+        background: var(--surface);
+        box-shadow: inset 0 -2px var(--accent);
+        font-weight: bold;
+    }
+    #inputPanel { flex: none; padding: 6px var(--pad-x) 9px; border-bottom: 1px solid var(--line-subtle); background: var(--surface); }
+    .heading { flex-wrap: wrap; }
+    .heading button:where(:not(#expandKeys, #pin)) { width: 32px; padding: 0; font: 16px/1 "Cascadia Mono", monospace; }
+    #expandKeys { padding: 0; border-color: transparent; font-weight: 600; }
+    #pin { margin-left: auto; color: var(--muted); padding: 4px 8px; font-size: 12px; }
+    #pin[aria-pressed=true] { color: white; }
+    #keys { display: grid; gap: var(--pad-gap); margin-top: var(--pad-gap); }
+    #palette, #inspector, #picking { overflow-y: auto; min-height: 0; }
+    #palette { padding-bottom: 6px; }
+    details { padding: 0 var(--pad-x) 9px; border-bottom: 1px solid var(--line-subtle); }
+    details:not([open]) { padding-bottom: 0; }
+    summary { list-style: none; padding: 9px 0; font-weight: 600; cursor: pointer; }
+    summary::before, #expandKeys::before {
+        display: inline-block;
+        content: "";
+        width: 6px;
+        height: 6px;
+        margin: 0 10px 3px 3px;
+        border: solid currentColor;
+        border-width: 0 1.6px 1.6px 0;
+        transform: rotate(-45deg);
+    }
+    details[open] summary::before, #expandKeys[aria-expanded=true]::before { transform: rotate(45deg); }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--pad-gap); }
+    .grid button { padding: 3px 2px; min-height: 32px; font-size: 13px; }
+    #padDynamics button { font: bold italic 19px Georgia, serif; }
+    #padSymbols, #padJumps { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    #padSymbols svg, #padJumps svg { display: block; margin: auto; max-width: 100%; height: auto; }
+    #padJumps button { font: italic min(15px, 3.8cqw) "Times New Roman", serif; }
+    #padDynamics, #padRelations { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+    #padRelations button { font: 17px Georgia, serif; }
+    .row span { margin-right: auto; }
+    #inspector, #picking { padding: 0 var(--pad-x) 10px; }
+    small { color: var(--muted); line-height: 1.6; font-size: 13px; }
+    .row { margin: 10px 0; flex-wrap: wrap; }
+    #inspector > .row, #picking .row { font-weight: 600; }
+    #inspector > .row button { font-size: 12px; color: var(--muted); font-weight: normal; }
+    #palette .scorepad-chip-row { font: 13px "Cascadia Mono", monospace; }
+    #padBars { display: grid; grid-template-columns: repeat(6, 1fr) 1.7fr 1.3fr; }
+    #padBars button { padding-inline: 1px; font-weight: 600; }
+    #picking .scorepad-chip-row { font-size: 13px; color: var(--muted); }
+    .row input { flex: 1; }
+    .function-fields .row { margin: 0; }
+    .function-fields .row button { min-width: 32px; }
+    .context { padding: 0 var(--pad-x); border-bottom: 1px solid var(--line-subtle); }
+    .context button { flex: none; }
+    #path button, #unfilled { font-size: 13px; padding: 4px 7px; }
+    #unfilled { margin-left: auto; }
+    #path { min-width: 0; overflow-x: auto; gap: 2px; color: var(--muted); }
+    #path button { border-color: transparent; }
+    #path button:last-child, #unfilled { color: var(--accent); background: var(--tint); border-color: transparent; }
+    #hint { padding: 9px 14px; margin-top: auto; border-top: 1px solid var(--line-subtle); color: var(--error); font-size: 13px; }
+    #hint:empty { display: none; }
+
+    h3 { margin: 6px 0 0; padding-top: 12px; border-top: 1px solid var(--line-subtle); font-size: 14px; }
+    h3:first-child { border: 0; padding: 0; margin: 4px 0 0; }
+    input, select, textarea { width: 100%; font-size: 13px; height: 34px; }
+    textarea { height: 72px; resize: vertical; }
+    #padFunctions[open] { min-height: 100%; }
+    #padFunctions .row { margin: 0 0 var(--pad-gap); }
+    #padFunctions :is(input, select) { flex: 1 1 140px; }
+    #functionGroups:has(button) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 92px), 1fr)); gap: var(--pad-gap); }
+    #functionGroups button { padding: 5px 2px; font-size: 13px; }
+    #functionGroups small { display: block; font-size: 11px; line-height: 1.3; overflow-wrap: anywhere; }
+    .field-tools, .voice-group { display: flex; flex-wrap: wrap; gap: 5px; }
+    .function-fields, .scorepad-chip-row { margin: 8px 0; }
+    .function-fields, .content-layers { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+    .page-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+    .page-fields .function-field { align-self: start; }
+    .page-fields .function-field:has([name=font], [name=fillRatio]) { grid-column: 1 / -1; }
+    .function-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; align-items: center; }
+    .function-field label { display: flex; align-items: center; gap: 5px; }
+    .function-field label span { flex: none; width: min(32cqw, 168px); }
+    .function-field :is(button, .field-tools) { font-size: 13px; }
+    .function-field label:last-child, .function-field > :is(small, input, select, .content-layers) { grid-column: 1 / -1; }
+    .function-field small { color: var(--muted); font-size: 12px; }
+    .page-fields label { display: flex; flex-direction: column; align-items: stretch; }
+    .page-fields label span { width: auto; font-size: 13px; color: var(--muted); }
+    .field-tools { align-self: end; }
+    .field-tools button { height: 34px; }
+    .field-tools:has([data-value]) { align-self: center; }
+    .field-tools select { width: 62px; }
+    .field-tools input[type=color] { width: 38px; padding: 2px; }
+    .voice-group > :is(select, input) { flex: 1 1 56px; }
+    .voice-group > :first-child { flex-basis: 92px; }
+    @container (max-width: 345px) {
+        #padJumps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .page-fields { grid-template-columns: 1fr; }
+        .heading button:where(:not(#expandKeys, #pin)) { width: 26px; }
+        .field-tools:has([data-value]) { grid-column: 1 / -1; justify-content: flex-end; }
+        #pin { padding-inline: 4px; }
+    }
+    @container (max-width: 315px) {
+        #padPitchGrid { grid-auto-flow: row; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+        #padDynamics, #padRelations { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @container (max-height: 250px) {
+        #palette, #inspector, #picking { min-height: 68px; }
+        & > #inputPanel { max-height: max(40px, 100cqh - 112px); overflow-y: auto; }
+    }
+}
+.scorepad-pitch-grid, .scorepad-rhythm-bar, .scorepad-modifiers, .rhythm-group, .octave-stepper, .acc-group {
+    display: grid;
+    gap: var(--pad-gap);
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+}
+.scorepad-rhythm-bar { grid-template-columns: 2fr 1fr; }
+.octave-stepper { grid-template-columns: 36px minmax(0, 1fr) 36px; }
+#keys button {
+    display: grid;
+    place-items: center;
+    min-height: 36px;
+    padding: 2px;
+    font: 700 16px "Cascadia Mono", monospace;
+}
+#keys .pitch-key { min-height: 38px; }
+.x-glyph {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    line-height: 1;
+}
+.x-main {
+    display: inline-flex;
+    align-items: center;
+    font-family: "Cascadia Mono", monospace;
+    font-size: 16px;
+    font-weight: 700;
+}
+.x-char {
+    display: inline-block;
+    width: 12px;
+    text-align: center;
+}
+.x-dots {
+    margin-left: 1px;
+    font-size: 16px;
+    font-weight: 900;
+    letter-spacing: -1px;
+}
+.x-beams {
+    display: flex;
+    flex-direction: column;
+    width: 12px;
+    min-height: 8px;
+    margin-top: 2px;
+    gap: 2px;
+}
+.x-beam {
+    display: block;
+    width: 100%;
+    height: 1.6px;
+    border-radius: 1px;
+    background: currentColor;
+}
+.x-octave-glyph {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: "Cascadia Mono", monospace;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1;
+}
+.x-oct-dots {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 9px;
+    gap: 1.5px;
+}
+.x-oct-dots.up { justify-content: flex-end; margin-bottom: 1px; }
+.x-oct-dots.down { justify-content: flex-start; margin-top: 1px; }
+.x-oct-dot {
+    display: block;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.scorepad-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-gap);
+}
+.chip-group-label {
+    min-width: 24px;
+    color: var(--muted);
+    font-family: "Cascadia Mono", monospace;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+@media (max-width: 800px) {
+    #scorepad {
+        --pad-x: 7px;
+        --pad-gap: 4px;
+        font-size: 13px;
+        .tabs button { height: 32px; padding: 3px 6px; }
+        .heading { gap: 3px; }
+        #inputPanel { padding-block: 3px 5px; }
+        #keys button { min-height: 32px; padding-block: 1px; }
+        #keys .pitch-key { min-height: 36px; font-size: 15px; }
+        details[open] { padding-bottom: 5px; }
+        summary { padding: 7px 0; }
+        .grid button { min-height: 30px; }
+        #padDynamics button { font-size: 16px; }
+        #padRelations button { font-size: 15px; }
+        .function-fields, .page-fields { margin-block: 4px; gap: 5px; }
+        .function-field, .function-field label { gap: 2px; }
+        .function-field :is(input, select, button) { height: 30px; padding: 3px 5px; }
+        h3, #inspector > .row, #picking .row, .scorepad-chip-row { margin-block: 5px; }
+        h3 { padding-top: 5px; }
+    }
+}

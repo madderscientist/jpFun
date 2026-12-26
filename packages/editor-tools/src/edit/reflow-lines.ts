@@ -15,18 +15,14 @@ import {
     ASTTextNode,
     BarNode,
     BeamNode,
-    DynNode,
     ErrorDiagnostic,
     Fraction,
-    GlissNode,
     LYRIC_OPENING_PUNCTUATION,
     LYRIC_SILENT_PUNCTUATION,
-    OttavaNode,
     TieNode,
     VoiceNode,
     VoiceNameTemporal,
     VoicesNode,
-    VoltaNode,
     callArgName,
     chooseLineBreaks,
     compileScore,
@@ -48,7 +44,7 @@ import {
     type Track,
     type VoiceConnection,
 } from "jpfun";
-import { callNameOf, climbSingleWrappers } from "./index-targets.js";
+import { callNameOf, climbSingleWrappers, endpointsOf } from "./index-targets.js";
 import { allocateLabels, applySourceEditsToText, SYMBOL_TOKEN_END_RE } from "./spans.js";
 
 /** 其余字段是测量自然宽度的编译选项，应与预览一致，例如文本测量器与记谱法 */
@@ -137,16 +133,6 @@ function createTemporalLookup(astToTemporal: ReadonlyMap<ASTNodeBase, TemporalNo
         return r;
     };
     return get;
-}
-
-/** 能读出端点的才按关系提取重排；未覆盖的类型返回空，留在原位 */
-function endpointsOf(rel: ASTFunctionNode): readonly ASTFunctionNode[] {
-    if (rel instanceof TieNode || rel instanceof BeamNode) return rel.endPoints;
-    if (rel instanceof VoltaNode) return rel.open ? [rel.from, rel.to, rel.open] : [rel.from, rel.to];
-    if (rel instanceof GlissNode || rel instanceof DynNode || rel instanceof OttavaNode) {
-        return [rel.from, rel.to];
-    }
-    return [];
 }
 
 /** 展开节点可能指向定义处。沿父链回到这次调用在谱面中的源码位置。 */
@@ -628,7 +614,7 @@ function renderBlock(block: MergedBlock, chosen: readonly number[], eol: string)
             const p0 = startCuts[s] < 0 ? 0 : block.cuts[startCuts[s]].indices[0];
             const p1 = endCuts[s] >= block.cuts.length ? v.pieces.length : block.cuts[endCuts[s]].indices[0];
             const body = joinPieces(v.pieces.slice(p0, p1).map(p => p.text));
-            return [body, ...relsBySys[s]].filter(Boolean).join(" ");
+            return [body, ...relsBySys[s]].filter(Boolean).join(eol);
         }).join(`${eol}${eol}`);
     }
 
@@ -660,7 +646,7 @@ function renderBlock(block: MergedBlock, chosen: readonly number[], eol: string)
                 });
             }
         });
-        if (relsBySys[s].length) lines.push(relsBySys[s].join(" "));
+        lines.push(...relsBySys[s]);
         return lines.join(eol);
     }).join(`${eol}${eol}`);
 }

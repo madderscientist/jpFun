@@ -24,8 +24,8 @@ function assertStable(source, barsPerLine) {
 
 test("unlabeled @tie and bare @ placeholders receive fresh labels and become explicit calls", () => {
     const { next } = runReflow("1@ 2@ @tie() 3 4 | 5 5 ^ $tr @tie(height=0.8em) 6 7 |", 1);
-    assert.equal(next, "1@t1 2@t2 3 4 | @tie(t1, t2)\n\n5@t3 5@t4 ^ $tr 6 7 | @tie(t3, t4, height=0.8em)");
-    assert.equal(runReflow("{1@ 2@}/ @tie() 3 4 | 5 6 |", 1).next, "{1@t1 2@t2}/ 3 4 | @tie(t1, t2)\n\n5 6 |");
+    assert.equal(next, "1@t1 2@t2 3 4 |\n@tie(t1, t2)\n\n5@t3 5@t4 ^ $tr 6 7 |\n@tie(t3, t4, height=0.8em)");
+    assert.equal(runReflow("{1@ 2@}/ @tie() 3 4 | 5 6 |", 1).next, "{1@t1 2@t2}/ 3 4 |\n@tie(t1, t2)\n\n5 6 |");
     assert.equal(runReflow("1 text 2 | 3 4 |", 1).next, "1 text 2 |\n\n3 4 |");
     assert.ok(runReflow("@set(tie.height=20px) 1 2 @tie(height=) 3 4 | 5 6 7 1 |", 1).next.includes("height="));
     const volta = runReflow("1@v 2 | 3@a 4@b | 5 6@v @volta(a, , 1, to=b, open=a, open=v) |", 1);
@@ -174,6 +174,8 @@ test("single-node @voice content, chord @tie(), $symbol @label spacing, and name
         "5 ^ $tr @a 6@b | @tie(a, b)",
         "N: 1 ^ $p 2 3 4 | 5@a 6 7 1'@b |\n@dyn(from=a, to=b, dv=24)\n@ottava(a, b, 1)",
         "1@a 2@b @ottava(a, b, 1) | 3@a 4@b @ottava(a, b, 1) |",
+        '1@a 2@b | 3@a 4@b | @tempoCurve(a,b,"rit.")',
+        'N: 1@a 2@b | 3@a 4@b |\n@tempoCurve(from=a, to=b, text="rit.")',
     ]) runReflow(src, 1);
 
     const shadowedMerge = runReflow("1@a 1@b @tie(a, b) |\n\n3@a 3@b @tie(a, b) |", 2);

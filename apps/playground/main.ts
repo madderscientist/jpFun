@@ -6,7 +6,6 @@ import {
     compileScore,
     lowerScore,
     transformNotes,
-    type CompileScoreResult,
     type NotationFactory,
     type NoteTransform,
     type SourceEdit,
@@ -28,10 +27,10 @@ import {
     type PreviewController,
 } from "./preview.js";
 import { initializeTheme } from "./theme.js";
-import { createWorkspaceController } from "./workspace.js";
+import { createWorkspaceController, type LeftTab } from "./workspace.js";
 import { createPlaybackController, type PlaybackController } from "./playback.js";
-import { createVisualEditController, type VisualEditController } from "./visual-edit.js";
-import { applySourceEditsToText, reflowLineBreaks } from "@jpfun/editor-tools/edit";
+import { createVisualEditController, type CompiledDocument, type VisualEditController } from "./visual/controller.js";
+import { applySourceEditsToText, editorFunctions, reflowLineBreaks, type ScoreEditResult } from "@jpfun/editor-tools/edit";
 
 const POSSIBLE_SCORE_MIME_TYPES = new Set([
     "",
@@ -74,10 +73,8 @@ let preview: PreviewController;
 let documents: ReturnType<typeof createDocumentController>;
 let playback: PlaybackController | undefined;
 let visualEdit: VisualEditController | undefined;
-let latestCompiled: CompileScoreResult | null = null;
-let latestCompiledSource: string | null = null;
+let latest: CompiledDocument | null = null;
 let playbackSource: string | null = null;
-let scoreDiagnostics: Diagnostic[] = [];
 let playbackDiagnostics: Diagnostic[] = [];
 // 排版必须按最终绘制的字体测量，否则字形宽度会与盒子对不上
 const textMeasurer = new CanvasTextMeasurer(document.createElement("canvas").getContext("2d")!);
@@ -87,6 +84,7 @@ const staffNotation = requiredElement<HTMLInputElement>("#staffNotation");
 // 五线谱画法带着字形，勾选后才加载，加载完成前按简谱排版
 let staffModule: typeof import("@jpfun/staff") | undefined;
 const compileOptions = {
+    functions: editorFunctions,
     textMeasurer,
     get solver() { return equalMeasure.checked ? equalMeasureSolver : undefined; },
     get notation(): NotationFactory | undefined {
@@ -124,10 +122,8 @@ const editor = createSourceEditor({
     onDocChanged(changes) {
         documents.sourceChanged();
         preview.invalidateNavigation();
-        latestCompiled = null;
-        latestCompiledSource = null;
+        latest = null;
         playbackSource = null;
-        scoreDiagnostics = [];
         playbackDiagnostics = [];
         playback?.invalidate();
         visualEdit?.onInvalidated(changes);
@@ -155,9 +151,7 @@ documents = createDocumentController({
         fileDirty.hidden = !dirty;
     },
     onError(action, error) {
-        statusMessage.dataset.state = "error";
-        statusMessage.textContent = `${action}失败`;
-        statusMessage.title = formatError(error);
+        showStatusError(`${action}失败`, error);
     },
 });
 
@@ -230,18 +224,18 @@ document.addEventListener("drop", event => {
         dropOverlay.hidden = true;
         dropFeedbackTimer = void 0;
     }, 1500);
-    statusMessage.dataset.state = "error";
-    statusMessage.textContent = "文件已拒绝";
-    statusMessage.title = reason;
+    showStatusError("文件已拒绝", reason);
 }, { capture: true });
+function activateTab(tab: LeftTab) {
+    playback?.setActive(tab === "playback");
+    visualEdit?.setActive(tab === "visual");
+}
+
 const workspace = createWorkspaceController(editor, {
     onSourceTabReselect() {
         void documents.open();
     },
-    onSourceTabChanged(tab) {
-        playback?.setActive(tab === "playback");
-        visualEdit?.setActive(tab === "visual");
-    },
+    onSourceTabChanged: activateTab,
 });
 preview = createPreviewController({
     onError: showError,
@@ -258,8 +252,8 @@ preview = createPreviewController({
     isVisualEditActive() {
         return workspace.getSourceTab() === "visual";
     },
-    onVisualClick(navigation, x, y, tolerance) {
-        visualEdit?.handlePreviewClick(navigation, x, y, tolerance);
+    onVisualClick(x, y, tolerance, page, extend) {
+        visualEdit?.handlePreviewClick(x, y, tolerance, page, extend);
     },
 });
 const diagnostics = createDiagnosticsController({
@@ -277,8 +271,6 @@ playback = createPlaybackController({
     },
 });
 visualEdit = createVisualEditController({
-    getSource: source,
-    getCompiled: () => latestCompiled,
     ensureCompiled,
     compileOptions,
     applyEdits: commitCheckedEdits,
@@ -291,15 +283,8 @@ visualEdit = createVisualEditController({
         workspace.revealSource();
         revealSourcePosition(editor, { from: span.start, to: span.end }, true);
     },
-    onStatusError(message, detail = "") {
-        statusMessage.dataset.state = "error";
-        statusMessage.textContent = message;
-        statusMessage.title = detail;
-    },
+    onStatusError: showStatusError,
 });
-if (workspace.getSourceTab() === "visual") {
-    visualEdit.setActive(true);
-}
 
 function source(): string {
     return editor.state.doc.toString();
@@ -313,90 +298,84 @@ function updateSourceSize() {
     sourceSize.textContent = `${editor.state.doc.length} 字符`;
 }
 
-/** Diagnostic 与 Error 的 toString 都是「代码或类名: 消息」 */
-function formatError(error: unknown): string {
-    return String(error);
+function showStatusError(message: string, detail: unknown) {
+    statusMessage.dataset.state = "error";
+    statusMessage.textContent = message;
+    statusMessage.title = String(detail);
 }
 
 /** 带 span 的诊断走正常列表才能点击跳转，其余错误作为带标签的首行显示 */
 function renderFailure(base: readonly Diagnostic[], error: unknown, label: string) {
     if (error instanceof Diagnostic) diagnostics.render(base.includes(error) ? base : [...base, error]);
-    else diagnostics.render(base, { label, message: formatError(error) });
+    else diagnostics.render(base, { label, message: String(error) });
 }
 
 function showError(error: unknown) {
     fatal = true;
-    const text = formatError(error);
-    latestCompiled = null;
-    latestCompiledSource = null;
+    const text = String(error);
+    latest = null;
     playbackSource = null;
     playbackDiagnostics = [];
     playback?.setError("请先修复排版错误");
     preview.showError(text);
     publishSemanticAst(editor, null);
     renderFailure(error instanceof Diagnostic ? error.diagnostics : [], error, "排版中断");
-    statusMessage.dataset.state = "error";
-    statusMessage.textContent = "排版失败";
+    showStatusError("排版失败", text);
     layoutStats.textContent = "布局 0 个对象";
     workspace.showResult("problems");
 }
 
-function renderCombinedDiagnostics() {
-    const combined = [...scoreDiagnostics, ...playbackDiagnostics];
-    diagnostics.render(combined);
-    return combined;
-}
-
 function updateDocumentStatus() {
-    const combined = renderCombinedDiagnostics();
+    const combined = [...(latest?.compiled.diagnostics ?? []), ...playbackDiagnostics];
+    diagnostics.render(combined);
     const playbackFailed = playbackDiagnostics.some(item => item instanceof ErrorDiagnostic);
     statusMessage.dataset.state = playbackFailed ? "error" : combined.length === 0 ? "ok" : "warning";
     statusMessage.textContent = combined.length === 0 ? "排版完成" : `${combined.length} 条诊断`;
     statusMessage.title = "";
 }
 
-function compilePlaybackPlan(compiled: CompileScoreResult, sourceText: string) {
-    playbackSource = sourceText;
+function compilePlaybackPlan({ source, compiled }: CompiledDocument) {
+    playbackSource = source;
     playbackDiagnostics = [];
     try {
         const plan = compilePlayback(compiled.lowering);
         playbackDiagnostics = [...plan.diagnostics];
         playback?.setPlan(plan);
-        updateDocumentStatus();
         return true;
     } catch (error) {
         const hasDiagnostic = error instanceof Diagnostic;
         if (hasDiagnostic) playbackDiagnostics = [...error.diagnostics];
-        playback?.setError(`播放编译失败：${formatError(error)}`, hasDiagnostic);
-        updateDocumentStatus();
+        playback?.setError(`播放编译失败：${String(error)}`, hasDiagnostic);
         return false;
+    } finally {
+        updateDocumentStatus();
     }
 }
 
 function ensurePlaybackPlan() {
-    if (!ensureCompiled()) return false;
-    const sourceText = source();
-    if (!latestCompiled) return false;
-    if (playbackSource !== sourceText) return compilePlaybackPlan(latestCompiled, sourceText);
+    const current = ensureCompiled();
+    if (!current) return false;
+    if (playbackSource !== current.source) return compilePlaybackPlan(current);
     return playback?.hasPlan ?? false;
 }
 
-function ensureCompiled(): boolean {
+function ensureCompiled() {
     window.clearTimeout(renderTimer);
-    return (latestCompiled !== null && latestCompiledSource === source()) || compileAndRender();
+    if (!latest || latest.source !== source()) compileAndRender();
+    return latest;
 }
 
 /** 先编译候选源码拦截错误，再写入编辑器，并直接复用这次编译结果渲染 */
-function commitCheckedEdits(original: string, edits: readonly SourceEdit[], precompiled?: CompileScoreResult): boolean {
+function commitCheckedEdits(original: string, edits: readonly SourceEdit[], next?: ScoreEditResult["next"]): boolean {
     const candidate = applySourceEditsToText(original, edits);
-    const compiled = precompiled ?? compileScore(candidate, compileOptions);
-    const error = compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
+    const checked = next ?? { compiled: compileScore(candidate, compileOptions) };
+    const error = checked.compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
     if (error) throw error;
-    return writeAndRender(() => applySourceEdits(editor, original, edits), { source: candidate, compiled });
+    return writeAndRender(() => applySourceEdits(editor, original, edits), { source: candidate, ...checked });
 }
 
 /** 同步写入编辑器后立即重编译；诊断与状态栏由 compileAndRender 统一刷新，无需先清空再排队防抖渲染 */
-function writeAndRender(write: () => boolean, checked?: { source: string; compiled: CompileScoreResult }): boolean {
+function writeAndRender(write: () => boolean, checked?: CompiledDocument): boolean {
     renderingImmediately = true;
     let written: boolean;
     try {
@@ -410,25 +389,24 @@ function writeAndRender(write: () => boolean, checked?: { source: string; compil
     return true;
 }
 
-function compileAndRender(checked?: { source: string; compiled: CompileScoreResult }): boolean {
+function compileAndRender(checked?: CompiledDocument) {
     const startedAt = performance.now();
     const sourceText = source();
     try {
-        const compiled = checked?.source === sourceText ? checked.compiled : compileScore(sourceText, compileOptions);
-        latestCompiled = compiled;
-        latestCompiledSource = sourceText;
-        scoreDiagnostics = [...compiled.diagnostics];
+        const current = checked?.source === sourceText ? checked : { source: sourceText, compiled: compileScore(sourceText, compileOptions) };
+        latest = current;
+        const { compiled } = current;
         if (playbackSource !== sourceText) {
             playbackDiagnostics = [];
         }
         preview.render(compiled);
         publishSemanticAst(editor, compiled.ast);
-        visualEdit?.onCompiled(sourceText, compiled);
+        visualEdit?.onCompiled(current);
         layoutStats.textContent = `布局 ${compiled.layout.hosts.length} 个对象 · `
             + `${compiled.layout.lineCount} 行 · ${compiled.layout.pages.length} 页 · `
             + `${compiled.layout.bounds.w.toFixed(0)} × ${compiled.layout.bounds.h.toFixed(0)}`;
         if (playback?.active && playbackSource !== sourceText) {
-            compilePlaybackPlan(compiled, sourceText);
+            compilePlaybackPlan(current);
         } else updateDocumentStatus();
         // 非致命诊断靠标签徽标提示，不抢面板；只有从中断恢复时才切回预览
         if (fatal) {
@@ -437,10 +415,8 @@ function compileAndRender(checked?: { source: string; compiled: CompileScoreResu
                 workspace.showResult("preview");
             }
         }
-        return true;
     } catch (error) {
         showError(error);
-        return false;
     } finally {
         layoutTime.textContent = `用时 ${(performance.now() - startedAt).toFixed(1)} ms`;
         documents.rendered();
@@ -486,30 +462,37 @@ if (storedExportPpi !== null) exportPpiInput.value = storedExportPpi;
 normalizedExportPpi();
 exportPpiInput.addEventListener("change", normalizedExportPpi);
 /** 先验证候选源码再提交；失败时保留当前文档和预览，成功后沿用正常编辑失效流程 */
-function runNoteTransform(operation: NoteTransform) {
+function runSourceEdit(operation: NoteTransform | "reflow-lines", barsPerLine?: number) {
     if (editor.composing) return;
-    const ranges = editor.state.selection.ranges.filter(range => !range.empty)
-        .map(range => ({ start: range.from, end: range.to }));
-    const original = source();
-    if (!ensureCompiled()) return;
-    if (!latestCompiled) return;
+    const reflow = operation === "reflow-lines";
+    const tab = workspace.getSourceTab();
+    if (reflow && tab === "visual") {
+        if (!visualEdit?.reflowLines(barsPerLine) && statusMessage.dataset.state !== "error") {
+            statusMessage.textContent = "换行无需修改";
+        }
+        return;
+    }
+    const current = ensureCompiled();
+    if (!current) return;
+    const { source: original, compiled } = current;
+    const useSelection = !reflow || tab === "source";
+    const selected = useSelection ? editor.state.selection.ranges.filter(range => !range.empty) : [];
+    const ranges = selected.length ? selected.map(({ from, to }) => ({ start: from, end: to })) : undefined;
     try {
-        const edits = transformNotes(original, latestCompiled.lowering, operation, ranges.length ? ranges : undefined,
-            candidate => lowerScore(candidate).lowering);
+        const edits = reflow
+            ? reflowLineBreaks(original, compiled, { ...compileOptions, barsPerLine, ranges })
+            : transformNotes(original, compiled.lowering, operation, ranges, candidate => lowerScore(candidate).lowering);
         if (!edits.length) {
             updateDocumentStatus();
-            statusMessage.textContent = "音高无需修改";
+            statusMessage.textContent = reflow ? "换行无需修改" : "音高无需修改";
             return;
         }
-        // 提交成功会经 compileAndRender 刷新诊断与状态；未提交时才需手动清掉上次变换失败的提示
         if (!commitCheckedEdits(original, edits)) updateDocumentStatus();
-        editor.focus();
+        if (useSelection) editor.focus();
     } catch (error) {
-        const detail = formatError(error);
-        renderFailure([...scoreDiagnostics, ...playbackDiagnostics], error, "音高变换失败");
-        statusMessage.dataset.state = "error";
-        statusMessage.textContent = `音高变换失败：${detail}`;
-        statusMessage.title = detail;
+        if (reflow) return showStatusError("自动换行失败", error);
+        renderFailure([...compiled.diagnostics, ...playbackDiagnostics], error, "音高变换失败");
+        showStatusError(`音高变换失败：${String(error)}`, error);
         workspace.showResult("problems");
     }
 }
@@ -519,44 +502,8 @@ const closePitchMenu = createDropdown(requiredElement<HTMLButtonElement>("#pitch
 for (const button of pitchMenu.querySelectorAll<HTMLButtonElement>("[data-note-transform]")) {
     button.addEventListener("click", () => {
         closePitchMenu();
-        runNoteTransform(button.dataset.noteTransform as NoteTransform);
+        runSourceEdit(button.dataset.noteTransform as NoteTransform);
     });
-}
-
-function runLineBreakReflow(barsPerLine?: number) {
-    if (editor.composing) return;
-    const activeTab = workspace.getSourceTab();
-    if (activeTab === "visual") {
-        if (!visualEdit?.reflowLines(barsPerLine)) {
-            if (statusMessage.dataset.state !== "error") statusMessage.textContent = "换行无需修改";
-        }
-        return;
-    }
-    const ranges = activeTab === "source"
-        ? editor.state.selection.ranges.filter(range => !range.empty).map(range => ({ start: range.from, end: range.to }))
-        : [];
-    const original = source();
-    if (!ensureCompiled()) return;
-    if (!latestCompiled) return;
-    try {
-        const edits = reflowLineBreaks(original, latestCompiled, {
-            ...compileOptions,
-            barsPerLine,
-            ranges: ranges.length ? ranges : undefined,
-        });
-        if (!edits.length) {
-            updateDocumentStatus();
-            statusMessage.textContent = "换行无需修改";
-            return;
-        }
-        // 提交成功会经 compileAndRender 刷新状态；未提交时才需手动清掉上次换行失败的提示
-        if (!commitCheckedEdits(original, edits)) updateDocumentStatus();
-        if (activeTab === "source") editor.focus();
-    } catch (error) {
-        statusMessage.dataset.state = "error";
-        statusMessage.textContent = "自动换行失败";
-        statusMessage.title = formatError(error);
-    }
 }
 
 const lineBreakMenu = requiredElement<HTMLElement>("#lineBreakMenu");
@@ -565,7 +512,7 @@ for (const button of lineBreakMenu.querySelectorAll<HTMLButtonElement>("[data-re
     button.addEventListener("click", () => {
         closeLineBreakMenu();
         const raw = button.dataset.reflowLines;
-        runLineBreakReflow(raw === "auto" ? undefined : Number(raw));
+        runSourceEdit("reflow-lines", raw === "auto" ? undefined : Number(raw));
     });
 }
 
@@ -590,13 +537,11 @@ for (const button of exportFormatButtons) {
         for (const item of exportFormatButtons) item.disabled = true;
         try {
             if (format === "midi") await playback?.downloadMidi(() =>
-                compilePlayback((latestCompiled ?? lowerScore(source())).lowering));
+                compilePlayback((latest?.compiled ?? lowerScore(source())).lowering));
             else await preview.download(format, normalizedExportPpi(), currentFileName());
             closeExportMenu(true);
         } catch (error) {
-            statusMessage.dataset.state = "error";
-            statusMessage.textContent = "导出失败";
-            statusMessage.title = formatError(error);
+            showStatusError("导出失败", error);
         } finally {
             exportButton.disabled = false;
             for (const item of exportFormatButtons) item.disabled = false;
@@ -628,10 +573,10 @@ window.addEventListener("afterprint", preview.clearPrint);
 document.fonts.addEventListener("loadingdone", event => {
     if (event.fontfaces.length === 0) return;
     textMeasurer.clearCache();
-    if (latestCompiled) compileAndRender();
+    if (latest) compileAndRender();
 });
 
 updateSourceSize();
 compileAndRender();
 if (staffNotation.checked) void relayout();
-playback.setActive(workspace.getSourceTab() === "playback");
+activateTab(workspace.getSourceTab());

@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { readStoredValue, requiredElement, storeValue } from "./platform.js";
+import { constrain, readStoredValue, requiredElement, storeValue } from "./platform.js";
 
 type ViewMode = "editor" | "split" | "preview";
 export type LeftTab = "source" | "playback" | "visual" | "settings";
@@ -28,6 +28,7 @@ export function createWorkspaceController(
 ): WorkspaceController {
     const workspace = requiredElement<HTMLElement>("#workspace");
     const divider = requiredElement<HTMLElement>("#workspaceDivider");
+    const editorPanel = requiredElement<HTMLElement>(".editor-panel");
     const editorHost = requiredElement<HTMLElement>("#sourceEditor");
     const sourcePane = requiredElement<HTMLElement>("#sourcePane");
     const playbackPane = requiredElement<HTMLElement>("#playbackPane");
@@ -49,7 +50,7 @@ export function createWorkspaceController(
         workspace.dataset.panelCollapsed = String(collapsed);
         collapseButton.setAttribute("aria-expanded", String(!collapsed));
         collapseButton.textContent = collapsed ? "▴" : "▾";
-        collapseButton.title = collapsed ? "展开面板" : "折叠面板";
+        collapseButton.title = (collapsed ? "展开面板" : "折叠面板") + "，上下拖动调整高度";
         collapseButton.setAttribute("aria-label", collapseButton.title);
     }
 
@@ -63,7 +64,6 @@ export function createWorkspaceController(
         if (panelCollapsed) setPanelCollapsed(false);
         const changed = activeLeftTab !== tab;
         activeLeftTab = tab;
-        workspace.dataset.leftTab = tab;
         sourcePane.hidden = tab !== "source";
         playbackPane.hidden = tab !== "playback";
         visualPane.hidden = tab !== "visual";
@@ -86,37 +86,65 @@ export function createWorkspaceController(
         if (workspace.dataset.view === "preview") setViewMode("split");
     }
 
-    function setEditorWidth(percent: number) {
-        const value = Math.min(75, Math.max(25, percent));
-        workspace.style.setProperty("--editor-width", `${value}%`);
-        divider.setAttribute("aria-valuenow", value.toFixed(0));
-        storeValue("jpfun-editor-width", String(value));
+    function bindResize(handle: HTMLElement, axis: "width" | "height") {
+        const vertical = axis === "height";
+        const storageKey = "jpfun-editor-" + axis;
+        const coordinate = vertical ? "clientY" : "clientX";
+        const extent = () => vertical ? window.innerHeight : workspace.clientWidth;
+
+        function resize(percent: number) {
+            const value = constrain(percent, 25, 75);
+            workspace.style.setProperty("--editor-" + axis, value + (vertical ? "dvh" : "%"));
+            if (!vertical) divider.setAttribute("aria-valuenow", value.toFixed(0));
+            else if (panelCollapsed) setPanelCollapsed(false);
+            return value;
+        }
+
+        const stored = Number(readStoredValue(storageKey));
+        if (Number.isFinite(stored) && stored > 0) resize(stored);
+
+        handle.onpointerdown = event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            const start = event[coordinate];
+            const size = editorPanel.getBoundingClientRect()[axis];
+            const total = extent();
+            let value: number | undefined;
+            handle.setPointerCapture(event.pointerId);
+            handle.onpointermove = move => {
+                if (move.pointerId !== event.pointerId) return;
+                const delta = (move[coordinate] - start) * (vertical ? -1 : 1);
+                if (value === undefined) {
+                    if (Math.abs(delta) < 5 || vertical && panelCollapsed && delta < 0) return;
+                    document.body.classList.add("resizing");
+                }
+                value = resize((size + delta) * 100 / total);
+            };
+            handle.onpointerup = up => {
+                if (vertical && value === undefined && Math.hypot(up.clientX - event.clientX, up.clientY - event.clientY) < 5) {
+                    setPanelCollapsed(!panelCollapsed);
+                }
+            };
+            handle.onlostpointercapture = () => {
+                handle.onpointermove = handle.onpointerup = handle.onlostpointercapture = null;
+                document.body.classList.remove("resizing");
+                if (value !== undefined) storeValue(storageKey, String(value));
+            };
+        };
+        handle.onkeydown = event => {
+            const [decrease, increase] = vertical ? ["ArrowDown", "ArrowUp"] : ["ArrowLeft", "ArrowRight"];
+            if (event.key !== decrease && event.key !== increase) return;
+            event.preventDefault();
+            const current = editorPanel.getBoundingClientRect()[axis] * 100 / extent();
+            storeValue(storageKey, String(resize(current + (event.key === increase ? 2 : -2))));
+        };
     }
 
-    divider.addEventListener("pointerdown", event => {
-        if (workspace.dataset.view !== "split") return;
-        divider.setPointerCapture(event.pointerId);
-        document.body.classList.add("resizing");
-    });
-
-    divider.addEventListener("pointermove", event => {
-        if (!divider.hasPointerCapture(event.pointerId)) return;
-        const bounds = workspace.getBoundingClientRect();
-        setEditorWidth(((event.clientX - bounds.left) / bounds.width) * 100);
-    });
-
-    divider.addEventListener("pointerup", event => {
-        if (divider.hasPointerCapture(event.pointerId)) divider.releasePointerCapture(event.pointerId);
-        document.body.classList.remove("resizing");
-    });
-
-    divider.addEventListener("keydown", event => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        const current = Number(divider.getAttribute("aria-valuenow")) || 40;
-        setEditorWidth(current + (event.key === "ArrowRight" ? 2 : -2));
-    });
-
+    bindResize(divider, "width");
+    bindResize(collapseButton, "height");
+    // 触摸拖完紧接着轻点时浏览器可能跳过 click，指针在抬起时处理，保留键盘激活
+    collapseButton.onclick = event => {
+        if (event.detail === 0) setPanelCollapsed(!panelCollapsed);
+    };
     for (const button of viewButtons) {
         button.addEventListener("click", () => {
             if (isViewMode(button.dataset.view)) setViewMode(button.dataset.view);
@@ -133,20 +161,14 @@ export function createWorkspaceController(
             }
         });
     }
-    collapseButton.addEventListener("click", () => {
-        setPanelCollapsed(!panelCollapsed);
-    });
     for (const button of rightTabs) {
         button.addEventListener("click", () => showResult(button.dataset.rightTab === "problems" ? "problems" : "preview"));
     }
 
-    const storedWidth = Number(readStoredValue("jpfun-editor-width"));
-    if (Number.isFinite(storedWidth) && storedWidth > 0) setEditorWidth(storedWidth);
     const storedView = readStoredValue("jpfun-view");
     if (isViewMode(storedView)) setViewMode(storedView);
     const storedLeftTab = readStoredValue("jpfun-left-tab");
     if (isLeftTab(storedLeftTab)) showSource(storedLeftTab, false);
-    else workspace.dataset.leftTab = "source";
 
     // 面板显隐、视图切换、拖分隔条都会改 editorHost 尺寸，重测量统一从这里走
     new ResizeObserver(() => editor.requestMeasure()).observe(editorHost);

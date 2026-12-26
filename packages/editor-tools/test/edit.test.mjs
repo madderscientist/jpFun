@@ -1,16 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_PAGE_CONFIG, compileScore } from "jpfun";
+import { DEFAULT_PAGE_CONFIG, analyzeScoreSyntax, compilePlayback, compileScore } from "jpfun";
+import { functionDefinitionsAt } from "@jpfun/editor-tools/language";
 import {
+    FunctionDraft,
     adjacentEditTarget,
+    appendFoldLayer,
     applyRelationCommand,
     applyScoreEditAction,
     applySourceEditsToText,
+    continuousSelection,
     createScoreEditIndex,
+    createScoreStructure,
+    deleteScoreSelection,
     editHitAt,
     editTargetAt,
+    editorFunctions,
+    emptyContentSlots,
+    formatFunctionCall,
+    functionFields,
+    functionSite,
     insertSlotAfter,
     mapSpanThroughEdits,
+    objectPath,
+    pageStartAt,
+    scoreObjectAt,
+    setFieldInput,
     stepOctave,
 } from "@jpfun/editor-tools/edit";
 import { createPreviewNavigationMap } from "@jpfun/editor-tools/navigation";
@@ -92,6 +107,34 @@ test("insertion slot meter progress only counts the preceding element's voice", 
     assert.equal(index.defaultInsertSlot.measureUsed.toNumber(), 1);
 });
 
+test("倚音续写留在原分支，连续输入保留本音、主轨时长和已有分组", () => {
+    for (const [source, expected] of [
+        ["2>1 5", "{2 3 4}>1 5"],
+        ["1<2 5", "1<{2 3 4} 5"],
+        ["{2/}>1 5", "{2/ 3 4}>1 5"],
+        ["1<{2 6} 5", "1<{2 3 4 6} 5"],
+        ["@grace(1, 2) 5", "@grace(1, {2 3 4}) 5"],
+        ["@grace({1}, {2}, post) 5", "@grace({1}, {2 3 4}, post) 5"],
+        ["2>6>1 5", "{2 3 4}>6>1 5"],
+        ["1<2 @br() 5", "1<{2 3 4} @br() 5"],
+    ]) {
+        let state = editState(source);
+        const duration = state.compiled.lowering.duration;
+        let cursor = state.index.streamTargets.find(t => t.pitch === "2").span;
+        for (const pitch of ["3", "4"]) {
+            const slot = insertSlotAfter(state.source, state.compiled, state.index, cursor);
+            const edit = runEdit(state.source, null, insertNote(slot, pitch));
+            assert.equal(selectedText(edit), pitch);
+            cursor = edit.result.nextSpan;
+            state = { source: edit.nextSource, compiled: edit.nextCompiled, index: edit.nextIndex };
+            const note = state.index.streamTargets.find(t => t.pitch === pitch);
+            assert.ok(note.graceBranchParent, source);
+            assert.ok(state.compiled.lowering.duration.equals(duration), source);
+        }
+        assert.equal(state.source, expected);
+    }
+});
+
 test("insertion slot after a line break follows the next line onto the next page", () => {
     const source = "@page(height=230px) 1 @br() 2 @br() 3 @br() 4 @br() 5";
     const { compiled, index } = editState(source);
@@ -149,6 +192,10 @@ test("selecting existing note modifies pitch with advance, octave, accidental, r
         ["{1 | 2}/", 0, rhythm(0), "1 | 2/"],
         ["{6>1 2}/", 1, rhythm(0), "6>1 2/"],
         ["@up(1,3) 2", 0, rhythm(1), "@up(1/,3) 2"],
+        ["@up(1, 3)", 0, octave(-1), "@up({1,}, 3)"],
+        ["@up(1, 3)", 0, { type: "set-pitch", pitch: "2" }, "@up(2, 3)"],
+        ["@up({1,}, {3})", 0, rhythm(1), "@up({1,/}, {3})"],
+        ["@box(@div({2,}, 1))", 0, rhythm(0), "@box({2,})"],
         ["{{1 2}/ 3}/", 0, rhythm(0), "1 2// 3/"],
         // 保留音名末尾的 force 标记
         ["#1! 2", 0, octave(1), "#1'! 2"],
@@ -195,6 +242,7 @@ test("toggling symbols and grace notes on a note", () => {
         ["1 _ $p ^ $f ^$accent 2", 0, toggle("mf"), "1 _ $mf ^$accent 2"],
         ["1^$pppp ^$f 2", 0, toggle("pppp"), "1 2"],
         ['1 _ @symbol(p, name="f", size=0.6em) 2', 0, toggle("mf"), '1 _ @symbol(p, name="mf", size=0.6em) 2'],
+        ["1_@$(p)", 0, toggle("f"), "1_@$(f)"],
         ["@up(1, $p) 2", 0, toggle("mf"), "@up(1, $mf) 2"],
         ["@up(1, $p) 2", 0, toggle("p"), "1 2"],
         ["@up(1, 3)/. 2", 0, toggle("p"), "{@up(1, 3)_$p}/. 2"],
@@ -231,13 +279,17 @@ test("multi-note relation commands (@tie, @gliss, @tuplet) and orphan label clea
     const relation = kind => index => index.targets.find(t => t.kind === "relation" && t.relationKind === kind);
 
     const tiedSource = applyRelation(source, { kind: "tie", targets });
-    assert.equal(tiedSource, "1/@t1 2/ 3/@t2 @tie(t1, t2) 5/");
+    assert.equal(tiedSource, "1/@t1 2/ 3/@t2 5/\n@tie(t1, t2)");
     assert.deepEqual(compileScore(tiedSource).diagnostics, []);
 
     // 删除时清理孤立标签，选中紧邻的前驱音符
     const delTie = runEdit(tiedSource, relation("tie"), remove);
     assert.equal(delTie.nextSource, source);
     assert.equal(selectedText(delTie), "3/");
+    assertEdits([
+        ['1@a 2@b @tempoCurve(a,b,"",-20)', 1, remove, "1"],
+        ['1@a 2@b 3@c @dyn(a,b,24) @tempoCurve(from=b,to=c,text="rit.")', relation("tempocurve"), remove, "1@a 2@b 3 @dyn(a,b,24)"],
+    ]);
     for (const [src, target, expected, selected] of [
         ["H.signature: 1=C 4/4\n1 2 3", 4, "H.signature: 1=C 4/4\n1 2", "2"],
         ["1@a 2@b 3@c @tie(a, b) @gliss(b, c)", 1, "1 3", "1"],
@@ -254,6 +306,262 @@ test("multi-note relation commands (@tie, @gliss, @tuplet) and orphan label clea
     assert.equal(tupletSource, "@tuplet({1/ 2/ 3/}, 2) 5/");
     assert.equal(runEdit(tupletSource, relation("tuplet"), remove).nextSource, source);
     assert.equal(runEdit("@tuplet({1/} {2/ 3/}, 2) 5/", relation("tuplet"), remove).nextSource, "{1/} {2/ 3/} 5/");
+});
+
+test("关系独占源码行，保留歌词、换行风格和重名标签的原有引用", () => {
+    const source = "N: 1 2 3 4 |\r\nL: a b c d\r\n\r\nN: 5 6";
+    const targets = editState(source).index.streamTargets.slice(0, 3);
+    const curve = applyRelation(source, { kind: "tempoCurve", targets, text: "rit.", deltas: [-5, -20] });
+    assert.equal(curve, 'N: 1@t1 2 3@t2 4 |\r\nL: a b c d\r\n@tempoCurve(t1, t2, "rit.", -5, -20)\r\n\r\nN: 5 6');
+    const compiled = compileScore(curve);
+    assert.equal(compiled.layout.lineCount, 2);
+    assert.deepEqual(compilePlayback(compiled.lowering).tempoMap.map(p => p.bpm), [120, 115, 100]);
+    assert.equal(runEdit(curve, i => i.targets.find(t => t.kind === "relation"), remove).nextSource, source);
+
+    const shadowed = "1@a 2@b @tie(a,b) | 3@a 4@b |";
+    const notes = editState(shadowed).index.streamTargets.filter(t => t.kind === "note");
+    const hidden = applyRelation(shadowed, { kind: "tempoCurve", targets: notes, deltas: [15] });
+    assert.equal(hidden, '1@t1 2@b @tie(t1,b) | 3@a 4@b |\n@tempoCurve(t1, b, "", 15)');
+    assert.deepEqual(compilePlayback(compileScore(hidden).lowering).tempoMap.map(p => p.performance), [0, 3]);
+});
+
+test("按函数签名回填、增删变长参数和改写自定义函数调用", () => {
+    const source = '@set(motif = @fun({ @note(@x) }, x="1")) @motif( "4" )';
+    const { syntax } = analyzeScoreSyntax(source);
+    const call = syntax.calls.at(-1);
+    const defs = functionDefinitionsAt(source, syntax, call.span.start);
+    const motif = defs.get("motif");
+    const fields = functionFields(motif, source, call);
+    assert.equal(fields[0].arg.name, "x");
+    fields[0].value = '"5"';
+    assert.equal(formatFunctionCall(motif, fields, source, call), '@motif( "5" )');
+
+    const volta = defs.get("volta");
+    const args = functionFields(volta);
+    ["a", "b", "1", "c"].forEach((value, i) => { args[i].value = value; });
+    args.push({ arg: { type: volta.extraArgs }, extra: true, value: "2" });
+    assert.equal(formatFunctionCall(volta, args), "@volta(a, b, 1, 2, open=c)");
+    args.pop();
+    assert.equal(formatFunctionCall(volta, args), "@volta(a, b, 1, open=c)");
+});
+
+function draftContext(source) {
+    return { ...editState(source), syntax: analyzeScoreSyntax(source).syntax, insertAt: source.length, selected: null };
+}
+
+test("原位选择保留空声部、叠层和倚音的容器边界，连续选区限于同一轨道", () => {
+    const ctx = draftContext('@voices(@voice({1 @div({2 3}) 4}), @voice({5}), @voice({})) @up({6}, {7}) @grace({1}, {2})');
+    const { root, items, holes } = createScoreStructure(ctx);
+    const [voices, up, grace] = root.items;
+    assert.deepEqual(root.items.map(o => o.name), ["voices", "up", "grace"]);
+    const [a, b, c, d, e, f, g, host, ornament] = items.filter(o => o.name === "note");
+    assert.deepEqual(objectPath(b).map(o => o.name), ["voices", "voice", "div", "note"]);
+    assert.deepEqual(continuousSelection(c, b), [b, c]);
+    assert.deepEqual(continuousSelection(a, d).map(o => o.name), ["note", "div", "note"]);
+    assert.deepEqual(continuousSelection(d, e), []);
+    assert.deepEqual(continuousSelection(f, g), []);
+    assert.deepEqual(continuousSelection(host, ornament), []);
+    assert.equal(f.container.owner, up);
+    assert.equal(ornament.container.owner, grace);
+    const empty = voices.slots[2].items[0].slots[0];
+    assert.equal(empty.span.start, ctx.source.indexOf("{}") + 1);
+    assert.equal(empty.span.end, empty.span.start);
+    assert.equal(holes.length, 1);
+    assert.equal(holes[0].container, empty);
+    assert.equal(holes[0].name, "empty");
+});
+
+test("结构索引用 AST 区分共享源码起点的叠层和声部简写", () => {
+    for (const [source, path] of [
+        ["1^3^5", ["up", "note"]],
+        ["@up({1}, {3}, {5})", ["up", "note"]],
+        ["N(A): 1 2\nN(B): 3 4", ["voices", "voice", "note"]],
+        ['@voices(@voice({1 2}, "A"), @voice({3 4}, "B"))', ["voices", "voice", "note"]],
+    ]) {
+        const { items } = createScoreStructure(draftContext(source));
+        const notes = items.filter(item => item.name === "note");
+        assert.ok(notes.length >= 3);
+        for (const note of notes) assert.deepEqual(objectPath(note).map(item => item.name), path);
+    }
+});
+
+test("嵌套叠层按原调用定位，同向加层只修改直接所属的叠层", () => {
+    for (const [source, expected] of [
+        ["@up(2, @down({3}, 4))", '@up(2, @down({3}, 4, ""))'],
+        ["@up(2, {@down(3, 4, gap=5px)}, gap=7px)", '@up(2, {@down(3, 4, "", gap=5px)}, gap=7px)'],
+        ["2^@down(3, 4)", '2^@down(3, 4, "")'],
+        ["@up(2, 3_4)", '@up(2, 3_4 _ "")'],
+    ]) {
+        const ctx = draftContext(source);
+        const { items } = createScoreStructure(ctx);
+        const { x, y, w, h } = items.find(i => i.target?.pitch === "4").bounds;
+        const selected = scoreObjectAt(items, x + w / 2, y + h / 2, 0);
+        const path = objectPath(selected);
+        assert.deepEqual(path.map(i => i.name), ["up", "down", "note"]);
+        for (const fold of path.slice(0, -1)) {
+            assert.equal(fold.slots.length, 2);
+            assert.equal(new FunctionDraft(ctx, functionSite(ctx, fold)).layers.length, 2);
+        }
+        const next = applySourceEditsToText(source, [appendFoldLayer(selected.container.owner)]);
+        assert.equal(next, expected);
+        assert.equal(createScoreStructure(draftContext(next)).holes.length, 1);
+    }
+});
+
+test("删除叠层力度只解开相应的下叠，保留其他音、力度和声部", () => {
+    const source = "1 @up(@down({2}, {@symbol(mp)}), @down({3}, {@symbol(fff)})) 3 @voices(@voice({6}))";
+    for (const [input, mark, expected] of [
+        [source, "@symbol(mp)", source.replace("@down({2}, {@symbol(mp)})", "2")],
+        [source, "@symbol(fff)", source.replace("@down({3}, {@symbol(fff)})", "3")],
+        ["@up(@down({2,}, {$mp}), 3)", "$mp", "@up({2,}, 3)"],
+        ["2^3_$mp", "$mp", "2^3"],
+    ]) {
+        const ctx = draftContext(input);
+        const { items } = createScoreStructure(ctx);
+        const symbol = items.find(i => i.name === "symbol" && input.slice(i.span.start, i.span.end) === mark);
+        const { edits } = deleteScoreSelection(ctx, [symbol]);
+        assert.equal(applySourceEditsToText(input, edits), expected);
+    }
+});
+
+test("空叠层与倚音按同位置的 0 预留数字盒，保留空位的零时值", () => {
+    function structure(source) {
+        const compiled = compileScore(source, { functions: editorFunctions });
+        const index = createScoreEditIndex(source, compiled);
+        return createScoreStructure({ source, compiled, index, syntax: analyzeScoreSyntax(source).syntax });
+    }
+    for (const source of ['@up(2, "")', '@down({#3}, "")', '@grace({1}, {""})', '@set(fontsize=28px) @grace(3, @up(1, ""))']) {
+        const [hole] = structure(source).holes;
+        const zero = structure(source.replace('""', "0")).items.find(i => i.target?.pitch === "0");
+        assert.deepEqual(hole.bounds, zero.bounds, source);
+        assert.ok(hole.bounds.h > hole.bounds.w);
+    }
+    assert.ok(compileScore('@up("", "")', { functions: editorFunctions }).lowering.duration.isZero());
+});
+
+test("隐式首页与显式分页分开定位，自动续页沿用上一页设置", () => {
+    const source = '1 2 @page(height=125px, top=30px, bottom=30px) 3 4 @br(gap=50px) 5 6 @page(width=600px) 7';
+    const compiled = compileScore(source);
+    assert.equal(compiled.layout.pages.length, 4);
+    assert.equal(pageStartAt(compiled, 0), undefined);
+    assert.equal(pageStartAt(compiled, 1).sourceSpan.start, source.indexOf("@page"));
+    assert.equal(pageStartAt(compiled, 2), pageStartAt(compiled, 1));
+    assert.equal(pageStartAt(compiled, 3).sourceSpan.start, source.lastIndexOf("@page"));
+});
+
+test("空声部的插入槽在花括号内，填写其他声部保留名称、歌词和间距", () => {
+    const ctx = draftContext("1 2 |");
+    const defs = functionDefinitionsAt(ctx.source, ctx.syntax, ctx.insertAt);
+    for (const name of ["voice", "voices"]) {
+        const draft = new FunctionDraft(ctx, { def: defs.get(name) });
+        const result = draft.build();
+        const next = draftContext(applySourceEditsToText(ctx.source, result.edits));
+        const slots = emptyContentSlots(next.source, next.syntax);
+        assert.equal(slots.length, name === "voice" ? 1 : 2);
+        const slot = insertSlotAfter(next.source, next.compiled, next.index, result.nextSpan);
+        assert.equal(slot.insertAt, slots[0].insertAt);
+        assert.match(runEdit(next.source, null, insertNote(slot, "3")).nextSource, /@voice\(\{3\}\)/);
+    }
+    const source = '@voices(@voice({1}, "A", "la", lyricGap=1em), @voice({}, "B"))';
+    const old = draftContext(source);
+    const draft = new FunctionDraft(old, functionSite(old, old.syntax.calls[0]));
+    draft.setContent(draft.layers[1], "3 4");
+    assert.equal(draft.build().callText, source.replace("{}", "{3 4}"));
+});
+
+test("删除空位时移除对应的声部，最后一个声部连同分组删除", () => {
+    const single = '@voices(@voice({}), connect="[1-1]")';
+    const group = draftContext(single);
+    const [hole] = createScoreStructure(group).holes;
+    for (const item of [hole, hole.container.owner]) {
+        assert.equal(applySourceEditsToText(single, deleteScoreSelection(group, [item]).edits), "");
+    }
+
+    const source = '@voices(@voice({1}), @voice({}), @voice({3}, "B"), connect="[1-1]{2-3:Both}")';
+    const ctx = draftContext(source);
+    const next = applySourceEditsToText(source, deleteScoreSelection(ctx, createScoreStructure(ctx).holes).edits);
+    assert.equal(next, '@voices(@voice({1}), @voice({3}, "B"), connect="[1-1]{2-2:Both}")');
+    assert.deepEqual(compileScore(next).diagnostics, []);
+});
+
+test("移除整个声部时清理跨声部关系，只保留仍有引用的标签", () => {
+    const source = "@voices(@voice({1@a 2@b}), @voice({3@c 4@d 5@e}))\n@tie(a,b)\n@tie(a,c)\n@tie(b,d)\n@tie(d,e)";
+    const ctx = draftContext(source);
+    const [voice] = createScoreStructure(ctx).items.filter(item => item.name === "voice");
+    const { edits } = deleteScoreSelection(ctx, [voice]);
+    assert.equal(applySourceEditsToText(source, edits), "@voices(@voice({3 4@d 5@e}))\n@tie(d,e)");
+
+    const short = draftContext("N(A): 1@a 2\nN(B): 3@b 4\n@tie(a,b)");
+    const group = createScoreStructure(short).root.items[0];
+    const draft = new FunctionDraft(short, functionSite(short, group));
+    draft.voiceName(draft.layers[0], "Solo");
+    draft.removeLayer(1);
+    const next = applySourceEditsToText(short.source, draft.build().edits);
+    assert.match(next, /\{1 2\}.*"Solo"/);
+    assert.doesNotMatch(next, /@tie/);
+    assert.deepEqual(compileScore(next).diagnostics, []);
+});
+
+test("删除选区与声部末音时一并清理关系，保留可继续输入的空位", () => {
+    for (const [source, count, expected] of [
+        ["1@a 2 3@b\n@tie(a,b)", 2, "3"],
+        ["@voice({1@a}) 3@b\n@tie(a,b)", 1, "@voice({}) 3"],
+        ["(1 2 3) 4", 2, "3 4"],
+    ]) {
+        const ctx = draftContext(source);
+        const notes = createScoreStructure(ctx).items.filter(i => i.name === "note");
+        const { edits } = deleteScoreSelection(ctx, continuousSelection(notes[0], notes[count - 1]));
+        assert.equal(applySourceEditsToText(source, edits), expected);
+    }
+});
+
+test("上下叠层按数量留空，空层不占时值，缩减后调回可恢复已填的层", () => {
+    const ctx = draftContext("");
+    const defs = functionDefinitionsAt(ctx.source, ctx.syntax, 0);
+    for (const name of ["up", "down"]) {
+        const draft = new FunctionDraft(ctx, { def: defs.get(name) });
+        draft.setContentCount(3);
+        const empty = draft.build().callText;
+        assert.ok(compileScore(empty).lowering.duration.isZero());
+        assert.equal(emptyContentSlots(empty, analyzeScoreSyntax(empty).syntax).length, 3);
+        ["1", "3", "5"].forEach((pitch, i) => draft.setContent(draft.layers[i], pitch));
+        draft.setContentCount(1);
+        draft.setContentCount(3);
+        assert.deepEqual(draft.layers.map(layer => draft.content(layer)), ["1", "3", "5"]);
+        const plan = compilePlayback(compileScore(draft.build().callText).lowering);
+        assert.deepEqual(plan.events.filter(e => e.kind === "note-on").map(e => e.midi).sort(), [60, 64, 67]);
+    }
+});
+
+test("函数草稿按声明限制拾取数量，回填关系时恢复谱面目标", () => {
+    const original = draftContext("1/ 2/ 3/ 4/ |");
+    const defs = functionDefinitionsAt(original.source, original.syntax, original.insertAt);
+    const [a, b, c, d] = original.index.streamTargets;
+    for (const kind of ["dyn", "gliss", "ottava", "tempocurve", "volta", "beam", "tie"]) {
+        const draft = new FunctionDraft(original, { def: defs.get(kind) });
+        assert.ok(draft.fields.every(f => f.arg.type !== "label"));
+        assert.equal(draft.ready, false);
+        assert.ok(draft.toggle(a) && draft.toggle(b));
+        assert.equal(draft.ready, true);
+        const many = kind === "tie" || kind === "beam";
+        assert.equal(draft.toggle(c), many || kind === "volta");
+        assert.equal(draft.toggle(d), many);
+        for (const field of draft.fields) {
+            if (field.arg.name === "pass") setFieldInput(field, "1");
+            if (field.arg.name === "dv") setFieldInput(field, "24");
+            if (field.arg.name === "text") setFieldInput(field, "rit.");
+        }
+        const result = draft.build();
+        if (kind === "volta") assert.match(result.callText, /open=v3/);
+        assert.equal(applySourceEditsToText(original.source, result.edits).slice(result.callStart), result.callText);
+        const next = draftContext(applySourceEditsToText(original.source, result.edits));
+        const site = functionSite(next, next.syntax.calls.at(-1));
+        const restored = new FunctionDraft(next, site);
+        assert.equal(restored.picked.length, draft.picked.length);
+        assert.equal(restored.build().callText, result.callText);
+        assert.ok(restored.toggle(restored.picked[0]));
+        assert.equal(restored.picked.length, draft.picked.length - 1);
+    }
 });
 
 test("mid-score meter change, barline type change, and barline reflow", () => {
@@ -280,6 +588,7 @@ test("mid-score meter change, barline type change, and barline reflow", () => {
         ['@key("F#", size=1em) 1', 0, { type: "set-key", tonality: "G" }, '@key("G", size=1em) 1'],
         ["@tempo(120, size=1em) 1", 0, { type: "set-tempo", bpm: 96 }, "@tempo(96, size=1em) 1"],
         ["@bar(length=2em) 1", 0, { type: "set-bar", barType: 3 }, "@bar(length=2em, type=3) 1"],
+        ["@|(length=2em) 1", 0, { type: "set-bar", barType: 3 }, "@|(length=2em, type=3) 1"],
     ]);
 
     assert.equal(runEdit("1 2@b @tie(b, b)", 1, remove).nextSource.trim(), "1");
@@ -470,8 +779,8 @@ test("paren tie relations: indexing, direct deletion, and endpoint deletion clea
 
     // 为括号内末尾端点（含挂在 ) 后的标签）施加关系命令时，调用语句落在括号与标签之外
     for (const [relSrc, expected] of [
-        ["(1 2)", "(1@o1 2@o2) @ottava(o1, o2, 1)"],
-        ["(1 2)@a", "(1@o1 2)@a @ottava(o1, a, 1)"],
+        ["(1 2)", "(1@o1 2@o2)\n@ottava(o1, o2, 1)"],
+        ["(1 2)@a", "(1@o1 2)@a\n@ottava(o1, a, 1)"],
     ]) {
         const targets = editState(relSrc).index.streamTargets.slice(0, 2);
         const next = applyRelation(relSrc, { kind: "ottava", targets, shift: 1 });

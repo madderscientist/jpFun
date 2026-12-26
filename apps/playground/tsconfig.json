@@ -12,5 +12,5 @@
     "types": ["vite/client"],
     "noEmit": true
   },
-  "include": ["./*.ts"]
+  "include": ["./**/*.ts"]
 }

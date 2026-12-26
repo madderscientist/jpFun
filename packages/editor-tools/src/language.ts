@@ -13,6 +13,7 @@ import {
     resolveArgType,
     SymbolNode,
     type ASTNodeBase,
+    type BuiltinFunction,
     type CallInfo,
     type FunctionArgDef,
     type FunctionDef,
@@ -22,14 +23,16 @@ import {
     type SyntaxToken,
 } from "jpfun";
 
-export const functionDefinitions: ReadonlyMap<string, FunctionDef> = new Map(
-    defaultFunctions.flatMap(fnClass => {
-        const def = fnClass.def;
-        if (!def) return [];
-        const names = Array.isArray(def.name) ? def.name : [def.name];
-        return names.map(name => [name.toLowerCase(), def] as const);
-    }),
-);
+export function definitionsFor(functions: readonly BuiltinFunction[]): ReadonlyMap<string, FunctionDef> {
+    const definitions = new Map<string, FunctionDef>();
+    for (const { def } of functions) {
+        if (!def) continue;
+        for (const name of Array.isArray(def.name) ? def.name : [def.name]) definitions.set(name.toLowerCase(), def);
+    }
+    return definitions;
+}
+
+export const functionDefinitions = definitionsFor(defaultFunctions);
 
 /** 把 core 的系统变量表包装成 `FunctionArgDef`，使 `@set` 的内置选项能直接复用 `argumentDoc` 和参数补全 */
 const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = new Map(
@@ -235,6 +238,15 @@ function collectUserBindings(
         }
     }
     return bindings;
+}
+
+/** 内置函数及当前位置可调用的自定义函数、乐谱变量，键为小写调用名 */
+export function functionDefinitionsAt(source: string, analysis: SyntaxAnalysis, pos: number, definitions = functionDefinitions) {
+    const available = new Map(definitions);
+    for (const [name, binding] of collectUserBindings(source, analysis, pos, definitions)) {
+        if (binding.def) available.set(name, binding.def);
+    }
+    return available;
 }
 
 /** 光标位于参数表达式（而非乐谱正文或 `{…}` 内容块）内时返回 true */

@@ -26,7 +26,7 @@ export interface RhythmSpec {
 }
 
 /** 支持可视化拾取与删除的多音关系命令类别 */
-export const RELATION_KINDS = ["tie", "gliss", "tuplet", "dyn", "ottava", "volta", "beam"] as const;
+export const RELATION_KINDS = ["tie", "gliss", "tuplet", "dyn", "ottava", "volta", "beam", "tempocurve"] as const;
 export type RelationKind = (typeof RELATION_KINDS)[number];
 
 /** 所有谱面可编辑目标共享的基础几何与源码定位字段 */
@@ -112,6 +112,13 @@ export interface TempoEditTarget extends StreamTargetBase {
 export interface RestEditTarget extends StreamTargetBase {
     readonly kind: "rest";
     readonly measures: number;
+    readonly labelNode?: ASTLabelNode;
+}
+
+export type LabelTarget = NoteEditTarget | DashEditTarget | RestEditTarget;
+
+export function isLabelTarget(target: ScoreEditTarget): target is LabelTarget {
+    return target.kind === "note" || target.kind === "dash" || target.kind === "rest";
 }
 
 export interface RelationEditTarget extends BaseEditTarget {
@@ -142,6 +149,8 @@ export interface ActiveMeterInfo {
 export interface ScoreInsertSlot {
     readonly insertAt: number;
     readonly afterSpan: SourceSpan | null;
+    /** 倚音正文的源码范围，用于在单个操作数扩展成一组音符时保留归属 */
+    readonly graceSpan?: SourceSpan;
     readonly region: Rect;
     readonly meter: ActiveMeterInfo | null;
     readonly measureUsed: Fraction;
@@ -183,6 +192,14 @@ export type RelationCommandSpec =
     | { readonly kind: "tie" | "gliss" | "beam"; readonly targets: readonly ScoreEditTarget[] }
     | { readonly kind: "tuplet"; readonly targets: readonly ScoreEditTarget[]; readonly normal?: number }
     | { readonly kind: "dyn"; readonly targets: readonly ScoreEditTarget[]; readonly dv?: number }
+    | {
+        readonly kind: "tempoCurve" | "tempocurve";
+        readonly targets: readonly ScoreEditTarget[];
+        /** 只给偏移量时默认隐藏文字，两者都省略时默认 rit. */
+        readonly text?: string;
+        /** 相对起速的 BPM 偏移量，按记谱时值等距分布 */
+        readonly deltas?: readonly number[];
+    }
     | { readonly kind: "ottava"; readonly targets: readonly ScoreEditTarget[]; readonly shift?: number }
     | { readonly kind: "volta"; readonly targets: readonly ScoreEditTarget[]; readonly pass?: number };
 
