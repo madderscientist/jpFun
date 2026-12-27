@@ -265,14 +265,21 @@ export function evalArg(ctx: ParserContext, span: SourceSpan, type: paramType, r
  */
 export function invoke(ctx: ParserContext, call: GrammarCallNode, inScore: true): ASTNodeBase;
 export function invoke(ctx: ParserContext, call: CallInfo, inScore: false): Value;
-export function invoke(ctx: ParserContext, call: CallInfo | GrammarCallNode, inScore: boolean): any {
+export function invoke(ctx: ParserContext, call: GrammarCallNode | (CallInfo & { typed?: never }), inScore: boolean): any {
     const name = call.name.toLowerCase();
-    const target = ctx.functions.get(name) ?? getVariable(ctx, name);
-    if (inScore && target?.def && target.parse) return target.parse(ctx, call as GrammarCallNode);
-    let value: any;
-    if (typeof target?.evaluate === "function") value = target.evaluate(ctx, call as CallInfo);
+    const registered = ctx.functions.get(name);
+    // 语法糖已按节点函数的约定组好参数，缺少对应的 parse 属于注册错误
+    if (call.typed) {
+        if (typeof registered?.parse !== "function")
+            throw new TypeError(`Syntax sugar requires a registered node function: @${name}`);
+        return registered.parse(ctx, call);
+    }
+    const target = registered ?? getVariable(ctx, name);
+    if (inScore && target?.def && target.parse) return target.parse(ctx, call);
+    let value: Value | undefined;
+    if (typeof target?.evaluate === "function") value = target.evaluate(ctx, call);
     else if (isContentValue(target)) {
-        ctx.resolveArgs({ args: [] }, call as CallInfo);  // 内容变量没有参数，传参只得到警告
+        ctx.resolveArgs({ args: [] }, call);  // 内容变量没有参数，传参只得到警告
         value = target;
     } else {
         const kind = target === undefined ? "UnknownFunction" : "NotAFunction";

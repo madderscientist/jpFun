@@ -304,7 +304,7 @@ export class ASTFunctionNode extends ASTNodeBase {
 /**
  * 内置函数统一契约（位于 ASTFunctionNode 之上的抽象，继承 Callable）：
  * 节点函数类与值函数（如 `@fun`、`@if`）同表登记，共用 def 与 evaluate（表达式语境）；
- * 节点函数额外提供 parse（乐谱语境直接构造节点），未提供 parse 时按值调用处理（内容值就地展开，其他值忽略）
+ * 节点函数提供 parse，接收乐谱中的显式调用或语法糖组好的参数。值函数通过显式调用求值，乐谱中只展开内容值
  */
 export interface BuiltinFunction extends Callable {
     def?: FunctionDef;

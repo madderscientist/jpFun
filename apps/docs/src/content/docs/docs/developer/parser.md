@@ -153,10 +153,10 @@ interface CallInfo {
 
 所有可调用对象统一实现 `Callable { evaluate(ctx, call): Value; span?: SourceSpan }`，由 `typeof value?.evaluate === "function"` 判别，使内置函数与用户函数在求值层完全同构：
 
-- **内置函数（`BuiltinFunction extends Callable`）**：节点函数类与值函数（`@fun`、`@if`）同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（经 `resolveArgs(def, call)` 构造节点）；值函数不提供 `parse`，在乐谱中调用时自动走求值路径展开或忽略。
+- **内置函数（`BuiltinFunction extends Callable`）** 包括节点函数类与值函数（`@fun`、`@if`），二者同表登记，共用 `def` 与 `evaluate`。`ASTFunctionNode` 默认提供 `static evaluate`（返回调用原文的惰性 `ContentValue`）和 `static parse`（构造节点）。`parse` 对显式调用执行 `resolveArgs(def, call)`，对 `typed: true` 的调用直接使用语法糖提供的 `FunctionArgs`。
 - **用户函数（`@fun`）**：在 `fun/index.ts` 内部直接构造闭包 `Callable`，`evalExpr.ts` 不感知其内部结构。调用时在其 `evaluate` 内完成 `resolveArgs` 匹配、`argValues` 取值与 `enter(span, bound)` 建子上下文求值，函数体得到的内容值自动拍下本次形参快照。
 
-乐谱与表达式两种语境共用 `invoke` 单次查表分派：
+乐谱和表达式中的显式调用共用 `invoke`，先查函数注册表，未命中时再查同名变量。
 
 | 调用位置 | 入口 | 节点函数（含变量传入） | 其他（值函数 / 用户函数 / 内容变量） |
 | --- | --- | --- | --- |
@@ -188,7 +188,9 @@ interface CallInfo {
 
 ### 原子解析：`1`
 
-音符钩子仅凭字符就能确定参数，直接返回 `kind: "call"`、`typed: true` 的调用节点。第二轮将这些参数交给构造函数，得到音符 AST。普通显式调用的参数则由 `parseCallNode` 按声明解析。
+音符钩子仅凭字符就能确定参数，直接返回 `kind: "call"`、`typed: true` 的调用节点。第二轮的 `parseCallNode` 只在注册表中查找 `note`，将调用交给它的 `parse`。替换音符实现时，插件需要接受简写提供的参数名和类型。
+
+自定义函数表需要配齐语法糖调用的节点函数。例如 `H.tempo: 94` 依赖注册的 `tempo`。目标未注册或缺少 `parse` 时，`invoke` 会抛出带目标函数名的 `TypeError`。
 
 ### 前向消费：`1/`
 
@@ -262,17 +264,18 @@ flowchart TD
     M -->|"brace {…}"| Brace["new ParserContext(this).parse<br/>→ ASTBraceNode"]
     M -->|"label @a"| Label["绑定到 labelableNodes.at(-1)<br/>→ ASTLabelNode"]
     M -->|"sugar"| Sugar["node.relation(ctx, …)<br/>中缀/行语法糖 → 直接 new AST节点"]
-    M -->|"call @f(…)"| PCN["parseCallNode → invoke(ctx, call, inScore=true)<br/>单次查 ctx.functions ?? getVariable"]
+    M -->|"call"| PCN["parseCallNode → invoke(ctx, call, inScore=true)<br/>查 ctx.functions，显式调用可回落到 getVariable"]
 
     subgraph ScoreBoundary ["乐谱落地边界（仅此处将内容实例化为 ASTNodeBase）"]
-        PCN -->|"命中节点函数 target.parse<br/>（含变量传入的内置节点函数）"| NParse["ASTFunctionNode.parse"]
+        PCN -->|"命中节点函数 target.parse"| NParse["ASTFunctionNode.parse"]
         NParse -->|"call.typed"| NewNode["new Ctor(span, args, ctx, null)"]
         NParse -->|"普通调用"| RArgsN["resolveArgs(def, call)<br/>① 按槽位去重保胜出序 → ② 锁定 labelCutoff 求值与展开"]
         RArgsN -->|"传可选 call?: CallInfo"| NewNode
 
-        PCN -->|"Callable（@if / @fun / 用户函数）<br/>或内容变量 ContentValue"| EvalS["target.evaluate(ctx, call) 或取 ContentValue"]
+        PCN -->|"显式调用值函数、用户函数或内容变量"| EvalS["target.evaluate(ctx, call) 或取 ContentValue"]
+        PCN -->|"显式调用的目标缺失或不可调用"| Unused["诊断 → 占位 ASTFunctionNode"]
         EvalS -->|"得到 ContentValue"| ExpScore["expandContent(val, span, true, unwrap=false)<br/>→ ASTBraceNode"]
-        EvalS -->|"其他值 / 未知或不可调用"| Unused["W_UNUSED_VALUE / 诊断<br/>→ 占位 ASTFunctionNode"]
+        EvalS -->|"其他值（W_UNUSED_VALUE）"| Unused
     end
 
     Expand["expandContent → sub.parse<br/>内容值：enter 计入预算并注入 params<br/>参数原文：普通子上下文，同 {…}"]

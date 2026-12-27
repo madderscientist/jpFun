@@ -5,6 +5,7 @@ import { Diagnostic, ErrorDiagnostic } from "../src/diagnostic.js";
 import { ASTLabelNode, type ASTNodeBase, ASTTextNode, type FunctionDef } from "../src/functions/ASTtypes.js";
 import { DashNode } from "../src/functions/dash/index.js";
 import { defaultFunctions } from "../src/functions/default.js";
+import { TempoNode } from "../src/functions/tempo/index.js";
 import { UpNode } from "../src/functions/up/index.js";
 import type { SyntaxTokenKind } from "../src/parser/grammarType.js";
 import { readCall } from "../src/parser/parse-utils/call-utils.js";
@@ -231,6 +232,17 @@ test("观察者不接管节点时语法错误照常抛出", () => {
         return false;
     }));
     deepStrictEqual(seen, ["call"], "the node must be observed before validation throws");
+});
+
+test("语法糖要求注册对应的节点函数，显式调用可以通过变量转发", () => {
+    const functions = defaultFunctions.filter(fn => fn !== TempoNode);
+    const options = { functions, variables: { tempo: TempoNode } };
+    const missingParser = { name: "TypeError", message: /@tempo\b/ };
+    compileValid("@tempo(94)", options);
+    throws(() => compileScore("H.tempo: 94", options), missingParser);
+
+    functions.push({ def: TempoNode.def, evaluate: () => 94 });
+    throws(() => compileScore("H.tempo: 94", { functions }), missingParser);
 });
 
 test("参数不足的调用在严格与宽容模式下各自处理", () => {
