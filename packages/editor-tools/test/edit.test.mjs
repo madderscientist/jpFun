@@ -10,6 +10,7 @@ import {
     applyScoreEditAction,
     applySourceEditsToText,
     continuousSelection,
+    createScoreEditor,
     createScoreEditIndex,
     createScoreStructure,
     deleteScoreSelection,
@@ -187,6 +188,10 @@ test("selecting existing note modifies pitch with advance, octave, accidental, r
         // 附点与减时线可以独立调整
         ["5/ 2/", 0, { type: "set-rhythm", rhythm: { dot: 1 } }, "5/. 2/"],
         ["5/. 2/", 0, { type: "set-rhythm", rhythm: { div: 0 } }, "5. 2/"],
+        ["1", 0, rhythm(4, 3), "1///.."],
+        ["@.(3, n=1).", 0, { type: "set-rhythm", rhythm: { dot: 1 } }, "@.(3, n=1)"],
+        ["{@set(note.octave=5) C}/ E", 0, rhythm(0), "{@set(note.octave=5) C} E"],
+        ["{@set(note.octave=5) C}. E", 0, rhythm(0), "{@set(note.octave=5) C} E"],
         // 拆开共享减时块时保留内部结构和兄弟节点的时值
         ["{1 2}/", 0, rhythm(0), "1 2/"],
         ["{1 | 2}/", 0, rhythm(0), "1 | 2/"],
@@ -215,6 +220,24 @@ test("selecting existing note modifies pitch with advance, octave, accidental, r
         const res = runEdit("@set(note.acc=#) @note(1)", 0, action);
         assert.equal(res.nextSource, expected);
         assert.equal(res.nextIndex.streamTargets[0].acc, acc);
+    }
+});
+
+test("移除时值层时保留局部设置、相邻音名和选区边界", () => {
+    for (const fn of ["div", "dot"]) {
+        const { nextCompiled } = runEdit(`@${fn}(@set(note.octave=5) C) E`, 0, { type: "set-rhythm", rhythm: { [fn]: 0 } });
+        const notes = compilePlayback(nextCompiled.lowering).events.filter(e => e.kind === "note-on");
+        assert.deepEqual(notes.map(e => e.midi), [72, 64]);
+    }
+    for (const [source, index, expected, selected] of [
+        ["C4/.2", 0, "C4 2", "C4"],
+        ["C4@div(2)", 1, "C4 2", "2"],
+        ["1#/2", 0, "1# 2", "1#"],
+        ["1/2", 0, "12", "1"],
+    ]) {
+        const result = runEdit(source, index, rhythm(0));
+        assert.equal(result.nextSource, expected);
+        assert.equal(selectedText(result), selected);
     }
 });
 
@@ -348,6 +371,27 @@ test("按函数签名回填、增删变长参数和改写自定义函数调用",
 function draftContext(source) {
     return { ...editState(source), syntax: analyzeScoreSyntax(source).syntax, insertAt: source.length, selected: null };
 }
+
+test("改写内外调用各自的参数，保留被覆盖的实参与原始格式", () => {
+    const ctx = draftContext("@div(@n(1, octave=@unused(), Octave=), 1)");
+    const [outer, inner] = ctx.syntax.calls.slice(0, 2).map(call => new FunctionDraft(ctx, functionSite(ctx, call)));
+    assert.deepEqual(inner.build().edits, []);
+    inner.setArg("octave", "1");
+    inner.setArg("color", "#abc");
+    outer.setArg(1, "2");
+    const edits = [...inner.build(false).edits, ...outer.build(false).edits];
+    assert.equal(applySourceEditsToText(ctx.source, edits), "@div(@n(1, octave=@unused(), Octave=1, color=#abc), 2)");
+});
+
+test("空位置继承设置，具名空值复位，按位置改参跳过仅命名参数", () => {
+    const ctx = draftContext("@set(note.acc=#) @n(1, , 2, #f00, true)");
+    const draft = new FunctionDraft(ctx, functionSite(ctx, ctx.syntax.calls.at(-1)));
+    assert.equal(draft.arg("acc").value, undefined);
+    draft.setArg(4, "false");
+    assert.equal(draft.build().callText, "@n(1, , 2, #f00, false)");
+    draft.setArg("acc", "");
+    assert.equal(draft.build().callText, "@n(1, , 2, #f00, false, acc=)");
+});
 
 test("原位选择保留空声部、叠层和倚音的容器边界，连续选区限于同一轨道", () => {
     const ctx = draftContext('@voices(@voice({1 @div({2 3}) 4}), @voice({5}), @voice({})) @up({6}, {7}) @grace({1}, {2})');
@@ -557,11 +601,36 @@ test("函数草稿按声明限制拾取数量，回填关系时恢复谱面目�
         const next = draftContext(applySourceEditsToText(original.source, result.edits));
         const site = functionSite(next, next.syntax.calls.at(-1));
         const restored = new FunctionDraft(next, site);
+        const unchanged = restored.build();
         assert.equal(restored.picked.length, draft.picked.length);
-        assert.equal(restored.build().callText, result.callText);
+        assert.equal(unchanged.callText, result.callText);
+        assert.deepEqual(unchanged.nextSpan, restored.picked.at(-1).span);
         assert.ok(restored.toggle(restored.picked[0]));
         assert.equal(restored.picked.length, draft.picked.length - 1);
+        if (many) assert.notEqual(restored.build(false).callText, result.callText);
     }
+});
+
+test("关系按点选顺序绑定端点，连梁按谱面排序，调用写在所有端点之后", () => {
+    for (const [kind, source, order, expected] of [
+        ["tie", "1 2 3 @br() 4\n@br() 5", [1, 2, 4, 3], "1@t1 2@t2 3@t3 @br() 4@t4\n@tie(t1, t2, t4, t3)\n@br() 5"],
+        ["beam", "1/@a 2/@b 3/@c 4/@d", [1, 2, 4, 3], "1/@a 2/@b 3/@c 4/@d\n@beam(a, b, c, d)"],
+        ["gliss", "1@a 2@b", [2, 1], "1@a 2@b\n@gliss(b, a)"],
+    ]) {
+        const score = createScoreEditor(source);
+        const targets = order.map(i => score.index.streamTargets[i - 1]);
+        const draft = new FunctionDraft(score, { def: score.definitions.get(kind) });
+        for (const target of targets) draft.toggle(target);
+        assert.equal(applySourceEditsToText(source, draft.build().edits), expected);
+        assert.equal(applyRelation(source, { kind, targets }), expected);
+    }
+});
+
+test("删除连音线末端时保留其余端点的折返顺序", () => {
+    const score = createScoreEditor("1@a 2@b 3@c 4@d 5@e @tie(a,b,d,c,e)");
+    const draft = new FunctionDraft(score, functionSite(score, score.calls()[0]));
+    draft.picked.pop();
+    assert.equal(draft.build().callText, "@tie(a, b, d, c)");
 });
 
 test("mid-score meter change, barline type change, and barline reflow", () => {
@@ -579,6 +648,8 @@ test("mid-score meter change, barline type change, and barline reflow", () => {
         ["@meter(2,4) @tuplet({1/ 2/ 3/}, 2) 4 |", 0, reflowBars, "@meter(2,4) @tuplet({1/ 2/ 3/}, 2) 4 |"],
         ["@tuplet({1/ 2/ 3/}, 2)", null, appendNote("4"), "@tuplet({1/ 2/ 3/}, 2) 4"],
         ["@meter(2,4) 1^3 2 |", 0, reflowBars, "@meter(2,4) 1^3 2 |"],
+        ["@meter(2,4) 1 2 @bar(0, 1em) 3 4", 0, reflowBars, "@meter(2,4) 1 2 @bar(0, 1em) 3 4 |"],
+        ["@meter(2,4) 1 @bar(0,1em) C4|2 1@a |2", 0, reflowBars, "@meter(2,4) 1 @bar(0,1em) C4 2 | 1@a 2 |"],
         ["{1 2}/", null, appendNote("3"), "{1 2}/ 3"],
         ["1 2 3 4 |", null, { type: "insert-line-break" }, "1 2 3 4 |\n\n"],
         ["1 2 3 4 |\n\n", null, appendNote("5"), "1 2 3 4 |\n\n5"],

@@ -5,9 +5,7 @@ import {
     compilePlayback,
     compileScore,
     lowerScore,
-    transformNotes,
     type NotationFactory,
-    type NoteTransform,
     type SourceEdit,
 } from "jpfun";
 import { createDiagnosticsController } from "./diagnostics.js";
@@ -19,7 +17,8 @@ import {
 } from "./document.js";
 import { PLAYGROUND_EXAMPLE } from "./example.js";
 import { applySourceEdits, createSourceEditor, redoSourceEdit, revealSourcePosition, undoSourceEdit } from "./editor.js";
-import { publishSemanticAst } from "./jpfun-language.js";
+import { publishSemanticAst, sourceSyntax } from "./jpfun-language.js";
+import { pitchChange, type PitchOperation } from "./pitch.js";
 import { createDropdown, readStoredValue, requiredElement, storeValue } from "./platform.js";
 import {
     createPreviewController,
@@ -29,8 +28,11 @@ import {
 import { initializeTheme } from "./theme.js";
 import { createWorkspaceController, type LeftTab } from "./workspace.js";
 import { createPlaybackController, type PlaybackController } from "./playback.js";
-import { createVisualEditController, type CompiledDocument, type VisualEditController } from "./visual/controller.js";
-import { applySourceEditsToText, editorFunctions, reflowLineBreaks, type ScoreEditResult } from "@jpfun/editor-tools/edit";
+import { createVisualEditController, type VisualEditController } from "./visual/controller.js";
+import {
+    applySourceEditsToText, createScoreEditor, editorFunctions, reflowLineBreaks,
+    type ScoreChange, type ScoreEditResult, type ScoreEditor,
+} from "@jpfun/editor-tools/edit";
 
 const POSSIBLE_SCORE_MIME_TYPES = new Set([
     "",
@@ -73,7 +75,7 @@ let preview: PreviewController;
 let documents: ReturnType<typeof createDocumentController>;
 let playback: PlaybackController | undefined;
 let visualEdit: VisualEditController | undefined;
-let latest: CompiledDocument | null = null;
+let latest: ScoreEditor | null = null;
 let playbackSource: string | null = null;
 let playbackDiagnostics: Diagnostic[] = [];
 // 排版必须按最终绘制的字体测量，否则字形宽度会与盒子对不上
@@ -334,6 +336,8 @@ function updateDocumentStatus() {
     statusMessage.title = "";
 }
 
+type CompiledDocument = Pick<ScoreEditor, "source" | "compiled"> & { index?: ScoreEditor["index"] };
+
 function compilePlaybackPlan({ source, compiled }: CompiledDocument) {
     playbackSource = source;
     playbackDiagnostics = [];
@@ -366,12 +370,14 @@ function ensureCompiled() {
 }
 
 /** 先编译候选源码拦截错误，再写入编辑器，并直接复用这次编译结果渲染 */
-function commitCheckedEdits(original: string, edits: readonly SourceEdit[], next?: ScoreEditResult["next"]): boolean {
+function commitCheckedEdits(original: string, change: readonly SourceEdit[] | ScoreChange, next?: ScoreEditResult["next"]): boolean {
+    const { edits, mapSpan } = "edits" in change ? change : { edits: change };
+    if (!edits.length) return false;
     const candidate = applySourceEditsToText(original, edits);
     const checked = next ?? { compiled: compileScore(candidate, compileOptions) };
     const error = checked.compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
     if (error) throw error;
-    return writeAndRender(() => applySourceEdits(editor, original, edits), { source: candidate, ...checked });
+    return writeAndRender(() => applySourceEdits(editor, original, edits, mapSpan), { source: candidate, ...checked });
 }
 
 /** 同步写入编辑器后立即重编译；诊断与状态栏由 compileAndRender 统一刷新，无需先清空再排队防抖渲染 */
@@ -393,9 +399,10 @@ function compileAndRender(checked?: CompiledDocument) {
     const startedAt = performance.now();
     const sourceText = source();
     try {
-        const current = checked?.source === sourceText ? checked : { source: sourceText, compiled: compileScore(sourceText, compileOptions) };
-        latest = current;
+        const options = { ...compileOptions, syntax: sourceSyntax(editor.state) };
+        const current = createScoreEditor(sourceText, checked?.source === sourceText ? { ...options, ...checked } : options);
         const { compiled } = current;
+        latest = current;
         if (playbackSource !== sourceText) {
             playbackDiagnostics = [];
         }
@@ -462,13 +469,19 @@ if (storedExportPpi !== null) exportPpiInput.value = storedExportPpi;
 normalizedExportPpi();
 exportPpiInput.addEventListener("change", normalizedExportPpi);
 /** 先验证候选源码再提交；失败时保留当前文档和预览，成功后沿用正常编辑失效流程 */
-function runSourceEdit(operation: NoteTransform | "reflow-lines", barsPerLine?: number) {
+function runSourceEdit(operation: PitchOperation | "reflow-lines", barsPerLine?: number) {
     if (editor.composing) return;
     const reflow = operation === "reflow-lines";
+    const unchanged = reflow ? "换行无需修改" : "音高无需修改";
     const tab = workspace.getSourceTab();
-    if (reflow && tab === "visual") {
-        if (!visualEdit?.reflowLines(barsPerLine) && statusMessage.dataset.state !== "error") {
-            statusMessage.textContent = "换行无需修改";
+    if (tab === "visual") {
+        const changed = reflow ? visualEdit?.reflowLines(barsPerLine) : visualEdit?.transformPitch(operation);
+        if (!changed && statusMessage.dataset.state !== "error") {
+            statusMessage.textContent = unchanged;
+        } else if (changed && statusMessage.dataset.state === "ok") {
+            // 音名互转时谱面可能完全相同
+            if (operation === "to-absolute") statusMessage.textContent = "已转为绝对音高";
+            if (operation === "to-relative") statusMessage.textContent = "已转为相对音高";
         }
         return;
     }
@@ -479,15 +492,14 @@ function runSourceEdit(operation: NoteTransform | "reflow-lines", barsPerLine?: 
     const selected = useSelection ? editor.state.selection.ranges.filter(range => !range.empty) : [];
     const ranges = selected.length ? selected.map(({ from, to }) => ({ start: from, end: to })) : undefined;
     try {
-        const edits = reflow
-            ? reflowLineBreaks(original, compiled, { ...compileOptions, barsPerLine, ranges })
-            : transformNotes(original, compiled.lowering, operation, ranges, candidate => lowerScore(candidate).lowering);
-        if (!edits.length) {
+        const change = reflow
+            ? reflowLineBreaks(original, compiled, { ...compileOptions, barsPerLine, ranges, preserveCalls: true })
+            : pitchChange(current, operation, ranges && { ranges });
+        if (!commitCheckedEdits(original, change)) {
             updateDocumentStatus();
-            statusMessage.textContent = reflow ? "换行无需修改" : "音高无需修改";
+            statusMessage.textContent = unchanged;
             return;
         }
-        if (!commitCheckedEdits(original, edits)) updateDocumentStatus();
         if (useSelection) editor.focus();
     } catch (error) {
         if (reflow) return showStatusError("自动换行失败", error);
@@ -497,23 +509,17 @@ function runSourceEdit(operation: NoteTransform | "reflow-lines", barsPerLine?: 
     }
 }
 
-const pitchMenu = requiredElement<HTMLElement>("#pitchMenu");
-const closePitchMenu = createDropdown(requiredElement<HTMLButtonElement>("#pitchButton"), pitchMenu);
-for (const button of pitchMenu.querySelectorAll<HTMLButtonElement>("[data-note-transform]")) {
-    button.addEventListener("click", () => {
-        closePitchMenu();
-        runSourceEdit(button.dataset.noteTransform as NoteTransform);
-    });
-}
-
-const lineBreakMenu = requiredElement<HTMLElement>("#lineBreakMenu");
-const closeLineBreakMenu = createDropdown(requiredElement<HTMLButtonElement>("#lineBreakButton"), lineBreakMenu);
-for (const button of lineBreakMenu.querySelectorAll<HTMLButtonElement>("[data-reflow-lines]")) {
-    button.addEventListener("click", () => {
-        closeLineBreakMenu();
-        const raw = button.dataset.reflowLines;
-        runSourceEdit("reflow-lines", raw === "auto" ? undefined : Number(raw));
-    });
+for (const id of ["pitch", "lineBreak"]) {
+    const menu = requiredElement<HTMLElement>(`#${id}Menu`);
+    const close = createDropdown(requiredElement(`#${id}Button`), menu);
+    for (const button of menu.querySelectorAll("button")) {
+        button.addEventListener("click", () => {
+            const { noteTransform, reflowLines } = button.dataset;
+            close();
+            if (noteTransform) runSourceEdit(noteTransform as PitchOperation);
+            else if (reflowLines) runSourceEdit("reflow-lines", reflowLines === "auto" ? undefined : Number(reflowLines));
+        });
+    }
 }
 
 const closeExportMenu = createDropdown(exportButton, exportMenu);

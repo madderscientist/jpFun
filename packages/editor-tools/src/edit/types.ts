@@ -19,7 +19,7 @@ import {
 } from "jpfun";
 import type { ReflowLineBreaksOptions } from "./reflow-lines.js";
 
-/** 简谱时值描述：`div` 为减时线数量（0~3），`dot` 为附点数量（0~2） */
+/** 简谱时值，面板动作限制减时线 div 为 0~3、附点 dot 为 0~2 */
 export interface RhythmSpec {
     readonly div: number;
     readonly dot: number;
@@ -119,6 +119,11 @@ export type LabelTarget = NoteEditTarget | DashEditTarget | RestEditTarget;
 
 export function isLabelTarget(target: ScoreEditTarget): target is LabelTarget {
     return target.kind === "note" || target.kind === "dash" || target.kind === "rest";
+}
+
+/** 和弦共用根音的时值，批量编辑时只取一次 */
+export function isRhythmTarget(target: ScoreEditTarget): target is NoteEditTarget | DashEditTarget {
+    return (target.kind === "note" || target.kind === "dash") && !target.chordParent;
 }
 
 export interface RelationEditTarget extends BaseEditTarget {

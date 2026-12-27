@@ -4,13 +4,13 @@ import {
     type ASTNodeBase, type CallInfo, type Rect, type SourceSpan, type TextMeasurer, type Track,
 } from "jpfun";
 import { collectVisibleTemporalNodes } from "../navigation.js";
+import { groupFor } from "./collections.js";
 import { digitMetrics, EMPTY_CONTENT } from "./empty-content.js";
-import { FunctionDraft, functionSite, type FunctionEditContext } from "./function-call.js";
-import { foldSource, isFold, type FoldSource } from "./fold.js";
+import type { FunctionEditContext } from "./function-call.js";
+import { foldSource, type FoldSource } from "./fold.js";
 import { rectDistance } from "./index-targets.js";
-import { deleteRangeCleanly, isInCallArg, mapSpanThroughEdits, unionRects } from "./spans.js";
-import { applyScoreEditAction, deleteWithOrphanCleanup } from "./transform.js";
-import type { ScoreEditResult, ScoreEditTarget } from "./types.js";
+import { isInCallArg, unionRects } from "./spans.js";
+import type { ScoreEditTarget } from "./types.js";
 
 /** span 指向可写入的正文，保留外围的参数分隔符和花括号 */
 export interface ContentSlot {
@@ -47,24 +47,22 @@ export function pageStartAt(compiled: FunctionEditContext["compiled"], pageIndex
 
 /** 简写的外层对象与首个音符可以共用起始位置 */
 export function createScoreStructure(
-    context: Pick<FunctionEditContext, "compiled" | "source" | "syntax" | "index">,
+    context: Pick<FunctionEditContext, "compiled" | "source" | "syntax" | "index" | "callsByStart">,
     textMeasurer: TextMeasurer = defaultTextMeasurer,
 ) {
     const { source, compiled, syntax, index } = context;
     const root: ContentSlot = { span: { start: 0, end: source.length }, items: [] };
-    const calls = new Map(syntax.calls.map(call => [call.span.start, call]));
+    const calls = context.callsByStart ?? new Map(syntax.calls.map(call => [call.span.start, call]));
     const targets = new Map<ASTNodeBase, ScoreEditTarget>(index.streamTargets.map(t => [t.ast, t]));
     const relations = new Map(index.targets.filter(t => t.kind === "relation").map(t => [t.span.start, t]));
     const regions = new Map<ASTNodeBase, Rect[]>();
     const tracks = new Map<ASTNodeBase, Track>();
     for (const node of collectVisibleTemporalNodes(compiled)) {
-        const boxes = regions.get(node.ast) ?? [];
         const host = compiled.layout.hostOf(node)!;
         const region = getLayoutBounds(host, true);
         // 减时线会借用数字底部留白，选框仍覆盖完整的数字盒
         if (node.ast instanceof NoteNode && host.painter === node) region.h = Math.max(region.h, sizeOf(node));
-        boxes.push(region);
-        regions.set(node.ast, boxes);
+        groupFor(regions, node.ast).push(region);
         tracks.set(node.ast, node.track);
     }
     const attachments = new Map(compiled.layout.attachments.map(a => [a.sourceSpan?.start, a]));
@@ -193,57 +191,6 @@ export function objectPath(item: ScoreObject) {
     return path;
 }
 
-/** 空正文没有可删字符，删除它所属的容器；最后一个声部连同声部组一起删除 */
-function deletionTarget(item: ScoreObject) {
-    const { owner, items } = item.container;
-    const target = owner?.slots.length === 1 && items.length === 1 && item.name === "empty" ? owner : item;
-    const group = target.container.owner;
-    return group?.name === "voices" && group.slots.length === 1 ? group : target;
-}
-
-/** 删除同一容器内的连续对象，保留尚待填写的正文，清理失去端点的关系 */
-export function deleteScoreSelection(context: FunctionEditContext, items: readonly ScoreObject[]): ScoreEditResult {
-    if (!items.length) return { edits: [], nextMode: "insert", nextSpan: null };
-    const { source, compiled, index } = context;
-    const single = items.length === 1;
-    const first = single ? deletionTarget(items[0]) : items[0];
-    const { owner, items: siblings } = first.container;
-    const whole = siblings.length === items.length;
-    if (single && first.target && (!owner || first.target.kind === "relation" || !whole && !isFold(owner.name))) {
-        return applyScoreEditAction(source, compiled, index, first.target, { type: "delete" });
-    }
-
-    if (owner && single && whole) {
-        const mark = isFold(owner.name) && first.name === "symbol";
-        const empty = first.name === "empty";
-        if ((empty && owner.name === "grace") || (mark && owner.slots.length === 2)) {
-            const text = unwrappedContent(context, owner, first.container);
-            if (empty && text === EMPTY_CONTENT) return deleteScoreSelection(context, [owner]);
-            const start = owner.span.start;
-            return { edits: [{ span: owner.span, text }], nextMode: "select", nextSpan: { start, end: start + text.length } };
-        }
-        if (mark || empty || owner.name === "voices") {
-            const site = functionSite(context, owner);
-            if (site?.def.extraArgs === "content" && owner.slots.length > 1) {
-                const draft = new FunctionDraft(context, site);
-                draft.removeLayer(owner.slots.indexOf(first.container));
-                const { edits, callStart, callText } = draft.build();
-                return { edits, nextMode: "select", nextSpan: { start: callStart, end: callStart + callText.length } };
-            }
-        }
-    }
-
-    const span = single ? first.span : { start: first.span.start, end: items.at(-1)!.span.end };
-    const fill = owner && whole;
-    const text = fill && !(owner.name === "voice" && source[span.start - 1] === "{") ? EMPTY_CONTENT : "";
-    const edit = { span: fill ? span : deleteRangeCleanly(source, span), text };
-    const edits = deleteWithOrphanCleanup(context, span, [edit]);
-    const at = siblings.indexOf(first);
-    const previous = siblings[at - 1];
-    const next = fill ? span : (previous ?? siblings[at + items.length])?.span;
-    return { edits, nextMode: previous ? "insert" : "select", nextSpan: next ? mapSpanThroughEdits(next, edits) : null };
-}
-
 /** 解开当前容器，删除单个记号时仅取它所在叠层的其余内容 */
 export function unwrappedContent(
     { source, syntax }: Pick<FunctionEditContext, "source" | "syntax">, item: ScoreObject, omit?: ContentSlot,
@@ -280,7 +227,10 @@ export function scoreObjectAt(items: readonly ScoreObject[], x: number, y: numbe
             const d = rectDistance(x, y, r);
             if (d > tolerance || d > distance) continue;
             const size = r.w * r.h;
-            if (d === distance && size > area) continue;
+            if (d === distance && best) {
+                if (objectPath(best).includes(item)) continue;
+                if (size > area && !objectPath(item).includes(best)) continue;
+            }
             best = item;
             distance = d;
             area = size;

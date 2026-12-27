@@ -3,7 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, r
 import { bracketMatching } from "@codemirror/language";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { type ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateField } from "@codemirror/state";
+import { type ChangeSet, Compartment, EditorSelection, EditorState, Prec, RangeSetBuilder, StateField } from "@codemirror/state";
 import {
     crosshairCursor,
     Decoration,
@@ -20,6 +20,7 @@ import {
     ViewPlugin,
 } from "@codemirror/view";
 import { type Diagnostic, ErrorDiagnostic, type SourceEdit } from "jpfun";
+import type { ScoreChange } from "@jpfun/editor-tools/edit";
 import { insertFormattedNewline, jpFunLanguage, labelJumped } from "./jpfun-language.js";
 
 export interface SourceRange {
@@ -27,11 +28,22 @@ export interface SourceRange {
     to: number;
 }
 
-/** 同一源码版本的局部修改一次提交；选区由 ChangeSet 映射，撤销与前后键入隔离 */
-export function applySourceEdits(editor: EditorView, source: string, edits: readonly SourceEdit[]): boolean {
+/** 同一源码版本的局部修改一次提交，撤销与前后键入隔离 */
+export function applySourceEdits(
+    editor: EditorView, source: string, edits: readonly SourceEdit[], mapSpan?: ScoreChange["mapSpan"],
+): boolean {
     if (editor.composing || editor.state.doc.toString() !== source || edits.length === 0) return false;
+    const changes = editor.state.changes(edits.map(({ span, text }) => ({ from: span.start, to: span.end, insert: text })));
+    const current = editor.state.selection;
+    // 保留原选区方向，局部选中的音名在改写后整枚选中，空光标沿用 CodeMirror 的映射
+    const selection = mapSpan && EditorSelection.create(current.ranges.map(range => {
+        if (range.empty) return range.map(changes);
+        const { start, end } = mapSpan({ start: range.from, end: range.to });
+        return range.anchor === range.from ? EditorSelection.range(start, end) : EditorSelection.range(end, start);
+    }), current.mainIndex);
     editor.dispatch(editor.state.update({
-        changes: edits.map(({ span, text }) => ({ from: span.start, to: span.end, insert: text })),
+        changes,
+        selection,
         annotations: isolateHistory.of("full"),
         userEvent: "input.transform",
     }));

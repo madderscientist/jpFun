@@ -5,7 +5,9 @@
  *（如裸 `H.xxx:` 行尾换行、函数实参内低八度逗号 `{1,}` 保护、顶层双回车 `\n\n` 换行判定等）。
  */
 import {
+    ASTBraceNode,
     analyzeScoreSyntax,
+    applySourceEdits,
     skipSpaces,
     skipSpacesBack,
     type Rect,
@@ -13,16 +15,39 @@ import {
     type SourceSpan,
     type SyntaxAnalysis,
 } from "jpfun";
+import { boundaryIndex } from "./collections.js";
 import type { RhythmSpec, ScoreInsertSlot } from "./types.js";
 
 /** 将一组不重叠的 SourceEdit 补丁合成为新源码文本 */
 export { applySourceEdits as applySourceEditsToText } from "jpfun";
 
+/** 简写展开时只剥去正文已有的一对花括号 */
+export function contentSpan(source: string, node: { sourceSpan: SourceSpan }): SourceSpan {
+    const { start, end } = node.sourceSpan;
+    return node instanceof ASTBraceNode && source[start] === "{" && source[end - 1] === "}"
+        ? { start: start + 1, end: end - 1 } : node.sourceSpan;
+}
+
+/** 同址先插入再替换，已排好序的事务补丁可直接用于多次选区映射 */
+export function orderedEdits<T extends SourceEdit>(edits: readonly T[]): readonly T[] {
+    const compare = (a: T, b: T) => a.span.start - b.span.start || a.span.end - b.span.end;
+    for (let i = 1; i < edits.length; i++) {
+        if (compare(edits[i - 1], edits[i]) > 0) return [...edits].sort(compare);
+    }
+    return edits;
+}
+
+/** 用原谱坐标的补丁只合成指定区间 */
+export function editSlice(source: string, { start, end }: SourceSpan, edits: readonly SourceEdit[]) {
+    return applySourceEdits(source.slice(start, end), edits.map(({ span, text }) => ({
+        span: { start: span.start - start, end: span.end - start }, text,
+    })));
+}
+
 /** 将一个原有的 SourceSpan 映射为应用补丁数组后的新源码区间；与区间相交的补丁，其替换文本并入新区间 */
 export function mapSpanThroughEdits(span: SourceSpan, edits: readonly SourceEdit[]): SourceSpan {
-    const sorted = [...edits].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
     let start = span.start, end = span.end, delta = 0;
-    for (const { span: e, text } of sorted) {
+    for (const { span: e, text } of orderedEdits(edits)) {
         const change = text.length - (e.end - e.start);
         if (e.end <= span.start) {
             start += change;
@@ -51,22 +76,30 @@ export function unionRects(rects: readonly Rect[]): Rect {
     return left < Infinity ? { x: left, y: top, w: right - left, h: bottom - top } : { x: 0, y: 0, w: 0, h: 0 };
 }
 
-function delimiterStackAt(source: string, pos: number, syntax: SyntaxAnalysis = analyzeScoreSyntax(source).syntax): string[] {
-    const stack: string[] = [];
-    for (const { kind, span } of syntax.tokens) {
-        if (span.start >= pos) break;
-        if (kind !== "punctuation") continue;
-        const ch = source[span.start];
-        if (ch === "(" || ch === "{") stack.push(ch);
-        else if (ch === ")" && stack.at(-1) === "(") stack.pop();
-        else if (ch === "}" && stack.at(-1) === "{") stack.pop();
+// 同一版词法结果只扫描一次，批量降八度时每个低八度逗号都要查询所在层
+const delimiters = new WeakMap<SyntaxAnalysis, { at: number; open?: string }[]>();
+
+function enclosingDelimiter(source: string, pos: number, syntax = analyzeScoreSyntax(source).syntax) {
+    let index = delimiters.get(syntax);
+    if (!index) {
+        const stack: string[] = [];
+        index = [];
+        for (const { kind, span } of syntax.tokens) {
+            if (kind !== "punctuation") continue;
+            const ch = source[span.start];
+            if (ch === "(" || ch === "{") stack.push(ch);
+            else if (ch === ")" && stack.at(-1) === "(" || ch === "}" && stack.at(-1) === "{") stack.pop();
+            else continue;
+            index.push({ at: span.start, open: stack.at(-1) });
+        }
+        delimiters.set(syntax, index);
     }
-    return stack;
+    return index[boundaryIndex(index, d => d.at < pos) - 1]?.open;
 }
 
 /** 基于 `analyzeScoreSyntax` 真实语法记号判断 `pos` 是否直接处于 `@call(...)` 实参顶层 */
 export function isInCallArg(source: string, pos: number, syntax?: SyntaxAnalysis): boolean {
-    return delimiterStackAt(source, pos, syntax).at(-1) === "(";
+    return enclosingDelimiter(source, pos, syntax) === "(";
 }
 
 /** 匹配词法末端未结束的 `$symbol` 词元（`$symbol` 吞到空白或 `}` 为止） */
@@ -81,7 +114,7 @@ function tokenTail(str: string, from: number, to: number): string {
 /** 保护编辑补丁产生的 `$symbol` 右边界，避免紧邻 `)` 等字符被 `$symbol` 词法器吞并 */
 export function guardSymbolBoundaries(source: string, edits: readonly SourceEdit[]): SourceEdit[] {
     if (edits.length === 0) return [];
-    const sorted = [...edits].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
+    const sorted = orderedEdits(edits);
     let tail = "", cursor = 0;
     return sorted.map((e, i) => {
         const gap = tokenTail(source, cursor, e.span.start);
@@ -172,7 +205,7 @@ export function formatNoteWithRhythm(pitch: string, acc: string, octave: number,
  * `BrNode.deSugarAtom` 仅在括号深度为 0 且不处于 `N:` / `L:` 声部行内时才将 `\n\n` 解析为换行。
  */
 export function isTopLevelLineBreakAllowed(source: string, pos: number, syntax?: SyntaxAnalysis): boolean {
-    if (delimiterStackAt(source, pos, syntax).length > 0) return false;
+    if (enclosingDelimiter(source, pos, syntax)) return false;
     const lineStart = source.lastIndexOf("\n", pos - 1) + 1;
     return !/^\s*[NL](?:\([^)]*\))?:/.test(source.slice(lineStart, pos));
 }

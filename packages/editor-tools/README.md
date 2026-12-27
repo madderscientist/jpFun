@@ -55,6 +55,26 @@ const hit = previewHitAt(navigation, scoreX, scoreY, tolerance);
 
 `playbackTimeAt` maps score coordinates to a score-time onset; `playbackRegionAt` maps score time to a cursor rectangle. Coordinates are layout coordinates, not browser client coordinates. The host handles zoom, scrolling, selections, and drawing.
 
+## Editing a Selection
+
+```ts
+import { applySourceEditsToText, createScoreEditor, shiftOctave } from "@jpfun/editor-tools/edit";
+
+const score = createScoreEditor("1 2/ 3 4");
+const range = { start: 2, end: 6 };
+const selection = score.select({ ranges: [range] });
+const change = score.edit(edit => {
+	for (const note of selection.notes()) shiftOctave(edit, note, 1);
+});
+const next = applySourceEditsToText(score.source, change.edits); // 1 2'/ 3' 4
+const mapped = change.mapSpan(range); // { start: 2, end: 8 }
+```
+
+- `createScoreEditor(source, { syntax, compiled, index })` computes missing data on demand. Reuse results from the same document version and function registry. Pass `index` with the `compiled` result that produced it.
+- `score.select` accepts UTF-16 `ranges` (overlap by default, or `match: "contained"`), visual `items`, or edit `targets`. Use `score.notes()` for the whole document. Each written note groups all its expanded `instances`.
+- Combine operations in one `score.edit`. Use `edit.call(note).setArg("color", "#c33")` to update the same draft and `setRhythm(edit, selection.targets(), { div: 2 })` to change shared rhythm layers.
+- `edit.insert`, `edit.replace`, `edit.remove` and `edit.add(edits)` use original offsets. Conflicting replacements raise `E_EDIT_CONFLICT`. Apply edits together and call `createScoreEditor(next)` for the next change.
+
 ## Visual Score Editing
 
 ```ts
@@ -81,8 +101,8 @@ const nextSource = applySourceEditsToText(source, inserted.edits);
 - `createScoreEditIndex`: indexes editable stream targets (`note`, `dash`, `bar`, `meter`, `key`, `tempo`, `rest`), visible relation targets (`tie`, `gliss`, `tuplet`, `dyn`, `ottava`, `volta`, `beam`, `tempocurve`), and the default insertion slot with active meter/measure progress.
 - `editTargetAt` / `editHitAt` / `adjacentEditTarget` / `insertSlotAfter`: resolve targets or insertion slots from source spans or layout coordinates.
 - `applyScoreEditAction`: computes `SourceEdit[]` and the next selection/insertion anchor for note pitch/accidental/octave/rhythm/symbol/grace changes, step note insertion (with optional full-measure auto-barline), barline/meter/key/tempo edits, barline reflow, line-break reflow (`reflow-lines`), and deletion (with orphan `@label` cleanup).
-- `reflowLineBreaks`: pulls compatible systems onto a unified timeline, normalizes unlabeled `@tie` / `@beam` calls with conflict-free explicit `@label`s, converts `@voices` / `@voice` into `V{}:` / `V[]:` / `V|:` / `N:` / `L:` sugar, and re-breaks lines by natural page width (dynamic programming) or a fixed `barsPerLine`, optionally scoped to selection `ranges`. Widths are measured with the remaining options, the same `compileScore` options as the preview (such as `textMeasurer` and `notation`); the `reflow-lines` action takes them too.
-- `applyRelationCommand` creates `@tie`, `@gliss`, `@beam`, `@dyn`, `@ottava`, `@volta`, or `@tempoCurve` on its own source line after the system containing the last endpoint. It reuses labels and resolves name conflicts. `@tuplet` wraps the selected range directly.
+- `reflowLineBreaks` pulls compatible systems onto a unified timeline, normalizes unlabeled `@tie` / `@beam` calls with conflict-free explicit `@label`s, and re-breaks lines by natural page width or a fixed `barsPerLine`, optionally scoped to selection `ranges`. Use `preserveCalls: true` to keep explicit voice and line-break calls. The default formatter converts voices into `V{}:` / `V[]:` / `V|:` / `N:` / `L:` sugar. Widths are measured with the same `compileScore` options as the preview (such as `textMeasurer` and `notation`). The `reflow-lines` action takes them too.
+- `applyRelationCommand` creates `@tie`, `@gliss`, `@beam`, `@dyn`, `@ottava`, `@volta`, or `@tempoCurve` on its own line after the system containing the last endpoint in source order. It reuses labels and resolves name conflicts. `@tie` connects targets in the supplied order, `@beam` uses score order, and two-endpoint commands take the first and last eligible targets. `@tuplet` wraps the selected range directly.
 - `functionFields(def, source?, call?)` returns editable fields for a new or existing call. Each field carries its parameter definition and jpFun argument source in `value`. Use `undefined` to omit a field. `formatFunctionCall(def, fields, source?, call?)` produces the call text, preserving the original formatting for value-only edits.
 - `FunctionDraft` keeps a source snapshot, typed fields and picked endpoints together. Pass a new `{ def }` or the result of `functionSite(context, target)`. Use `fieldType` to select a control, `fieldInput` and `setFieldInput` for scalar values, and `draft.toggle(target)` for labels. `draft.build()` returns the call text, its offset in the edited source (`callStart`), source edits and selection. The host owns the controls and the undo transaction.
 - Use `draft.prepareContent(selection)` to wrap a selection or start with empty slots. Read and write individual slots with `draft.content(field)` and `draft.setContent(field, source)`. For variadic content, `draft.setContentCount(n)` resizes `draft.layers` and `draft.removeLayer(index)` removes a specific layer and adjusts voice connections.

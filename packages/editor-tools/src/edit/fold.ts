@@ -4,6 +4,7 @@ import {
 } from "jpfun";
 import { EMPTY_CONTENT } from "./empty-content.js";
 import type { FunctionSite } from "./function-call.js";
+import { contentSpan } from "./spans.js";
 import type { ScoreObject } from "./structure.js";
 
 export interface FoldSource {
@@ -61,13 +62,14 @@ export function foldSource(node: FoldNode, calls: ReadonlyMap<number, CallInfo>,
 }
 
 /** 编辑简写的属性时只展开选中的这一层 */
-export function foldSite(source: string, fold: ScoreObject): FunctionSite {
+export function foldSite(source: string, fold: ScoreObject | FoldSource): FunctionSite {
     const def = fold.name === "up" ? UpNode.def : DownNode.def;
-    if (fold.call) return { def, call: fold.call, replace: fold.span };
-    const layers = fold.slots.map(({ span }) => `{${source.slice(span.start, span.end)}}`);
+    const replace = "slots" in fold ? fold.span : fold.sourceSpan;
+    if (fold.call) return { def, call: fold.call, replace };
+    const layerSpans = "slots" in fold ? fold.slots.map(slot => slot.span) : fold.layers.map(layer => contentSpan(source, layer));
+    const layers = layerSpans.map(({ start, end }) => `{${source.slice(start, end)}}`);
     const expanded = `@${fold.name}(${layers.join(", ")})`;
-    const layerSpans = fold.slots.map(slot => slot.span);
-    return { def, call: readCall(expanded, 0, expanded.length)!, expanded, replace: fold.span, layerSpans };
+    return { def, call: readCall(expanded, 0, expanded.length)!, expanded, replace, layerSpans };
 }
 
 /** 在末个位置参数后加层，保留原有层、注释和 gap 的写法 */

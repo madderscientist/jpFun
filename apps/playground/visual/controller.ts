@@ -1,15 +1,16 @@
 import {
-    analyzeScoreSyntax, GraceNode, needsBraces, PageNode, primaryName, SymbolNode, VoiceNode,
-    type CompileScoreOptions, type CompileScoreResult, type Rect, type SourceEdit, type SourceSpan,
+    GraceNode, isQuotedString, needsBraces, PageNode, primaryName, quoteSourceString, SymbolNode, TextNode, VoiceNode,
+    type CompileScoreOptions, type Rect, type SourceEdit, type SourceSpan,
 } from "jpfun";
 import {
-    appendFoldLayer, applyScoreEditAction, continuousSelection, createScoreEditIndex, createScoreStructure,
-    deleteScoreSelection, EMPTY_CONTENT, formatNoteWithRhythm, FunctionDraft, functionSite, insertSlotAfter, isFold,
-    objectPath, pageStartAt, scoreObjectAt, setFieldInput, stepOctave, trailingSiblingLabel, unwrappedContent, wrapInsertionText,
-    type ContentSlot, type FunctionField, type FunctionSite, type ScoreEditAction,
-    type ScoreEditIndex, type ScoreEditResult, type ScoreObject,
+    appendFoldLayer, applyScoreEditAction, continuousSelection,
+    deleteScoreSelection, EMPTY_CONTENT, formatNoteWithRhythm, FunctionDraft, functionSite, insertSlotAfter, isFold, isRhythmTarget,
+    objectPath, pageStartAt, scoreObjectAt, setFieldInput, setRhythm, stepOctave, trailingSiblingLabel, unwrappedContent, wrapInsertionText,
+    type ContentSlot, type FunctionField, type FunctionSite, type ScoreChange, type ScoreEditAction,
+    type ScoreEditResult, type ScoreEditor, type ScoreObject,
 } from "@jpfun/editor-tools/edit";
-import { definitionsFor, functionDefinitions, functionDefinitionsAt } from "@jpfun/editor-tools/language";
+import { functionDefinitions, functionDefinitionsAt } from "@jpfun/editor-tools/language";
+import { pitchChange, type PitchOperation } from "../pitch.js";
 import { requiredElement as element } from "../platform.js";
 import { button as makeButton, pageValues, renderFunctionFields, row, type FunctionFormRenderer } from "./function-editor.js";
 import { functionLabel, renderOctaveGlyph, renderScorePadMarkup } from "./scorepad.js";
@@ -26,17 +27,12 @@ export interface PositionMapping {
     mapPos(pos: number, assoc?: number): number;
 }
 
-export interface CompiledDocument {
-    source: string;
-    compiled: CompileScoreResult;
-    index?: ScoreEditIndex;
-}
-
 export interface VisualEditController {
     setActive(active: boolean): void;
     readonly active: boolean;
     reflowLines(barsPerLine?: number): boolean;
-    onCompiled(document: CompiledDocument): void;
+    transformPitch(operation: PitchOperation): boolean;
+    onCompiled(document: ScoreEditor): void;
     /** 源码已变更；非本控制器发起的变更会按 `changes` 映射游标并清空选区快照栈 */
     onInvalidated(changes: PositionMapping): void;
     handlePreviewClick(x: number, y: number, tolerance: number, page: number, extend: boolean): void;
@@ -45,7 +41,7 @@ export interface VisualEditController {
 export interface VisualEditOptions {
     /** 按函数主名替换参数区，保留顶部操作、谱面拾取和提交 */
     functionForms?: Readonly<Record<string, FunctionFormRenderer>>;
-    ensureCompiled(): CompiledDocument | null;
+    ensureCompiled(): ScoreEditor | null;
     /** 与预览一致的编译选项，自动断行按它测宽并重排 */
     compileOptions?: Omit<CompileScoreOptions, "horizontalOnly">;
     /** 校验后同步写入并渲染，自动换行已经生成的编译结果和索引可直接复用 */
@@ -58,7 +54,7 @@ export interface VisualEditOptions {
 }
 
 type Position = "before" | "on" | "after";
-type Point = { start: number; name: string };
+type Point = SourceSpan & { name: string };
 type Snapshot = { focus?: Point; anchor?: Point; position: Position; page: number; lineBreak?: SourceSpan };
 
 export function createVisualEditController(host: VisualEditOptions): VisualEditController {
@@ -68,28 +64,24 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     const palette = element<HTMLElement>("#palette");
     const inputPanel = element<HTMLElement>("#inputPanel");
     const keys = element<HTMLElement>("#keys");
+    const textForm = element<HTMLFormElement>("#padTextForm");
+    const textInput = element<HTMLTextAreaElement>("#padText");
+    const textSubmit = element<HTMLButtonElement>("#padTextForm button");
     const inspector = element<HTMLElement>("#inspector");
     const picking = element<HTMLElement>("#picking");
     const search = element<HTMLInputElement>("#findFunction");
     const existing = element<HTMLSelectElement>("#editExistingCall");
     const more = element<HTMLDetailsElement>("#padFunctions");
-    const definitions = host.compileOptions?.functions ? definitionsFor(host.compileOptions.functions) : functionDefinitions;
     const undo: Snapshot[] = [], redo: Snapshot[] = [];
     let active = false, ownEdit = false, autoBar = true;
     let page = 0;
-    let score: ReturnType<typeof readScore>;
+    let score: ScoreEditor;
     let focus: ScoreObject | undefined, anchor: ScoreObject | undefined;
     let position: Position = "on";
     let breakSpan: SourceSpan | undefined;
     let properties = false;
     let command: FunctionDraft | undefined;
     let div = 0, dot = 0, octave = 0, accidental = "";
-
-    function readScore({ source, compiled, index = createScoreEditIndex(source, compiled) }: CompiledDocument) {
-        const { syntax } = analyzeScoreSyntax(source, { functions: host.compileOptions?.functions });
-        const context = { source, compiled, index, syntax, definitions, selected: null };
-        return { ...context, ...createScoreStructure(context, host.compileOptions?.textMeasurer) };
-    }
 
     function showError(error: unknown) {
         hint.textContent = error instanceof Error ? error.message : String(error);
@@ -120,17 +112,24 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     }
 
     function snapshot(): Snapshot {
-        const point = (i?: ScoreObject) => i && { name: i.name, start: i.span.start };
+        const point = (i?: ScoreObject) => i && { name: i.name, ...i.span };
         return { anchor: point(anchor), focus: point(focus), position, page, lineBreak: breakSpan };
     }
 
-    function restore(state: Snapshot) {
-        const find = (p?: Point) => p && score.items.find(i => i.span.start === p.start && i.name === p.name);
+    function restore(state?: Snapshot, change?: ScoreChange) {
+        page = Math.min(state?.page ?? page, score.compiled.layout.pages.length - 1);
+        if (!state) return;
+        function find(point?: Point) {
+            if (!point) return;
+            // 低八度逗号可能引入花括号，改写后的音符落在映射区间内
+            const span = change?.mapSpan(point);
+            return score.structure.items.find(i => i.name === point.name &&
+                (span ? i.span.start >= span.start && i.span.start < span.end : i.span.start === point.start));
+        }
         focus = find(state.focus);
         anchor = find(state.anchor) ?? focus;
         position = state.position;
-        breakSpan = state.lineBreak;
-        page = Math.min(state.page, score.compiled.layout.pages.length - 1);
+        breakSpan = change && state.lineBreak ? change.mapSpan(state.lineBreak) : state.lineBreak;
     }
 
     function historyStep(from: Snapshot[], to: Snapshot[]) {
@@ -147,7 +146,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     }
 
     // CodeMirror 只记录一次源码事务。同步重编译后，再按新索引定位
-    function commit(edits: readonly SourceEdit[], locate: () => void, next?: ScoreEditResult["next"]) {
+    function commit(edits: readonly SourceEdit[], locate: (before: Snapshot) => void, next?: ScoreEditResult["next"]) {
         if (!edits.length || edits.every(e => raw(e.span) === e.text)) return false;
         const before = snapshot();
         ownEdit = true;
@@ -160,7 +159,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         if (undo.length > 200) undo.shift();
         redo.length = 0;
         command = undefined;
-        locate();
+        locate(before);
         draw(true);
         return true;
     }
@@ -178,9 +177,10 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
                 breakSpan = span;
                 return;
             }
-            const next = span && score.items.find(i => i.target?.span.start === span.start && i.target.span.end === span.end);
-            const bar = type === "insert-note" && span && score.items.find(i => i.name === "bar" && i.span.end === span.end);
-            select(bar || next || (span ? score.objects.get(span.start) : undefined), result.nextMode === "insert" ? "after" : "on");
+            const { items, objects } = score.structure;
+            const next = span && items.find(i => i.target?.span.start === span.start && i.target.span.end === span.end);
+            const bar = type === "insert-note" && span && items.find(i => i.name === "bar" && i.span.end === span.end);
+            select(bar || next || (span ? objects.get(span.start) : undefined), result.nextMode === "insert" ? "after" : "on");
         }, result.next);
     }
 
@@ -239,43 +239,48 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     }
 
     function jumpBlank(back = false) {
-        if (!score.holes.length) return;
-        const ordered = back ? [...score.holes].reverse() : score.holes;
+        const { holes } = score.structure;
+        if (!holes.length) return;
+        const ordered = back ? [...holes].reverse() : holes;
         const hole = ordered.find(i => back ? i.span.start < (focus?.span.start ?? 0) : i.span.start > (focus?.span.start ?? -1));
         choose(hole ?? ordered[0]);
     }
 
+    function cursor(item = focus, side: Position = position) {
+        let at = breakSpan?.end ?? score.insertAt;
+        if (item) {
+            const label = item.ast && trailingSiblingLabel(item.ast);
+            at = side === "before" ? item.span.start : label?.sourceSpan.end ?? item.span.end;
+        }
+        const owner = item && parent(item);
+        const graceSpan = owner?.ast instanceof GraceNode && owner.slots[1] === item?.container
+            ? owner.ast.grace.sourceSpan : undefined;
+        return { start: at, end: at, graceSpan };
+    }
+
     function range() {
         const items = selection();
-        if (items.length) return { start: items[0].span.start, end: items.at(-1)!.span.end };
-        let at = breakSpan?.end ?? score.insertAt;
-        if (focus) {
-            const label = focus.ast && trailingSiblingLabel(focus.ast);
-            at = position === "before" ? focus.span.start : label?.sourceSpan.end ?? focus.span.end;
-        }
-        return { start: at, end: at };
+        return items.length ? { start: items[0].span.start, end: items.at(-1)!.span.end } : cursor();
     }
 
     function slot() {
         const prev = breakSpan ?? focus?.target?.span ?? focus?.span;
         const base = insertSlotAfter(score.source, score.compiled, score.index, prev);
         if (focus && position === "on") return base;
-        const owner = focus && parent(focus);
-        const graceSpan = owner?.ast instanceof GraceNode && owner.slots[1] === focus?.container
-            ? owner.ast.grace.sourceSpan : undefined;
-        return { ...base, insertAt: range().start, graceSpan };
+        const { start, graceSpan } = cursor();
+        return { ...base, insertAt: start, graceSpan };
     }
 
-    function write(text: string, mode: "select" | "fill" | "next", span = range()) {
-        const insert = span.start === span.end;
-        const { span: replace, fullText, innerStart } = insert
-            ? wrapInsertionText(score.source, position === "on" ? span.start : slot(), text, score.syntax)
+    function write(text: string, mode: "select" | "fill" | "next", span: SourceSpan & { graceSpan?: SourceSpan } = range()) {
+        const { span: replace, fullText, innerStart } = span.start === span.end
+            ? wrapInsertionText(score.source, { insertAt: span.start, graceSpan: span.graceSpan }, text, score.syntax)
             : { span, fullText: text, innerStart: span.start };
         commit([{ span: replace, text: fullText }], () => {
-            const item = score.objects.get(innerStart) ?? score.items.find(i =>
+            const { items, objects, holes } = score.structure;
+            const item = objects.get(innerStart) ?? items.find(i =>
                 i.span.start >= innerStart && i.span.end <= innerStart + text.length);
             const hole = item?.ast instanceof GraceNode && item.ast.side === "pre" ? item.slots[1]?.items.find(empty)
-                : score.holes.find(i => i.span.start >= innerStart && i.span.start < innerStart + text.length);
+                : holes.find(i => i.span.start >= innerStart && i.span.start < innerStart + text.length);
             if (mode === "fill" && hole) select(hole);
             else if (mode === "next" && item) after(item);
             else select(item);
@@ -298,18 +303,34 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
             autoBar: autoBar && !focus?.target?.enclosingTupletSpan && !(focus && objectPath(focus).some(i => i.name === "grace")) });
     }
 
+    function writeText() {
+        const text = quoteSourceString(textInput.value);
+        const items = selection();
+        const item = items.at(-1);
+        if (items.length === 1 && item?.ast instanceof TextNode) {
+            return applySelectionChange(score.edit(edit => {
+                if (isQuotedString(raw(item.span))) edit.replace(item.span, text);
+                else edit.call(item).setArg(0, text);
+            }));
+        }
+        // 提交成功后再移动光标，校验失败和撤销都保留原选区
+        const next = item && !empty(item) ? nextInput(item) : item;
+        write(text, "next", next && !empty(next) ? cursor(next, "after") : next?.span);
+    }
+
     function wrap(name: string, count?: number) {
-        if (isFold(name) && position === "on" && focus && focus === anchor) {
-            const fold = focus.name === name ? focus : parent(focus);
+        const selected = selectedItem();
+        if (isFold(name) && selected) {
+            const fold = selected.name === name ? selected : parent(selected);
             if (fold?.name === name) return addLayer(fold);
         }
         const span = range();
         const grace = name === "pre" || name === "post";
-        const def = definitions.get(grace ? "grace" : name)!;
+        const def = score.definitions.get(grace ? "grace" : name)!;
         const draft = new FunctionDraft(score, { def });
         draft.prepareContent(raw(span));
-        if (grace) setFieldInput(draft.fields.find(f => f.arg.name === "side")!, name);
-        if (count) setFieldInput(draft.fields.find(f => f.arg.name === "n")!, String(count));
+        if (grace) setFieldInput(draft.arg("side")!, name);
+        if (count) draft.setArg("n", String(count));
         write(draft.build().callText, count ? "select" : "fill", span);
     }
 
@@ -321,19 +342,19 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         if (base.name === side) return addLayer(base, mark);
         const span = base.span;
         const prefix = `@${side}({${raw(span)}}, {`;
-        commit([{ span, text: prefix + mark + "})" }], () => select(score.objects.get(span.start + prefix.length)));
+        commit([{ span, text: prefix + mark + "})" }], () => select(score.structure.objects.get(span.start + prefix.length)));
     }
 
     function addLayer(fold: ScoreObject, value = EMPTY_CONTENT) {
         const edit = appendFoldLayer(fold, value);
         const pending = value === EMPTY_CONTENT && fold.slots.flatMap(s => s.items).find(empty);
         const start = pending ? pending.span.start : edit.span.start + edit.text.indexOf(value);
-        commit([edit], () => select(score.objects.get(start)));
+        commit([edit], () => select(score.structure.objects.get(start)));
     }
 
     function remove() {
         if (breakSpan) return execute({ type: "delete", slot: slot() });
-        if (!focus && !properties) select(score.root.items.at(-1), "after");
+        if (!focus && !properties) select(score.structure.root.items.at(-1), "after");
         if (!focus) return;
         const siblings = focus.container.items;
         const target = position === "before" ? siblings[siblings.indexOf(focus) - 1] : focus;
@@ -349,7 +370,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
             return commit([{ span: { start: 0, end: 0 }, text: result.callText + "\n" }], () => select());
         }
         return commit(result.edits, () => {
-            select(keep && score.items.find(i => i.name === keep.name && i.span.start === result.callStart));
+            select(keep && score.structure.items.find(i => i.name === keep.name && i.span.start === result.callStart));
             if (draft.name !== "page") return;
             // 调高纸张可能合并自动续页，后续修改仍应落到同一处页首
             const start = draft.site.replace?.start;
@@ -430,12 +451,13 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     function submit(draft: FunctionDraft) {
         if (!picking.querySelector("form")!.reportValidity()) return;
         const result = draft.build();
-        if (!draft.site.call && !draft.defining && !draft.maxTargets && draft.contentFields.length) {
-            write(result.callText, "fill");
-            return;
+        if (!draft.site.call) {
+            if (draft.name === "text" && position === "on" && focus && empty(focus)) return write(result.callText, "next");
+            if (!draft.defining && !draft.maxTargets && draft.contentFields.length) return write(result.callText, "fill");
         }
         if (!commit(result.edits, () => {
-            select(score.objects.get(result.callStart) ?? score.objects.get(result.nextSpan?.start ?? -1));
+            const { objects } = score.structure;
+            select(objects.get(result.callStart) ?? objects.get(result.nextSpan?.start ?? -1));
         })) {
             command = undefined;
             draw();
@@ -464,7 +486,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         }
         renderFunctionFields(form, draft, field => action(() => {
             if (draft.site.call) {
-                const existing = score.items.find(i => i.call === draft.site.call);
+                const existing = score.structure.items.find(i => i.call === draft.site.call);
                 if (!existing) throw new Error("该内容没有可定位的谱面位置");
                 command = undefined;
                 return editContent(existing, draft, field);
@@ -477,7 +499,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
 
     function catalog() {
         const groups = element("#functionGroups");
-        const available = score ? functionDefinitionsAt(score.source, score.syntax, range().start, definitions) : definitions;
+        const available = score ? functionDefinitionsAt(score.source, score.syntax, range().start, score.definitions) : functionDefinitions;
         const entries = [...new Set(available.values())].map(def => {
             const name = primaryName(def);
             const label = functionLabel(name, def.description);
@@ -500,7 +522,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     function refreshCalls() {
         if (!more.open || !score) return;
         existing.replaceChildren(new Option("编辑已有调用…", ""));
-        score.syntax.calls.forEach((call, i) => {
+        score.calls().forEach((call, i) => {
             if (!call.closeParenSpan) return;
             const snippet = raw(call.span).replace(/\s+/g, " ");
             existing.add(new Option(snippet.length <= 48 ? snippet : snippet.slice(0, 47) + "…", String(i)));
@@ -511,16 +533,14 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     for (const drawer of palette.querySelectorAll<HTMLDetailsElement>("details:not([open])")) {
         drawer.ontoggle = () => {
             if (!drawer.open) return;
-            if (drawer === more) {
-                refreshCalls();
-                catalog();
-            }
-            drawer.scrollIntoView({ block: "nearest" });
+            if (drawer !== more) return drawer.scrollIntoView({ block: "nearest" });
+            refreshCalls();
+            catalog();
         };
     }
     existing.onchange = () => {
         if (!existing.value) return;
-        const site = functionSite(score, score.syntax.calls[Number(existing.value)]);
+        const site = functionSite(score, score.calls()[Number(existing.value)]);
         existing.selectedIndex = 0;
         if (site) action(() => start(site));
     };
@@ -543,8 +563,12 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         else renderProperties();
     }
 
+    function selectedItem() {
+        return position === "on" && focus === anchor ? focus : undefined;
+    }
+
     function selectedNote() {
-        const target = position === "on" && focus === anchor ? focus?.target : undefined;
+        const target = selectedItem()?.target;
         return target?.kind === "note" || target?.kind === "dash" ? target : undefined;
     }
 
@@ -558,7 +582,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         const advance = change.type === "set-pitch" && change.advance !== false;
         const locate = () => {
             const updated = score.index.streamTargets[index];
-            const item = updated && score.items.find(i => i.target === updated);
+            const item = updated && score.structure.items.find(i => i.target === updated);
             if (!advance || !item) return select(item);
             const siblings = item.container.items;
             const next = siblings[siblings.indexOf(item) + 1];
@@ -579,8 +603,9 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         const acc = note?.acc ?? accidental;
         const height = note?.octave ?? octave;
         const value = target?.kind === "dash" ? "-" : note?.pitch;
-        element("#padOctaveState").innerHTML = renderOctaveGlyph(height);
-        element("#padOctaveState").setAttribute("aria-pressed", String(height !== 0));
+        const indicator = element("#padOctaveState");
+        indicator.innerHTML = renderOctaveGlyph(height);
+        indicator.setAttribute("aria-pressed", String(height !== 0));
         for (const key of keys.querySelectorAll("button")) {
             const data = key.dataset;
             if (data.div !== undefined) key.setAttribute("aria-pressed", String(Number(data.div) === rhythm.div));
@@ -591,9 +616,18 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     }
 
     function rhythmKey(kind: "div" | "dot", n: number) {
-        const current = selectedNote()?.rhythm ?? { div, dot };
+        const items = selection();
+        if (items.length > 1) {
+            // 加减时线按比例缩短整组，附点则分别作用于各音
+            if (kind === "div" && n) return wrap(kind, n);
+            const targets = score.select({ items }).targets().filter(isRhythmTarget);
+            if (targets.every(t => t.rhythm[kind] === n)) n = 0;
+            return applySelectionChange(score.edit(edit => setRhythm(edit, targets, { [kind]: n })));
+        }
+        const target = selectedNote();
+        const current = target?.rhythm ?? { div, dot };
         if (kind === "dot" && current.dot === n) n = 0;
-        if (selection().length > 1 || position === "on" && focus && !empty(focus) && !selectedNote()) {
+        if (position === "on" && focus && !empty(focus) && !target) {
             if (n) wrap(kind, n);
             return;
         }
@@ -602,13 +636,24 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         if (!editNote({ type: "set-rhythm", rhythm: { div, dot } })) syncKeys();
     }
 
+    function applySelectionChange(change: ScoreChange) {
+        return commit(change.edits, before => restore(before, change));
+    }
+
+    function applyPitch(operation: PitchOperation, items = selection()) {
+        return applySelectionChange(pitchChange(score, operation, items.length ? { items } : undefined));
+    }
+
     function shiftOctave(delta: number) {
+        const items = selection();
+        const inserting = !items.length || items.length === 1 && empty(items[0]);
         const target = selectedNote();
         const current = target?.kind === "note" ? target.octave : octave;
-        if (delta === 0) delta = -current;
-        octave = stepOctave(current, delta);
-        if (target?.kind === "note") editNote({ type: "adjust-octave", delta });
-        else syncKeys();
+        if (target?.kind === "note" || inserting) octave = delta ? stepOctave(current, delta) : 0;
+        // 插入时八度键只设置下一个音，工具栏菜单才按整谱处理
+        if (inserting) return syncKeys();
+        const operation = delta > 0 ? "octave-up" : delta < 0 ? "octave-down" : "octave-reset";
+        if (!applyPitch(operation, items)) syncKeys();
     }
 
     function toggleAcc(acc: "#" | "b" | "n") {
@@ -619,9 +664,24 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         }
     }
 
+    textInput.oninput = () => {
+        textSubmit.disabled = !textInput.value || textInput.value === textInput.defaultValue;
+    };
+    textInput.onkeydown = event => {
+        if (event.isComposing) return;
+        if (event.key === "Enter" && !event.shiftKey) textSubmit.click();
+        else if (event.key === "Escape") draw();
+        else return;
+        event.preventDefault();
+    };
+    textForm.onsubmit = event => {
+        event.preventDefault();
+        action(writeText);
+    };
+
     keys.addEventListener("click", event => {
         const key = (event.target as Element).closest("button");
-        if (!key) return;
+        if (!key || key.form) return;
         const data = key.dataset;
         action(() => {
             if (data.pitch) pitch(data.pitch, false);
@@ -661,7 +721,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
                 for (const region of boxes) marks.push({ region, kind: "selected" });
             }
         }
-        for (const hole of score.holes) {
+        for (const hole of score.structure.holes) {
             const marker: VisualHighlight = { region: hole.bounds, kind: "empty", active: hole === focus,
                 activate: () => action(() => choose(hole)) };
             if (hole === focus) marks.unshift(marker);
@@ -698,7 +758,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         return marks;
     }
 
-    function draw(reveal = false) {
+    function draw(reveal = false, relayout = false) {
         if (!active || !score) return;
         const path = element<HTMLElement>("#path");
         path.inert = !!command;
@@ -711,13 +771,20 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
             }));
         }
         const pending = element<HTMLButtonElement>("#unfilled");
-        pending.textContent = "待填写 " + score.holes.length;
-        pending.hidden = !score.holes.length;
+        const { holes } = score.structure;
+        pending.textContent = "待填写 " + holes.length;
+        pending.hidden = !holes.length;
         pending.disabled = !!command;
         path.scrollLeft = path.scrollWidth;
         syncKeys();
         renderPanels();
         host.onHighlightsChanged(highlights(), reveal);
+        if (relayout) return;
+        const item = selectedItem();
+        const text = item?.ast instanceof TextNode ? item.ast : undefined;
+        textInput.value = textInput.defaultValue = text?.text ?? "";
+        textSubmit.textContent = text ? "修改文字" : item && empty(item) ? "填入文字" : "插入文字";
+        textSubmit.disabled = true;
         desk.focus({ preventScroll: true });
     }
 
@@ -785,7 +852,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         action(() => {
             if (data.template) wrap(data.template);
             else if (data.symbol) addMark(data.symbol, btn.closest("#padDynamics") ? "down" : "up");
-            else if (data.relationCmd) start({ def: definitions.get(data.relationCmd.toLowerCase())! }, true);
+            else if (data.relationCmd) start({ def: score.definitions.get(data.relationCmd.toLowerCase())! }, true);
             else if (data.barType) execute({ type: "set-bar", barType: Number(data.barType), slot: slot() });
             else if (data.meter) {
                 const [numerator, denominator] = data.meter.split("/").map(Number);
@@ -800,14 +867,12 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
 
     document.addEventListener("keydown", e => {
         if (!active || !score || e.defaultPrevented || e.isComposing || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
-        const key = e.key;
+        const { key, shiftKey } = e;
         if (e.ctrlKey || e.metaKey) {
-            const redoKey = key.toLowerCase() === "y" || key.toLowerCase() === "z" && e.shiftKey;
-            if (redoKey || key.toLowerCase() === "z") {
-                e.preventDefault();
-                historyStep(redoKey ? redo : undo, redoKey ? undo : redo);
-            }
-            return;
+            const letter = key.toLowerCase();
+            if (letter !== "y" && letter !== "z") return;
+            e.preventDefault();
+            return letter === "y" || shiftKey ? historyStep(redo, undo) : historyStep(undo, redo);
         }
         if (key === "Escape") {
             if (command) command = undefined;
@@ -826,36 +891,24 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
             }
             return;
         }
-        if (key === "Tab" && desk === document.activeElement && focus && (parent(focus) || score.holes.some(i => i !== focus))) {
-            e.preventDefault();
-            stepSlot(e.shiftKey);
-        } else if (key === "Delete" || key === "Backspace") {
-            e.preventDefault();
-            action(remove);
-        } else if (/^[0-9XxZz|-]$/.test(key)) {
-            e.preventDefault();
-            action(() => pitch(key.toUpperCase().replace("X", "9").replace("Z", "0")));
-        } else if (key === "ArrowRight" || key === "ArrowLeft") {
-            e.preventDefault();
-            action(() => move(key === "ArrowRight" ? 1 : -1, e.shiftKey));
-        } else if (key === "ArrowUp" || key === "ArrowDown") {
-            e.preventDefault();
-            action(() => shiftOctave(key === "ArrowUp" ? 1 : -1));
-        } else if (key === "#" || key === "b" || key === "n") {
-            e.preventDefault();
-            action(() => toggleAcc(key));
-        } else if (key === "/" || key === ".") {
-            e.preventDefault();
+        if (key === "Tab" && desk === document.activeElement && focus && (parent(focus) || score.structure.holes.some(i => i !== focus))) {
+            stepSlot(shiftKey);
+        } else if (key === "Delete" || key === "Backspace") action(remove);
+        else if (/^[0-9XxZz|-]$/.test(key)) action(() => pitch(key.toUpperCase().replace("X", "9").replace("Z", "0")));
+        else if (key === "ArrowRight" || key === "ArrowLeft") action(() => move(key === "ArrowRight" ? 1 : -1, shiftKey));
+        else if (key === "ArrowUp" || key === "ArrowDown") action(() => shiftOctave(key === "ArrowUp" ? 1 : -1));
+        else if (key === "#" || key === "b" || key === "n") action(() => toggleAcc(key));
+        else if (key === "/" || key === ".") {
             const rhythm = selectedNote()?.rhythm ?? { div, dot };
             action(() => key === "/" ? rhythmKey("div", (rhythm.div + 1) % 4) : rhythmKey("dot", 1));
         } else if (key === "Enter" && e.target === desk) {
-            e.preventDefault();
             if (position !== "on") action(lineBreak);
             else if (focus && !empty(focus)) {
                 after(focus);
                 draw();
             }
-        }
+        } else return;
+        e.preventDefault();
     });
 
     let pendingSelection: Snapshot | undefined;
@@ -878,13 +931,14 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         },
         onCompiled(current) {
             if (!active) return;
-            const state = pendingSelection ?? (score && snapshot());
+            const relayout = !pendingSelection && score?.source === current.source;
+            const state = pendingSelection ?? (score && !ownEdit ? snapshot() : undefined);
             pendingSelection = undefined;
-            score = readScore(current);
-            if (state) restore(state);
+            score = current;
+            restore(state);
             command = undefined;
             refreshCalls();
-            if (!ownEdit) draw();
+            if (!ownEdit) draw(false, relayout);
         },
         onInvalidated(changes) {
             if (ownEdit) return;
@@ -903,13 +957,16 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
             if (!active || !score) return;
             action(() => {
                 page = pageIndex;
-                const item = scoreObjectAt(score.items, x, y, tolerance);
+                const item = scoreObjectAt(score.structure.items, x, y, tolerance);
                 if (item) choose(item, extend);
                 else if (!command) selectPage();
             });
         },
         reflowLines(barsPerLine) {
-            return action(() => execute({ ...host.compileOptions, type: "reflow-lines", barsPerLine })) ?? false;
+            return action(() => execute({ ...host.compileOptions, type: "reflow-lines", barsPerLine, preserveCalls: true })) ?? false;
+        },
+        transformPitch(operation) {
+            return action(() => applyPitch(operation)) ?? false;
         },
     };
 }

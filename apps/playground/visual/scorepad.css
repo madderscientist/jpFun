@@ -53,6 +53,9 @@
     #pin { margin-left: auto; color: var(--muted); padding: 4px 8px; font-size: 12px; }
     #pin[aria-pressed=true] { color: white; }
     #keys { display: grid; gap: var(--pad-gap); margin-top: var(--pad-gap); }
+    #padTextForm { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--pad-gap); align-items: end; }
+    #padText { field-sizing: content; min-height: 34px; height: auto; max-height: 120px; line-height: 22px; }
+    #padTextForm button { height: 34px; font-size: 13px; }
     #palette, #inspector, #picking { overflow-y: auto; min-height: 0; }
     #palette { padding-bottom: 6px; }
     details { padding: 0 var(--pad-x) 9px; border-bottom: 1px solid var(--line-subtle); }
@@ -155,7 +158,7 @@
 }
 .scorepad-rhythm-bar { grid-template-columns: 2fr 1fr; }
 .octave-stepper { grid-template-columns: 36px minmax(0, 1fr) 36px; }
-#keys button {
+#keys section button {
     display: grid;
     place-items: center;
     min-height: 36px;
@@ -252,7 +255,7 @@
         .tabs button { height: 32px; padding: 3px 6px; }
         .heading { gap: 3px; }
         #inputPanel { padding-block: 3px 5px; }
-        #keys button { min-height: 32px; padding-block: 1px; }
+        #keys section button { min-height: 32px; padding-block: 1px; }
         #keys .pitch-key { min-height: 36px; font-size: 15px; }
         details[open] { padding-bottom: 5px; }
         summary { padding: 7px 0; }

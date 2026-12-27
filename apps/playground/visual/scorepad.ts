@@ -102,6 +102,10 @@ function renderScorePadKeys() {
                 <button data-acc="n" title="还原号 (n)" aria-label="还原号">♮</button>
             </div>
         </section>
+        <form id="padTextForm">
+            <textarea id="padText" rows="1" aria-label="谱面文字" placeholder="输入文字" title="Enter 确认，Shift+Enter 换行" required></textarea>
+            <button type="submit" disabled>插入文字</button>
+        </form>
     `;
 }
 

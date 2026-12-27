@@ -39,6 +39,38 @@ test("cross-barline unlabeled @tie inside @voice survives splitting across N: sy
     assert.equal(next, "N(主唱): 1 2 3 1@t1 |\nL: 一二三四\n\nN: 1@t2 2 3 4 |\nL: @ 五六七\n@tie(t1, t2)");
 });
 
+const reflowCalls = (source, bars = 1) => runReflow(source, bars, { preserveCalls: true });
+
+test("分行保留显式声部调用的别名、参数、歌词和关系端点", () => {
+    const source = '@vs(@v({1 2 | 2 @tie() 4 |}, 主唱, 词="do, re mi fa", lyricGap=1em), @voice({5 6 | 7 1 |}), connect="{-}", gap=2em)';
+    const { next, nextCompiled } = reflowCalls(source);
+    assert.equal(next, `@vs(@v({1 2@t1 |}, 主唱, 词="do, re", lyricGap=1em), @voice({5 6 |}), connect="{-}", gap=2em)
+
+@vs(@v({2@t2 4 |}, 主唱, 词="mi fa", lyricGap=1em), @voice({7 1 |}), connect="{-}", gap=2em)
+@tie(t1, t2)`);
+    assert.equal(nextCompiled.layout.lineCount, 2);
+    assert.deepEqual(reflowCalls(next).edits, []);
+    assert.equal(reflowCalls(next, 2).next, source.replace("2 | 2 @tie()", "2@t1 | 2@t2") + "\n@tie(t1, t2)");
+    const lyrics = reflowCalls('@voice({1 | 2 |}, S, "{go(now)} do")');
+    assert.deepEqual(lyrics.nextCompiled.ast.children[0].lyrics[0].tokens, lyrics.compiled.ast.children[0].lyrics[0].tokens.slice(0, 1));
+});
+
+test("声部拆合保留显式换行，歌词表达式和不同声部参数阻止合并", () => {
+    for (const [source, expected] of [
+        ["@voice(1 (2 | 2) 3 |)", "@voice({1 (2 |})\n\n@voice({2) 3 |})"],
+        ["@voice(1) @voice(2)", "@voice({1 2})"],
+        ['@voice({1 2 | @br() 3 4 |}, S, "do re mi fa")', '@voice({1 2 |}, S, "do re")\n@br()\n@voice({3 4 |}, S, "mi fa")'],
+    ]) {
+        assert.equal(reflowCalls(source).next, expected);
+        assert.deepEqual(reflowCalls(expected).edits, []);
+    }
+    assert.deepEqual(reflowCalls("@voice({1 2 |}, lyricGap=1em)\n\n@voice({3 4 |}, lyricGap=2em)", 2).edits, []);
+    assert.deepEqual(reflowCalls('@set(words="a b c d") @voice({1 2 | 3 4 |}, S, @words)').edits, []);
+    const adjacent = "@voice({1 |}) @v({2 | 3 | 4 |})";
+    assert.equal(reflowCalls(adjacent).nextCompiled.layout.lineCount, 4);
+    assert.equal(reflowCalls(adjacent, 2).next, "@voice({1 |}) @v({2 |})\n\n@v({3 | 4 |})");
+});
+
 test("explicit @voices and @voice convert uniformly to V:/N:/L: sugar and split cleanly", () => {
     const source = `@voices(
     @voice({1 2 3 4 | 5 6 7 1' |}, 第一轨, 歌词="do re mi fa so la ti do"),
@@ -96,6 +128,11 @@ test("automatic page-width DP breaks long lines and respects unbreakable beams a
     // Manual @beam across a barline must never be broken at that barline
     const beamed = runReflow("1/@a 2/ 3/ 4/@b | 5/@c 6/ 7/ 1'/ | @beam(b, c)", 1);
     assert.equal(beamed.nextCompiled.layout.lineCount, 1);
+
+    for (const last of ["@grace(1/,2)@b", "2>1/@b"]) {
+        const ending = assertStable(`3/@a ${last} | 3/ 4/ | @beam(a,b)`, 1);
+        assert.equal(ending.nextCompiled.layout.lineCount, 2);
+    }
 
     // Selection range only reflows intersecting systems
     const twoSections = "1 2 | 3 4 |\n\n% === 第二段 ===\n\n5 6 | 7 1' |";

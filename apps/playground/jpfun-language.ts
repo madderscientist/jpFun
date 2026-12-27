@@ -4,6 +4,7 @@ import { insertNewlineAndIndent } from "@codemirror/commands";
 import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type StateCommand } from "@codemirror/state";
 import { activateHover, closeHoverTooltips, Decoration, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type DecorationSet, type Tooltip } from "@codemirror/view";
 import { analyzeScoreSyntax, type ASTNodeBase, type SourceSpan, type SyntaxTokenKind } from "jpfun";
+import { editorFunctions, expandFunction } from "@jpfun/editor-tools/edit";
 import { argumentDoc, completionsAt, functionDefinitions as defByName, functionDoc, functionNodeAt, labelJumpAt as getLabelJump, labelSymbolAt, parameterCompletionEdit, parameterDocAt as getParameterDoc } from "@jpfun/editor-tools/language";
 
 const syntaxClasses: Record<SyntaxTokenKind, string> = {
@@ -22,7 +23,7 @@ const syntaxClasses: Record<SyntaxTokenKind, string> = {
 };
 
 function analyze(state: EditorState) {
-    const analysis = analyzeScoreSyntax(state.doc.toString()).syntax;
+    const analysis = analyzeScoreSyntax(state.doc.toString(), { functions: editorFunctions }).syntax;
     const builder = new RangeSetBuilder<Decoration>();
     for (const token of analysis.tokens) {
         builder.add(token.span.start, token.span.end, Decoration.mark({ class: syntaxClasses[token.kind] }));
@@ -36,12 +37,16 @@ const syntaxField = StateField.define({
     provide: field => EditorView.decorations.from(field, value => value.decorations),
 });
 
+export function sourceSyntax(state: EditorState) {
+    return state.field(syntaxField).analysis;
+}
+
 export const insertFormattedNewline: StateCommand = ({ state, dispatch }) => insertNewlineAndIndent({
     state,
     dispatch(transaction) {
         const next = transaction.state;
         const lines = new Set(next.selection.ranges.map(range => next.doc.lineAt(range.head).number - 1));
-        const { tokens } = next.field(syntaxField).analysis;
+        const { tokens } = sourceSyntax(next);
         const changes: ChangeSpec[] = [];
         for (let index = 0; index < tokens.length; index++) {
             const right = tokens[index];
@@ -142,7 +147,8 @@ function hoverAt(view: EditorView, boundary: number, side: -1 | 1): Tooltip | nu
     const pos = side < 0 ? boundary - 1 : boundary;
     const line = view.state.doc.lineAt(boundary);
     if (pos < line.from || pos >= line.to) return null;
-    const calls = view.state.field(syntaxField).analysis.calls;
+    const syntax = sourceSyntax(view.state);
+    const calls = syntax.calls;
     const call = calls.find(item => pos >= item.nameSpan.start && pos < item.nameSpan.end);
     const def = call && defByName.get(call.name.toLowerCase());
     if (call && def) return docTooltip(call.nameSpan.start, call.nameSpan.end, functionDoc(def));
@@ -158,7 +164,7 @@ function hoverAt(view: EditorView, boundary: number, side: -1 | 1): Tooltip | nu
         span.start,
         span.end,
         functionDoc(node.def),
-        node.toString(view.state.doc.toString()),
+        expandFunction(view.state.doc.toString(), syntax, node),
     );
 }
 
@@ -218,7 +224,7 @@ const hoverControl = ViewPlugin.define(view => {
 /** calls 按起点升序且同级不重叠，所以最后一个命中的必然是最内层 */
 export function parameterDocAt(state: EditorState): { pos: number; doc: string } | null {
     if (!state.selection.main.empty) return null;
-    return getParameterDoc(state.doc.toString(), state.field(syntaxField).analysis, state.selection.main.head);
+    return getParameterDoc(state.doc.toString(), sourceSyntax(state), state.selection.main.head);
 }
 
 const dismissParameter = StateEffect.define<void>();
@@ -249,7 +255,7 @@ const parameterField = StateField.define<Tooltip | null>({
 /** 过滤仍按光标前缀，接受时用最新名称范围替换，保留已有等号和值 */
 function applyParameterCompletion(view: EditorView, completion: Completion, from: number, to: number): void {
     const state = view.state;
-    const edit = parameterCompletionEdit(state.field(syntaxField).analysis, { start: from, end: to }, completion.label);
+    const edit = parameterCompletionEdit(sourceSyntax(state), { start: from, end: to }, completion.label);
     view.dispatch({
         ...insertCompletionText(state, edit.text, edit.span.start, edit.span.end),
         annotations: pickedCompletion.of(completion),
@@ -259,7 +265,7 @@ function applyParameterCompletion(view: EditorView, completion: Completion, from
 }
 
 function complete(context: CompletionContext): CompletionResult | null {
-    const result = completionsAt(context.state.doc.toString(), context.state.field(syntaxField).analysis, context.pos);
+    const result = completionsAt(context.state.doc.toString(), sourceSyntax(context.state), context.pos);
     if (!result) return null;
     return {
         from: result.range.start,
@@ -304,7 +310,7 @@ function jumpModifier(event: MouseEvent | KeyboardEvent) {
 
 /** 光标落在标签引用上时，算出它指的谱面对象写在源码哪里 */
 function labelJumpAt(state: EditorState, pos: number) {
-    return getLabelJump(state.doc.toString(), state.field(syntaxField).analysis, pos, state.field(semanticField));
+    return getLabelJump(state.doc.toString(), sourceSyntax(state), pos, state.field(semanticField));
 }
 
 const setLabelLink = StateEffect.define<SourceSpan | null>();
@@ -379,7 +385,7 @@ const labelLinkClick = EditorView.domEventHandlers({
 /** 重命名不弹输入框：把这一组变成多光标，直接打字就同步改 */
 function renameLabel(view: EditorView) {
     const head = view.state.selection.main.head;
-    const symbol = labelSymbolAt(view.state.doc.toString(), view.state.field(syntaxField).analysis, head);
+    const symbol = labelSymbolAt(view.state.doc.toString(), sourceSyntax(view.state), head);
     if (!symbol) return false;
     const ranges = [symbol.declaration, ...symbol.references];
     // 光标停在声明的 `@` 上时不落在任何名字区间内，退回第一个
