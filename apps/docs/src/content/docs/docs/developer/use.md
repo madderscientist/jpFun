@@ -90,7 +90,7 @@ const compiled = compileScore(source, {
 `variables` 直接传给根 `ParserContext`，覆盖系统默认值；`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
 
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。
-- `functions` 替换内置函数注册表。扩展默认能力时需要自行包含 `defaultFunctions`；它与内置函数的定义都已冻结，扩展时组成新数组。
+- `functions` 替换内置函数注册表。扩展默认能力时，将 `defaultFunctions` 和自定义函数组成新数组。
 - `solver` 替换横向求解算法，默认是 `solveSpring`。它的第 5 个参数可调 `damping`、`maxIter`、`eps` 和 `crossPunish`，例如 `solver: (...args) => solveSpring(...args, { maxIter: 200 })`，通常不需要。自定义算法见[替换求解算法](../layout-algorithm/#替换求解算法)。
 
 页面尺寸、边距和页码属于乐谱内容，通过源码中的 `@page(...)` 设置。

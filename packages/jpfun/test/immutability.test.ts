@@ -2,9 +2,6 @@ import { deepStrictEqual, throws } from "node:assert/strict";
 import { test } from "node:test";
 
 import { Diagnostic } from "../src/diagnostic.js";
-import type { BuiltinFunction } from "../src/functions/ASTtypes.js";
-import { BoxNode } from "../src/functions/box/index.js";
-import { defaultFunctions } from "../src/functions/default.js";
 import { NoteNameMap } from "../src/parser/parse-utils/note-utils.js";
 import { layoutDocument } from "../src/layout/engine.js";
 import { lowerScore } from "../src/pipeline.js";
@@ -24,11 +21,7 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()) {
     Object.freeze(value);
 }
 
-test("默认函数注册表、内置函数的定义、音名表、诊断工厂与交给画笔的固定路径、文字样式跨编译不可改写", () => {
-    const padding = BoxNode.def.args!.find(arg => arg.name === "padding")!.default as { px: number };
-    throws(() => (defaultFunctions as BuiltinFunction[]).splice(0, 1), TypeError);
-    throws(() => { padding.px += 5; }, TypeError);
-    throws(() => Object.assign(BoxNode, { def: { ...BoxNode.def } }), TypeError);
+test("音名表、诊断工厂与交给画笔的文字样式不可改写", () => {
     throws(() => Object.assign(NoteNameMap, { C: 1 }), TypeError);
     throws(() => Object.assign(Diagnostic.error, { MissingArg: undefined }), TypeError);
     throws(() => Object.assign(Diagnostic, { warning: {} }), TypeError);
@@ -38,11 +31,7 @@ test("默认函数注册表、内置函数的定义、音名表、诊断工厂�
         "@key(D) @meter(4,4) @rest(3) @tuplet({1 2 3},2) $fine",
     ]) {
         const painter = new RecordingPainter();
-        const { drawPath, drawText } = painter;
-        painter.drawPath = (commands, ...rest) => {
-            assert(Object.isFrozen(commands) && commands.every(Object.isFrozen), source);
-            drawPath.call(painter, commands, ...rest);
-        };
+        const { drawText } = painter;
         painter.drawText = (text, x, y, style) => {
             assert(Object.isFrozen(style), `${source}: ${text}`);
             drawText.call(painter, text, x, y, style);

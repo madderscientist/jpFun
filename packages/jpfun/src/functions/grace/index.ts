@@ -22,7 +22,6 @@ import {
 import { scopeBeams } from "../beam/auto.js";
 import { BeamLayoutAttachment } from "../beam/layout.js";
 import { applyDiv } from "../div/index.js";
-import { deepFreeze } from "../../freeze.js";
 
 /** 倚音相对宿主的排版倍率 */
 const GRACE_SCALE = 0.7;
@@ -226,10 +225,10 @@ function placeGraceMembers({ timeOrder }: LoweringResult) {
 //==== 倚音线 ====
 // 固定形状的小钩，起点在最靠近宿主的那个倚音的 anchor、盒底边（后倚音镜像），
 // 尺寸只跟倚音字号有关，不随倚音到宿主的距离变化。
-const HOOK_COMMANDS: readonly PathCommand[] = deepFreeze([
+const HOOK_COMMANDS: readonly PathCommand[] = [
     { op: "M", x: 0, y: 0 },
     { op: "C", cx1: -0.01, cy1: 0.26, cx2: 0.14, cy2: 0.42, x: 0.29, y: 0.36 },
-]);
+];
 const HOOK_WIDTH = 0.07;
 /** 倚音块底边到宿主肩线的视觉间隙；倚音线会探进这段空间指向宿主 */
 const GRACE_RISE = 0.18;

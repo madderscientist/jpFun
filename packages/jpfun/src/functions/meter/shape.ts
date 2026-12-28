@@ -1,7 +1,6 @@
 import { symbolBounds, type SymbolShape } from "../symbol/shape.js";
-import { deepFreeze } from "../../freeze.js";
 
-export const sanbanShapes: readonly SymbolShape[] = deepFreeze([
+export const sanbanShapes: readonly SymbolShape[] = [
     {
         path: [
             { op: "M", x: 1, y: 34 },
@@ -41,6 +40,6 @@ export const sanbanShapes: readonly SymbolShape[] = deepFreeze([
         ],
         style: { fill: "#000" },
     },
-]);
+];
 
 export const sanbanBounds = symbolBounds(sanbanShapes);

@@ -91,7 +91,7 @@ const functions = [
 compileScore("1 ^ $dizi.dy", { functions });
 ```
 
-`SymbolNode.with(definitions)` builds the table from exactly `definitions`: names are case-insensitive, later definitions override earlier ones with the same name (including built-ins), and patterns with the `g` or `y` flag are rejected. Tables are frozen null-prototype objects keyed by lowercase name and belong to their class, so compilations with different function lists never affect each other; the table references the given definitions, which must not be mutated afterwards. `SymbolNode.table` is the built-in table, and `symbols.core` lists the built-in definitions (deeply frozen).
+`SymbolNode.with(definitions)` builds the table from exactly `definitions`: names are case-insensitive, later definitions override earlier ones with the same name (including built-ins), and patterns with the `g` or `y` flag are rejected. Tables are frozen null-prototype objects keyed by lowercase name and belong to their class, so compilations with different function lists never affect each other; the table references the given definitions, which must not be mutated afterwards. `SymbolNode.table` is the built-in table, and `symbols.core` is the read-only list of built-in definitions.
 
 ### Note Transformations & Editor Analysis
 

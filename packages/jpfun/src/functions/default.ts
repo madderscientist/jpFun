@@ -1,4 +1,3 @@
-import { deepFreeze } from "../freeze.js";
 import type { BuiltinFunction } from "./ASTtypes.js";
 import { AdjustNode } from "./adjust/index.js";
 import { ArpeggioNode } from "./arpeggio/index.js";
@@ -37,8 +36,8 @@ import { TupletNode } from "./tuplet/index.js";
 import { VoiceNode } from "./voice/voice.js";
 import { VoicesNode } from "./voice/voices.js";
 
-/** 默认函数注册表：列表与各函数的定义都冻结，扩展时组成新数组 */
-export const defaultFunctions: readonly BuiltinFunction[] = Object.freeze([
+/** 默认函数注册表，扩展时组成新数组 */
+export const defaultFunctions: readonly BuiltinFunction[] = [
     NoteNode, DashNode, RestNode, BarNode,
     DivNode, DotNode, TupletNode, TremoloNode,   // 装饰性
     VoiceNode, VoicesNode,  // 歌词和声部
@@ -53,9 +52,4 @@ export const defaultFunctions: readonly BuiltinFunction[] = Object.freeze([
     SetNode, KeyNode, MeterNode, TempoNode, ProgramNode,    // 设置
     FunFunction, IfFunction, // 函数与条件
     TextNode, SymbolNode,
-]);
-for (const fn of defaultFunctions) {
-    deepFreeze(fn.def);
-    // 函数类本身浅冻：def 这类静态绑定也不能被整体替换
-    Object.freeze(fn);
-}
+];

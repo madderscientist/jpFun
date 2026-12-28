@@ -279,8 +279,7 @@ test("SymbolNode.with 派生自带符号表的函数类：同名覆盖、正则�
     strictEqual(Guitar.table.p, guitarP);
     deepStrictEqual(Object.keys(Dizi.table), ["dizi.dy"], "符号表恰由给定定义构成");
     deepStrictEqual(Object.values(SymbolNode.table), symbols.core);
-    assert(Object.isFrozen(SymbolNode.table) && Object.isFrozen(SymbolNode.table.tr) && Object.isFrozen(symbols.core[0].shapes),
-        "内置符号表与定义不能原地修改，只能派生");
+    assert(Object.isFrozen(SymbolNode.table), "内置符号表不能原地修改，只能派生");
     assert(Guitar.def.details.includes("`$dizi.dy`") && !SymbolNode.def.details.includes("`$dizi.dy`"),
         "函数文档列出各自的符号表");
 

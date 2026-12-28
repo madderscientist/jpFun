@@ -1,5 +1,4 @@
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import { deepFreeze } from "../../freeze.js";
 import { createScratch } from "../../layout/host.js";
 import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
 import { MERGE_KEY_FLOW, MERGE_KEY_SYMBOL, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
@@ -85,14 +84,13 @@ type SymbolPattern = NonNullable<SymbolDefinition["pattern"]>;
 /** 符号表：键为小写名称，无原型且冻结 */
 type SymbolTable = Readonly<Record<string, SymbolDefinition>>;
 
-// 内置数据加载时整体冻结：符号表只能派生，不能原地修改
 export const symbols = Object.freeze({
     /** 内置符号的只读列表，SymbolNode 的符号表由它建成 */
-    core: deepFreeze<readonly SymbolDefinition[]>([
+    core: [
         trSymbol, fermataSymbol, prallSymbol, mordentSymbol, accentSymbol, wheelSymbol, harmonicSymbol,
         tenutoSymbol, marcatoSymbol, staccatoSymbol, turnSymbol, iturnSymbol,
         ...dynamicSymbols, dcSymbol, dsSymbol, segnoSymbol, fineSymbol, codaSymbol, tocodaSymbol,
-    ]),
+    ] as readonly SymbolDefinition[],
     /** 装饰音播放展开工具 */
     ornament,
     /** 计算符号图元在自身坐标系中的固有包围盒 */

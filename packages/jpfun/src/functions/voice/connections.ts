@@ -3,9 +3,8 @@ import { pathBounds } from "../../layout/path.js";
 import { findClosingQuote, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { SourceSpan } from "../ASTtypes.js";
 import type { PathCommand } from "../../render/types.js";
-import { deepFreeze } from "../../freeze.js";
 
-export const CURVED_BRACE_COMMANDS: readonly PathCommand[] = deepFreeze([
+export const CURVED_BRACE_COMMANDS: readonly PathCommand[] = [
     { op: "M", x: 2.98438, y: -165.5 },
     { op: "C", cx1: 8.9375, cy1: -171.781, cx2: 20.5156, cy2: -184.688, x: 20.5156, y: -208.531 },
     { op: "C", cx1: 20.5156, cy1: -238.641, cx2: 7.60938, cy2: -269.094, x: 7.60938, y: -287.969 },
@@ -28,7 +27,7 @@ export const CURVED_BRACE_COMMANDS: readonly PathCommand[] = deepFreeze([
     { op: "C", cx1: 7.60938, cy1: -61.8906, cx2: 20.5156, cy2: -92.3438, x: 20.5156, y: -122.469 },
     { op: "C", cx1: 20.5156, cy1: -146.625, cx2: 8.9375, cy2: -159.203, x: 2.98438, y: -165.5 },
     { op: "Z" },
-]);
+];
 
 export const CURVED_BRACE_BOUNDS = Object.freeze(pathBounds(CURVED_BRACE_COMMANDS));
 
@@ -38,7 +37,7 @@ export const BRACKET_HOOK_DROP = 1.17;
 /** 端钩下沿与粗竖线内侧的交点（内角）在竖线端点之内的深度 */
 export const BRACKET_HOOK_CORNER = 0.27;
 const BRACKET_HOOK_BASE = 0.34;
-export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = deepFreeze([
+export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = [
     { op: "M", x: 0, y: 0 },
     { op: "L", x: 0, y: -BRACKET_HOOK_BASE },
     {
@@ -55,7 +54,7 @@ export const BRACKET_HOOK_COMMANDS: readonly PathCommand[] = deepFreeze([
         x: 0, y: 0,
     },
     { op: "Z" },
-]);
+];
 
 export type ConnectionKind = "brace" | "bracket";
 
