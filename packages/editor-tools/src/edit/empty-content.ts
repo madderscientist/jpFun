@@ -1,6 +1,6 @@
 import {
     ASTFunctionNode, JIANPU_NUMBER_FONT, MERGE_KEY_TEXT, ParserContext, TemporalNodeBase, TextNode, defaultFunctions, sizeOf,
-    type SourceSpan, type TextMeasurer,
+    type GrammarCallNode, type SourceSpan, type TextMeasurer,
 } from "jpfun";
 
 /** 用零时值的空文字承载需要可见宿主的空参数 */
@@ -43,15 +43,12 @@ class EmptyContent extends ASTFunctionNode {
 
 /** 仅接管编辑器写入的空字符串简写，其他文字继续使用内置画法 */
 class EditorTextNode extends TextNode {
-    static override deSugarAtom(source: string, start: number, end: number) {
-        const match = TextNode.deSugarAtom(source, start, end);
-        if (match && match.next === start + EMPTY_CONTENT.length) {
-            match.node.relation = (ctx, _nodes, at) => {
-                ctx.pushNode(new EmptyContent(match.node.span, ctx));
-                return at + 1;
-            };
+    static override parse(ctx: ParserContext, call: GrammarCallNode) {
+        const { span } = call;
+        if (call.typed && call.args.get(0) === "" && ctx.source.slice(span.start, span.end) === EMPTY_CONTENT) {
+            return new EmptyContent(span, ctx);
         }
-        return match;
+        return super.parse(ctx, call);
     }
 }
 

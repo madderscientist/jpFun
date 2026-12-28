@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_PAGE_CONFIG, analyzeScoreSyntax, compilePlayback, compileScore } from "jpfun";
+import { DEFAULT_PAGE_CONFIG, ParserContext, TextNode, analyzeScoreSyntax, compilePlayback, compileScore } from "jpfun";
 import { functionDefinitionsAt } from "@jpfun/editor-tools/language";
 import {
     FunctionDraft,
@@ -481,6 +481,17 @@ test("空叠层与倚音按同位置的 0 预留数字盒，保留空位的零�
         assert.ok(hole.bounds.h > hole.bounds.w);
     }
     assert.ok(compileScore('@up("", "")', { functions: editorFunctions }).lowering.duration.isZero());
+});
+
+test("其他语法糖生成的空文字保留样式", () => {
+    const ctx = new ParserContext({ source: "~~" });
+    ctx.registerFunctions(editorFunctions);
+    const text = ctx.parseCallNode({
+        kind: "call", typed: true, name: "text", span: { start: 0, end: 2 },
+        args: new Map([[0, ""], ["align", "right"]]),
+    });
+    assert.ok(text instanceof TextNode);
+    assert.equal(text.align, "right");
 });
 
 test("隐式首页与显式分页分开定位，自动续页沿用上一页设置", () => {

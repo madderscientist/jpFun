@@ -4,6 +4,7 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
 import { WarningDiagnostic } from "../src/diagnostic.js";
 import { sizeOf } from "../src/functions/temporal.js";
+import { TextNode } from "../src/functions/text/index.js";
 import { analyzeScoreSyntax } from "../src/pipeline.js";
 import { parseString, quoteSourceString } from "../src/parser/parse-utils/string-utils.js";
 import {
@@ -73,6 +74,16 @@ test("align=right 时锚点取末字符中心，各行取整块右缘；align �
 test("双引号语法糖等价于 @text，逗号、括号和换行都属于文本", () => {
     deepStrictEqual(textBox(`"进入"`).box, textBox(`@text("进入")`).box);
     deepStrictEqual(commandsOfKind(`"a,b)c\n第二行"`, "text").map(command => command.text), ["a,b)c", "第二行"]);
+});
+
+test("双引号、显式调用和别名都交给注册的 text 解析", context => {
+    class MyText extends TextNode {
+        static override def = { ...TextNode.def, name: ["text", "mytext"] };
+    }
+    const parse = context.mock.method(MyText, "parse");
+    const { ast } = compileValid('"进入" @text(进入) @mytext(进入)', { functions: [MyText] });
+    deepStrictEqual(parse.mock.calls.map(c => c.arguments[1].typed), [true, false, false]);
+    assert(ast.content.every(node => node instanceof MyText && node.callName === "text"));
 });
 
 test("字符串在编码层仅解码 \\\"、\\\\ 与 \\uXXXX 且只解码一次，其余 \\X 原样保留给下游函数", () => {

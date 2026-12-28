@@ -67,10 +67,10 @@ export class TextNode extends ASTFunctionNode {
     }
 
     private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
-        const node = nodes[at] as GrammarSugarNode;
-        // 之所以不在 deSugarAtom 里直接解码返回 typed call，是因为字符串转义可能产生诊断（如非法 \u 转义）：
-        // 第一轮 deSugarAtom 没有 ctx（抛异常则会中断词法扫描），放到第二轮才能复用 parseText 记录警告并回退原文
-        ctx.pushNode(new TextNode(node.span, new Map([[0, ctx.parseText(node.span)!]]), ctx, null));
+        const { span } = nodes[at] as GrammarSugarNode;
+        // 转义诊断需要解析上下文，留到第二轮解码
+        const args: FunctionArgs = new Map([[0, ctx.parseText(span)!]]);
+        ctx.pushNode(ctx.parseCallNode({ kind: "call", typed: true, name: "text", args, span }));
         return at + 1;
     }
 
@@ -86,8 +86,8 @@ export class TextNode extends ASTFunctionNode {
         if (align !== "left" && align !== "center" && align !== "right") {
             throw new ErrorDiagnostic(
                 "E_TEXT_INVALID_ALIGN",
-                "@text 的 align 参数必须是 'left'、'center' 或 'right'",
-                sourceSpan,
+                "@{fn} 的 align 参数必须是 'left'、'center' 或 'right'",
+                sourceSpan, { fn: this.callName },
             );
         }
         this.text = text.replace(/\r?\n/g, "\n");
@@ -99,7 +99,7 @@ export class TextNode extends ASTFunctionNode {
     override loweringEnter() { return [new TextTemporalNode(this)]; }
 
     override toString() {
-        return `@text(${quoteSourceString(this.text)}, size=${this.size}px, lineheight=${this.lineHeight}, align=${this.align}, font=${quoteSourceString(this.font)})`;
+        return `@${this.callName}(${quoteSourceString(this.text)}, size=${this.size}px, lineheight=${this.lineHeight}, align=${this.align}, font=${quoteSourceString(this.font)})`;
     }
 }
 

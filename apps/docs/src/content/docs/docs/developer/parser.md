@@ -186,6 +186,22 @@ interface CallInfo {
 
 两轮之间通过 `GrammarSugarNode` 传递标记、数据、源码区间和 `relation`。第二轮同时持有 `ctx.nodes`（已构造的 AST）与 `nodes`（当前层的中间节点），因此可以处理标记两侧的内容。节点定义见 [grammarType.ts](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/grammarType.ts)。
 
+正文双引号由 `TextNode.deSugarAtom` 标记范围。第二轮的 `relation` 调用 `parseText` 解码并记录转义诊断，再将字符串作为位置参数 `0`，通过 `parseCallNode` 调用注册的 `text`。
+
+**替换内置函数时保留原主名、别名、语法糖钩子和参数约定。** 新名字可以追加为别名。下面的 `MyText` 继承双引号钩子，`"进入"`、`@text(进入)`、`@mytext(进入)` 和谱头裸值 `H.title: 进入` 都由它的 `parse` 处理。
+
+```ts
+import { compileScore, defaultFunctions, TextNode } from "jpfun";
+
+class MyText extends TextNode {
+    static override def = { ...TextNode.def, name: ["text", "mytext"] };
+}
+const functions = defaultFunctions.map(fn => fn === TextNode ? MyText : fn);
+compileScore('"进入" @text(进入) @mytext(进入)', { functions });
+```
+
+把 `text` 放在首位，节点的 `callName`、展开简写写出的函数名和宿主传入的 `variables["text.size"]` 都沿用原主名。
+
 ### 原子解析：`1`
 
 音符钩子仅凭字符就能确定参数，直接返回 `kind: "call"`、`typed: true` 的调用节点。第二轮的 `parseCallNode` 只在注册表中查找 `note`，将调用交给它的 `parse`。替换音符实现时，插件需要接受简写提供的参数名和类型。
@@ -263,8 +279,9 @@ flowchart TD
 
     M -->|"brace {…}"| Brace["new ParserContext(this).parse<br/>→ ASTBraceNode"]
     M -->|"label @a"| Label["绑定到 labelableNodes.at(-1)<br/>→ ASTLabelNode"]
-    M -->|"sugar"| Sugar["node.relation(ctx, …)<br/>中缀/行语法糖 → 直接 new AST节点"]
+    M -->|"sugar"| Sugar["node.relation(ctx, …)<br/>组装 AST 或生成函数调用"]
     M -->|"call"| PCN["parseCallNode → invoke(ctx, call, inScore=true)<br/>查 ctx.functions，显式调用可回落到 getVariable"]
+    Sugar -->|"引号文本等生成的 typed 调用"| PCN
 
     subgraph ScoreBoundary ["乐谱落地边界（仅此处将内容实例化为 ASTNodeBase）"]
         PCN -->|"命中节点函数 target.parse"| NParse["ASTFunctionNode.parse"]
