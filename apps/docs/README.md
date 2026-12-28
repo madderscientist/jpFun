@@ -89,6 +89,8 @@ Markdown 中的数学公式由 KaTeX 渲染；`mermaid` 代码块会按需转换
 
 ## 本地验证
 
+诊断参考页在构建时扫描源码。在仓库根目录可独立运行 `node scripts/scan-diagnostics.mjs` 检查提取结果。
+
 完整开发体验在仓库根目录运行：
 
 ```sh

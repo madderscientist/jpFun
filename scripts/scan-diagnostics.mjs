@@ -4,6 +4,7 @@
 //   node scripts/scan-diagnostics.mjs [output.json]
 
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,95 +20,15 @@ function findWorkspaceRoot(start = process.cwd()) {
 }
 
 const ROOT = findWorkspaceRoot();
+const require = createRequire(path.join(ROOT, "apps", "docs", "package.json"));
+const ts = require("typescript/ast");
+const { API } = require("typescript/sync");
 
 // 函数源码目录名与对外 DSL 函数名不一致时的显示映射
 const DIR_LABELS = {
     arpeggio: "@arp",
     up: "@up / @down",
 };
-
-// 词法切分：用正则快速跳过注释并提取普通字符串、词法单元和关键界符；
-// 模板字符串（可能含嵌套 `${...}` 与反引号）和 `/`（需区分正则字面量与除法）在扫描循环中专门处理。
-const TOKEN_RE = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w$]+|[`{}()[\],?:=;&|/]/gs;
-const REGEX_LITERAL_RE = /\/(?![/*])(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\\r\n])+\/[a-z]*/y;
-const REGEX_PRECEDERS = new Set(["=", "(", "[", ",", ":", "?", "{", ";", "&", "|", "return", "throw", "case"]);
-
-function skipQuoted(src, start) {
-    const quote = src[start];
-    let i = start + 1;
-    while (i < src.length && src[i] !== quote) {
-        i += src[i] === "\\" ? 2 : 1;
-    }
-    return i + 1;
-}
-
-// 读取完整模板字符串终点，正确跨过 ${...} 内部嵌套的花括号、引号字符串与子模板字符串
-function skipTemplate(src, start) {
-    let i = start + 1;
-    while (i < src.length && src[i] !== "`") {
-        if (src[i] === "\\") { i += 2; continue; }
-        if (src[i] === "$" && src[i + 1] === "{") {
-            i += 2;
-            let depth = 1;
-            while (i < src.length && depth > 0) {
-                const ch = src[i];
-                if (ch === "\\") { i += 2; continue; }
-                if (ch === '"' || ch === "'") { i = skipQuoted(src, i); continue; }
-                if (ch === "`") { i = skipTemplate(src, i); continue; }
-                if (ch === "{") depth++;
-                else if (ch === "}") depth--;
-                i++;
-            }
-            continue;
-        }
-        i++;
-    }
-    return i + 1;
-}
-
-function tokenize(src) {
-    const tokens = [];
-    let prev = "";
-    TOKEN_RE.lastIndex = 0;
-    let m;
-    while ((m = TOKEN_RE.exec(src)) !== null) {
-        const t = m[0];
-        if (t[0] === "/" && t.length > 1) continue;
-        if (t === "`") {
-            const end = skipTemplate(src, m.index);
-            const raw = src.slice(m.index, end);
-            TOKEN_RE.lastIndex = end;
-            tokens.push(raw);
-            prev = raw;
-            continue;
-        }
-        if (t === "/") {
-            if (!prev || REGEX_PRECEDERS.has(prev)) {
-                REGEX_LITERAL_RE.lastIndex = m.index;
-                if (REGEX_LITERAL_RE.exec(src)) {
-                    TOKEN_RE.lastIndex = REGEX_LITERAL_RE.lastIndex;
-                    prev = "/re/";
-                    continue;
-                }
-            }
-            prev = "/";
-            continue;
-        }
-        prev = t;
-        if (t !== ";" && t !== "&" && t !== "|") tokens.push(t);
-    }
-    return tokens;
-}
-
-function unquote(raw) {
-    return raw.slice(1, -1).replace(/\\(.)/gs, (_, ch) => {
-        if (ch === "n") return "\n";
-        if (ch === "t") return "\t";
-        if (ch === "r") return "\r";
-        if ("\\'\"`$".includes(ch)) return ch;
-        return `\\${ch}`;
-    });
-}
 
 function walkTsFiles(dir, out = []) {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -123,71 +44,67 @@ function lookupScope(scopes, name) {
     for (let i = scopes.length - 1; i >= 0; i--) {
         if (scopes[i].has(name)) return scopes[i].get(name);
     }
-    return undefined;
+    return [];
 }
 
-// 解析单个字符串 token：支持普通字符串、局部常量插值模板（如 `${msg}，已回退`）和块级常量引用。
-// 普通引号中的 "${name}"（如 @symbol 提示里的符号前缀 $ 与占位符 {name}）属于字面文本，不做插值展开。
-function evalStringToken(tok, scopes) {
-    if (!tok) return undefined;
-    if (tok[0] === '"' || tok[0] === "'") return unquote(tok);
-    if (tok[0] === "`") {
-        if (/\$\{(?!\w+\})/.test(tok)) return undefined;
-        return unquote(tok).replace(/\$\{(\w+)\}/g, (_, key) => lookupScope(scopes, key) ?? `{${key}}`);
-    }
-    if (/^[A-Za-z_$]/.test(tok)) return lookupScope(scopes, tok);
-    return undefined;
-}
-
-// 解析诊断消息参数：递归展开顶层条件三元表达式（cond ? a : b）的所有分支文本
-function evalMessages(tokens, scopes) {
-    if (!tokens?.length) return [];
-    let depth = 0, questionIdx = -1, nestedQuestions = 0;
-    for (let i = 0; i < tokens.length; i++) {
-        const t = tokens[i];
-        if (t === "(" || t === "[" || t === "{") depth++;
-        else if (t === ")" || t === "]" || t === "}") depth--;
-        else if (depth !== 0) continue;
-        else if (t === "?") {
-            if (questionIdx < 0) questionIdx = i;
-            else nestedQuestions++;
-        } else if (t === ":" && questionIdx >= 0) {
-            if (nestedQuestions === 0) {
-                return [
-                    ...evalMessages(tokens.slice(questionIdx + 1, i), scopes),
-                    ...evalMessages(tokens.slice(i + 1), scopes),
-                ];
-            }
-            nestedQuestions--;
+function combine(left, right) {
+    return left.flatMap(a => right.flatMap(b => {
+        const choices = new Map(a.choices);
+        for (const [condition, branch] of b.choices) {
+            if (choices.has(condition) && choices.get(condition) !== branch) return [];
+            choices.set(condition, branch);
         }
+        return [{ text: a.text + b.text, choices }];
+    }));
+}
+
+function evalStringExpression(node, scopes) {
+    if (!node) return [];
+    if (ts.isStringLiteralLikeNode(node)) return [{ text: node.text, choices: new Map() }];
+    if (ts.isIdentifier(node)) return lookupScope(scopes, node.text);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ||
+        ts.isTypeAssertion(node) || ts.isNonNullExpression(node)) {
+        return evalStringExpression(node.expression, scopes);
     }
-    if (tokens.length === 1) {
-        const value = evalStringToken(tokens[0], scopes);
-        if (value !== undefined) return [value];
+    if (ts.isConditionalExpression(node)) {
+        const whenTrue = evalStringExpression(node.whenTrue, scopes)
+            .map(value => ({ ...value, choices: new Map([...value.choices, [node, true]]) }));
+        const whenFalse = evalStringExpression(node.whenFalse, scopes)
+            .map(value => ({ ...value, choices: new Map([...value.choices, [node, false]]) }));
+        return whenTrue.length && whenFalse.length ? [...whenTrue, ...whenFalse] : [];
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        const left = evalStringExpression(node.left, scopes);
+        const right = evalStringExpression(node.right, scopes);
+        return left.length && right.length ? combine(left, right) : [];
+    }
+    if (ts.isTemplateExpression(node)) {
+        let messages = [{ text: node.head.text, choices: new Map() }];
+        for (const span of node.templateSpans) {
+            let values = evalStringExpression(span.expression, scopes);
+            if (values.length === 0 && ts.isIdentifier(span.expression)) {
+                values = [{ text: `{${span.expression.text}}`, choices: new Map() }];
+            }
+            if (values.length === 0) return [];
+            messages = combine(messages, values).map(value => ({ ...value, text: value.text + span.literal.text }));
+        }
+        return messages;
     }
     return [];
 }
 
-// 从调用左括号位置按顶层逗号切分实参 token 列表
-function splitCallArgs(tokens, openParenIdx) {
-    const args = [];
-    let cur = [], depth = 1;
-    for (let i = openParenIdx + 1; i < tokens.length && depth > 0; i++) {
-        const t = tokens[i];
-        if (t === "(" || t === "[" || t === "{") depth++;
-        else if (t === ")" || t === "]" || t === "}") {
-            if (--depth === 0) {
-                if (cur.length) args.push(cur);
-                break;
-            }
-        } else if (t === "," && depth === 1) {
-            args.push(cur);
-            cur = [];
-            continue;
-        }
-        cur.push(t);
+function collectMusicXmlDiagnostics(node, scopes, rel, addEntry) {
+    while (node && (ts.isAsExpression(node) || ts.isTypeAssertion(node) || ts.isParenthesizedExpression(node))) {
+        node = node.expression;
     }
-    return args;
+    if (!rel.endsWith("musicxml/features.ts") || !ts.isObjectLiteralExpression(node)) return;
+    for (const property of node.properties) {
+        if (!ts.isPropertyAssignment(property) || !ts.isArrayLiteralExpression(property.initializer)) continue;
+        const [kindNode, messageNode] = property.initializer.elements;
+        const kind = evalStringExpression(kindNode, scopes)[0]?.text;
+        const messages = evalStringExpression(messageNode, scopes).map(value => value.text);
+        if (kind && messages.length) addEntry(`W_MUSICXML_${kind}`, "warning", messages, rel);
+    }
 }
 
 // 根据源码相对路径与诊断码前缀归类所属包或 DSL 函数
@@ -224,59 +141,67 @@ export function scanDiagnostics(rootDir = ROOT) {
         }
     };
 
-    for (const file of walkTsFiles(path.join(rootDir, "packages"))) {
-        const src = fs.readFileSync(file, "utf8");
-        if (!/[EW]_[A-Z0-9_]+|ErrorDiagnostic|WarningDiagnostic|DIAGNOSTICS/.test(src)) continue;
+    const files = walkTsFiles(path.resolve(rootDir, "packages")).filter(file =>
+        /[EW]_[A-Z0-9_]+|ErrorDiagnostic|WarningDiagnostic|DIAGNOSTICS/.test(fs.readFileSync(file, "utf8")));
+    using api = new API();
+    using snapshot = api.createSnapshot({
+        createPrograms: [{ rootFiles: files, compilerOptions: { noResolve: true, noLib: true, types: [] } }],
+    });
+    const [program] = snapshot.operation.createdPrograms;
+    const [issue] = program.getSyntacticDiagnostics();
+    if (issue) {
+        const rel = path.relative(rootDir, issue.fileName).replaceAll("\\", "/");
+        const { line, character } = issue.startPosition;
+        throw new Error(`[scan-diagnostics] 无法解析 ${rel}:${line + 1}:${character + 1}：${issue.text}`);
+    }
 
-        // 独立于词法切分收集去注释后的全部 E_* / W_* 字面量，作为完整性自检基准
-        for (const m of src.matchAll(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(["'`])([EW]_[A-Z0-9_]+)\1/g)) {
-            if (m[2]) groundTruth.add(m[2]);
-        }
-
-        const tokens = tokenize(src);
-
+    for (const file of files) {
         const rel = path.relative(rootDir, file).replaceAll("\\", "/");
-        // 按花括号维护块级字符串常量表，供同函数内复用的 const msg = "..." 查表展开
+        const sourceFile = program.getSourceFile(file);
+        if (!sourceFile) throw new Error(`[scan-diagnostics] 无法读取 ${rel} 的语法树`);
+
         const scopes = [new Map()];
-
-        for (let i = 0; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t === "{") { scopes.push(new Map()); continue; }
-            if (t === "}" && scopes.length > 1) { scopes.pop(); continue; }
-
-            if (tokens[i + 1] === "=" && (tokens[i - 1] === "const" || tokens[i - 1] === "let" || tokens[i - 1] === ",")) {
-                const val = evalStringToken(tokens[i + 2], scopes);
-                if (val !== undefined) {
-                    scopes.at(-1).set(t, val);
-                    continue;
-                }
+        const visit = node => {
+            if (ts.isStringLiteralLikeNode(node) && /^[EW]_[A-Z0-9_]+$/.test(node.text)) {
+                groundTruth.add(node.text);
             }
 
-            // 1) 标准诊断构造：new ErrorDiagnostic(code, message, span, params?) / new WarningDiagnostic(...)
-            if (t === "new" && (tokens[i + 1] === "ErrorDiagnostic" || tokens[i + 1] === "WarningDiagnostic") && tokens[i + 2] === "(") {
-                const [codeToks, msgToks] = splitCallArgs(tokens, i + 2);
-                const code = evalMessages(codeToks, scopes)[0];
-                const messages = evalMessages(msgToks, scopes);
-                if (!code || messages.length === 0) {
-                    throw new Error(`[scan-diagnostics] 无法从 ${rel} 解析诊断调用：code=${code}`);
-                }
-                addEntry(code, tokens[i + 1] === "ErrorDiagnostic" ? "error" : "warning", messages, rel);
-                continue;
-            }
-
-            // 2) MusicXML 导入表驱动诊断：const DIAGNOSTICS = { key: ["KIND", "message"], ... } -> W_MUSICXML_${KIND}
-            if (rel.endsWith("musicxml/features.ts") && t === "DIAGNOSTICS" && tokens[i + 1] === "=" && tokens[i + 2] === "{") {
-                for (let j = i + 3, depth = 1; j < tokens.length && depth > 0; j++) {
-                    if (tokens[j] === "{") depth++;
-                    else if (tokens[j] === "}") depth--;
-                    else if (depth === 1 && tokens[j + 1] === ":" && tokens[j + 2] === "[") {
-                        const kind = evalStringToken(tokens[j + 3], scopes);
-                        const msg = evalStringToken(tokens[j + 5], scopes);
-                        if (kind && msg) addEntry(`W_MUSICXML_${kind}`, "warning", [msg], rel);
+            const createsScope = ts.isFunctionLike(node) || ts.isBlock(node) || ts.isModuleBlock(node) ||
+                ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isSwitchStatement(node);
+            if (createsScope) {
+                scopes.push(new Map());
+                if (ts.isFunctionLike(node)) {
+                    for (const parameter of node.parameters) {
+                        if (ts.isIdentifier(parameter.name)) scopes.at(-1).set(parameter.name.text, []);
                     }
                 }
             }
-        }
+
+            if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+                const values = evalStringExpression(node.initializer, scopes);
+                scopes.at(-1).set(node.name.text, values);
+                if (node.name.text === "DIAGNOSTICS") {
+                    collectMusicXmlDiagnostics(node.initializer, scopes, rel, addEntry);
+                }
+            }
+
+            if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) &&
+                (node.expression.text === "ErrorDiagnostic" || node.expression.text === "WarningDiagnostic")) {
+                const code = evalStringExpression(node.arguments?.[0], scopes)[0]?.text;
+                const messages = evalStringExpression(node.arguments?.[1], scopes).map(value => value.text);
+                if (!code || messages.length === 0) {
+                    throw new Error(`[scan-diagnostics] 无法从 ${rel} 解析诊断调用：code=${code}`);
+                }
+                addEntry(code, node.expression.text === "ErrorDiagnostic" ? "error" : "warning", messages, rel);
+            }
+
+            ts.visitEachChild(node, visit);
+            if (createsScope) {
+                scopes.pop();
+            }
+            return node;
+        };
+        visit(sourceFile);
     }
 
     // 自检：若源码中新增了非常规写法的 E_* / W_* 诊断码而未被提取，直接中断构建避免文档静默漏项
