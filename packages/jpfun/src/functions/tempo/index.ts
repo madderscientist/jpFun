@@ -24,7 +24,7 @@ export class TempoNode extends ASTFunctionNode {
             },
             {
                 name: "size",
-                description: "速度记号字号",
+                description: "速度记号字号，设为 0 时隐藏记号，速度仍生效",
                 type: "length" as const,
                 default: { px: 0, em: 1 },
             },
@@ -43,7 +43,7 @@ export class TempoNode extends ASTFunctionNode {
             sourceSpan, { bpm }
         ));
         this.bpm = bpm;
-        this.size = this.positiveLength(ctx, size);
+        this.size = this.positiveLength(ctx, size, "size", true);
         this.font = ctx.variables.font;
     }
 
@@ -67,6 +67,8 @@ interface TempoLayout {
 class TempoTemporalNode extends TemporalNodeBase {
     override mergeKey = MERGE_KEY_TEMPO;
     constructor(override ast: TempoNode) { super(); }
+
+    override get visual() { return this.ast.size > 0; }
 
     override onPlaybackState(state: PlaybackState) {
         // 非法值不入时间状态，也不告知播放系统，效果是保持上一个速度

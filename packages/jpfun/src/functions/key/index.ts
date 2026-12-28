@@ -46,7 +46,7 @@ export class KeyNode extends ASTFunctionNode {
             },
             {
                 name: "size",
-                description: "调性记号字号",
+                description: "调性记号字号，设为 0 时隐藏记号，调性仍生效",
                 type: "length" as const,
                 default: { px: 0, em: 1 },
             },
@@ -64,7 +64,7 @@ export class KeyNode extends ASTFunctionNode {
         super(sourceSpan, parent);
         const [tonality, size] = this.getArgValue(args, ctx) as [string, LengthValue];
         this.font = ctx.variables.numberfont;
-        this.size = this.positiveLength(ctx, size);
+        this.size = this.positiveLength(ctx, size, "size", true);
 
         const normalized = normalizeTonality(tonality);
         this.tonality = normalized ?? DEFAULT_TONALITY;
@@ -92,7 +92,7 @@ export class KeyNode extends ASTFunctionNode {
     }
 
     override toString() {
-        return `@1(${this.tonality})`;
+        return `@1(${this.tonality}, size=${this.size}px)`;
     }
 }
 
@@ -110,6 +110,8 @@ interface KeyLayout {
 class KeyTemporalNode extends TemporalNodeBase {
     override mergeKey = MERGE_KEY_TONALITY;
     constructor(override ast: KeyNode) { super(); }
+
+    override get visual() { return this.ast.size > 0; }
 
     override onTimeState(state: TimeState) {
         state.keySignature = this.ast.tonality;

@@ -9,7 +9,7 @@ import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT, defaultTextMeasurer } from "../s
 import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT, ParserContext } from "../src/parser/parserContext.js";
 import {
     astNodes, commandsOfKind, compileValid, createLowering, createParser, expectCompileError, expectDiagnostics,
-    firstRegion, layoutContext, recordCommands, sameAs,
+    firstRegion, layoutContext, notesOf, recordCommands, sameAs,
 } from "./helpers.js";
 
 test("ParserContext variables preserve defaults, resets and child scope", () => {
@@ -57,16 +57,21 @@ test("setVariable converts fontsize once and resets converted zero", () => {
     strictEqual(zero.variables.fontsize, DEFAULT_FONT_SIZE);
 });
 
-test("non-positive system fontsize/numberweight reset silently, while non-positive function sizes warn and fall back", () => {
+test("非正字号和字重的重置、回退与隐藏", () => {
     const reset = compileValid("@set(fontsize=30px, numberweight=400) @set(fontsize=-10px, numberweight=-50) 1");
     deepStrictEqual(texts(reset.layout).map(({ style }) => [style.fontSize, style.fontWeight]), [[DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT]]);
 
     const warned = expectDiagnostics(
-        '@set(text.size=-20px) @text("A") @bar(1, length=0px) @key(C, size=-1em) @meter(4, 4, size=0px) @symbol(p, size=-5px) @tempo(96, size=0px)',
+        '@set(text.size=-20px) @text("A") @bar(1, length=0px) @key(C, size=-1em) @meter(4, 4, size=0px) @symbol(p, size=-5px) @tempo(96, size=-1px)',
         ...Array(6).fill("W_INVALID_SIZE"),
     );
     strictEqual(texts(warned.layout)[0].style.fontSize, DEFAULT_FONT_SIZE * 0.8);
+    deepStrictEqual(texts(warned.layout, ["1=", "= 96"]).map(c => c.style.fontSize), [DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE]);
     expectCompileError('@set(strict=true) @text("A", size=-20px)', "E_INVALID_SIZE");
+
+    const hidden = compileValid("@set(strict=true) @key(D, size=0) @tempo(96, size=0) 1");
+    strictEqual(hidden.layout.hosts.length, 1);
+    deepStrictEqual(notesOf(hidden.lowering).map(n => [n.midi, n.bpm]), [[62, 96]]);
 });
 
 function texts(source: string | DocumentLayoutResult, labels?: string[]) {

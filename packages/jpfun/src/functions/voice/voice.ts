@@ -402,13 +402,12 @@ export class VoiceNameTemporal extends TemporalNodeBase {
     override mergeKey = MERGE_KEY_VOICE;
 
     /** 名称右侧为大括号预留的空间，由声部组随字号计算或直接指定宽度，0 表示不需要 */
-    constructor(override ast: VoiceNode, private readonly brace: VoicesNode | number) {
-        super();
-        // 既没有名称、也不需要括号空间和标签列时只保留不可见的占位事件：
-        // 它不进入可见对象，也不让空声部失去默认槽位高度。遮住 prepareLayout 即退出视觉布局
-        if (!ast.name && typeof brace === "number" && brace <= 0 && !ast.lyrics.some(lyric => lyric.name)) {
-            (this as TemporalNodeBase).prepareLayout = undefined;
-        }
+    constructor(override ast: VoiceNode, private readonly brace: VoicesNode | number) { super(); }
+
+    // 隐藏名称列时仍保留占位事件，维持空声部的默认槽位高度
+    override get visual() {
+        const { ast, brace } = this;
+        return !!ast.name || typeof brace !== "number" || brace > 0 || ast.lyrics.some(lyric => lyric.name);
     }
 
     override prepareLayout(host: LayoutHost<PreparedRichLine | null>, context: LayoutPrepareContext) {

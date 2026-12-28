@@ -38,6 +38,7 @@ test("各声部的调号变更各自写出，谱表之外的拍号变更从下�
     // 尚未写出的调号不影响升降号
     const shown = accidentals("@voices(@voice({1 2}), @voice({3 4})) @key(G) @voices(@voice({7 1'}), @voice({7 1'}))");
     deepStrictEqual(shown.slice(4), [1, 1, undefined, undefined]);
+    deepStrictEqual(accidentals("1 @key(G, size=0) 7 | @br() 7"), [undefined, 1, 1]);
 });
 
 test("临时记号作用到小节末，被改变的音要写还原号，force 总是写出", () => {

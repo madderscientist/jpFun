@@ -242,11 +242,12 @@ export class ASTFunctionNode extends ASTNodeBase {
         return def ? argValues(def, args, ctx, primaryName(def), this.sourceSpan) : [];
     }
 
-    /** 需要正长度的参数，若非法则回退为默认值 */
-    positiveLength(ctx: ParserContext, value: LengthValue, name = "size"): number {
+    /** 默认要求正长度，允许隐藏的记号可接受零值 */
+    positiveLength(ctx: ParserContext, value: LengthValue, name = "size", allowZero = false): number {
         const px = ctx.length2px(value);
-        if (px > 0 && Number.isFinite(px)) return px;
-        const msg = '@{fn} 的参数 "{arg}" 必须是正长度', params = { fn: this.callName, arg: name };
+        if (Number.isFinite(px) && (allowZero ? px >= 0 : px > 0)) return px;
+        const msg = allowZero ? '@{fn} 的参数 "{arg}" 必须是非负长度' : '@{fn} 的参数 "{arg}" 必须是正长度';
+        const params = { fn: this.callName, arg: name };
         if (ctx.variables.strict) throw new ErrorDiagnostic("E_INVALID_SIZE", msg, this.sourceSpan, params);
         ctx.diagnostics.push(new WarningDiagnostic("W_INVALID_SIZE", `${msg}，已回退为默认值`, this.sourceSpan, params));
         return ctx.length2px(resolveArgDef(this.def!, name, -1)!.default as LengthValue);

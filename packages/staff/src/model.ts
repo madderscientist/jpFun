@@ -513,6 +513,7 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
     const changes = (node: TemporalNodeBase) => {
         const staff = staffOf(node.track);
         for (const member of isFold(node) ? node.timeOrder : [node]) {
+            if (!member.visual) continue;
             const { ast } = member;
             if (!prefixes.has(line) && governing.has(node.track) && (ast instanceof KeyNode || ast instanceof MeterNode)) early.push(member);
             if (ast instanceof KeyNode) {
