@@ -25,10 +25,8 @@ const FIELD_SLOT = {
     signature: "left", tempo: "left", left: "left", center: "center", right: "right",
 } as const satisfies Record<string, SlotName>;
 type HeadField = keyof typeof FIELD_SLOT;
+const TEXT_SIZE_EM: Partial<Record<HeadField, number>> = { title: 2, subtitle: 1, author: 0.88 };
 
-const TEXT_PRESET = {
-    title: [2, "center"], subtitle: [1, "center"], author: [0.88, "right"],
-} as const;
 const ITEM_GAP_EM = 0.25;
 const DEFAULT_GAP_PX = 5;
 // 也决定居中精度：值越大弹簧越软，求解器按合力收敛后残留的坐标误差越大
@@ -139,7 +137,8 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
         stretch(center.end, "R");
         // 每个槽先在本区间自然求解（宽度不限，更内层已锁定的布局原样保留），再由两个边界代表整槽：
         // 侧槽的边界重合成一点，之后另行排行；center 的边界贴住内容的几何左右沿，槽内各列随它整体移动
-        this.slots.forEach((slot, index) => {
+        for (let index = 0; index < this.slots.length; index++) {
+            const slot = this.slots[index];
             const side = index !== 1;
             line.registerHorizontalLayoutHook([slot.start, slot.end], ({ start, end, edge, lock }) => {
                 lock(Infinity, undefined, offsets => {
@@ -158,7 +157,7 @@ class HeadBoundaryTemporal extends TemporalNodeBase {
                 const { start: from, end: to } = slots[index];
                 return () => this.packRows(this.ast.owner.slots[index], index === 0 ? from.box.x : to.box.x, data);
             }, true);
-        });
+        }
     }
 
     private packRows(slot: HeadSlotNode, target: number, { cells, reach }: HeadLayout) {
@@ -330,7 +329,6 @@ H.tempo: 94
     readonly slots: [HeadSlotNode, HeadSlotNode, HeadSlotNode];
     readonly size: number;
     readonly gap: number;
-    private createdBySugar = false;
 
     override get children() { return this.slots; }
 
@@ -363,50 +361,55 @@ H.tempo: 94
     }
 
     private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
-        const sugar = nodes[at++] as GrammarSugarNode;
-        const field = sugar.data.field as HeadField;
-        let breakAt = at;
-        let span = sugar.data.contentSpan as SourceSpan | undefined;
-        const sub = new ParserContext(ctx);
-        if (!span) {
-            for (; breakAt < nodes.length; breakAt++) {
-                const node = nodes[breakAt];
-                if (typeof node === "number" && (ctx.source[node] === "\r" || ctx.source[node] === "\n")) break;
-                if (typeof node !== "number" && node.kind === "sugar" && node.relation === HeadNode.deSugarRelation) break;
+        const first = nodes[at] as GrammarSugarNode;
+        const span = { ...first.span };
+        const rows: Record<SlotName, ASTBraceNode[]> = { left: [], center: [], right: [] };
+        const isField = (node: GrammarNode | number) =>
+            typeof node !== "number" && node.kind === "sugar" && node.relation === first.relation;
+
+        // 按源码顺序解析，每条声明有独立的变量作用域
+        do {
+            const sugar = nodes[at++] as GrammarSugarNode;
+            const field = sugar.data.field as HeadField;
+            let rowSpan = sugar.data.contentSpan as SourceSpan | undefined;
+            const sub = new ParserContext(ctx);
+            if (!rowSpan) {
+                const from = at;
+                for (; at < nodes.length; at++) {
+                    const node = nodes[at];
+                    if (isField(node)) break;
+                    if (typeof node === "number" && (ctx.source[node] === "\r" || ctx.source[node] === "\n")) break;
+                }
+                sub.makeNodes(nodes.slice(from, at));
+                const end = sub.nodes.at(-1)?.sourceSpan.end ?? sugar.span.end;
+                rowSpan = { start: skipSpaces(ctx.source, sugar.span.end, end), end };
+            } else if (rowSpan.start < rowSpan.end) {
+                sub.makeNodes(HeadNode.sugarCalls(field, rowSpan, ctx.source.slice(rowSpan.start, rowSpan.end)));
             }
-            sub.makeNodes(nodes.slice(at, breakAt));
-            const last = sub.nodes.at(-1)?.sourceSpan.end ?? sugar.span.end;
-            span = { start: skipSpaces(ctx.source, sugar.span.end, last), end: last };
-        } else if (span.start < span.end) {
-            sub.makeNodes(HeadNode.sugarCalls(field, span, ctx.source.slice(span.start, span.end)));
-        }
-        if (span.start >= span.end) {
-            throw new ErrorDiagnostic(
+            if (rowSpan.start >= rowSpan.end) throw new ErrorDiagnostic(
                 "E_HEAD_EMPTY_DECLARATION",
                 "H.{field}: 后必须有内容",
                 sugar.span,
-                { field },
+                { field }
             );
-        }
-        const previous = ctx.nodes.at(-1);
-        // 只有相邻的 H.* 声明合并；普通节点或空行都会切断组合
-        const head = previous instanceof HeadNode && previous.createdBySugar
-            ? previous
-            : new HeadNode(sugar.span, new Map(), ctx, null);
-        head.createdBySugar = true;
-        head.slots.find(slot => slot.name === FIELD_SLOT[field])!
-            .addRow(sugarRow(span, sub.nodes));
-        head.sourceSpan.end = span.end;
-        if (head !== previous) ctx.pushNode(head);
+            rows[FIELD_SLOT[field]].push(sugarRow(rowSpan, sub.nodes));
+            span.end = rowSpan.end;
 
-        const stop = nodes[breakAt];
-        if (typeof stop !== "number") return breakAt;
-        let next = breakAt + 1;
-        if (ctx.source[stop] === "\r") {
-            const lf = nodes[next];
-            if (typeof lf === "number" && ctx.source[lf] === "\n") next++;
+            // 只消费本行的换行，空行留给外层处理
+            const stop = nodes[at];
+            if (typeof stop === "number") {
+                at++;
+                if (nodes[at] === stop + 1 && ctx.source.startsWith("\r\n", stop)) at++;
+            }
+        } while (at < nodes.length && isField(nodes[at]));
+
+        // 即使只有一行也要包住整栏，避免把调号和拍号拆成两行
+        const args: FunctionArgs = new Map();
+        for (const [slot, content] of Object.entries(rows)) {
+            if (content.length) args.set(slot, new ASTBraceNode(span, content));
         }
-        return next;
+        ctx.pushNode(ctx.parseCallNode({ kind: "call", typed: true, name: "head", args, span }));
+        return at;
     }
 
     private static sugarCalls(field: HeadField, span: SourceSpan, text: string): GrammarCallNodeTyped[] {
@@ -428,10 +431,10 @@ H.tempo: 94
             return [call("tempo", new Map([[0, bpm]]))];
         }
         const args: FunctionArgs = new Map([[0, text]]);
-        const preset = TEXT_PRESET[field as keyof typeof TEXT_PRESET];
-        if (preset) {
-            args.set("size", { px: 0, em: preset[0] });
-            args.set("align", preset[1]);
+        const em = TEXT_SIZE_EM[field];
+        if (em !== void 0) {
+            args.set("size", { px: 0, em });
+            args.set("align", FIELD_SLOT[field]);
         }
         return [call("text", args)];
     }

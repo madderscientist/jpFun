@@ -2,13 +2,14 @@ import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
 import { ASTFunctionNode } from "../src/functions/ASTtypes.js";
+import { HeadNode } from "../src/functions/head/index.js";
 import { sizeOf } from "../src/functions/temporal.js";
 import { TextNode } from "../src/functions/text/index.js";
 import { getLayoutBounds } from "../src/layout/host.js";
 import type { LayoutHost } from "../src/layout/types.js";
 import { compileScore } from "../src/pipeline.js";
 import {
-    assert, assertNear, commandsOfKind, compileValid, expectLayoutError, expectLoweringError,
+    assert, assertNear, commandsOfKind, compileValid, expectDiagnostics, expectLayoutError, expectLoweringError,
     firstRegion, layoutOf, lower, nearly, notesOf, recordCommands,
 } from "./helpers.js";
 
@@ -192,23 +193,28 @@ test("head 铺满所在的行宽：嵌套或与并列的谱头交错时报错，
     layoutOf("@head(center=@text(A)) @head(center=@text(B))");
 });
 
-test("连续 H 声明合并为一个谱头且一次声明一行，空行分段", () => {
-    const source = `H.title: 标题
-H.subtitle: 副标题
-H.author: 作者
-H.left: @text(A) @text(B)
-@br()
-1`;
-    const { ast, layout } = compileScore(source);
-    const text = textCommands(layout);
-    assert(text("标题").y < text("副标题").y, "title and subtitle must occupy consecutive center rows");
-    assertNear(text("A").y, text("B").y, "one H declaration must remain one visual row");
-    const headCount = (root: typeof ast) => root.content.filter(node => node instanceof ASTFunctionNode && node.callName === "head").length;
-    strictEqual(headCount(ast), 1);
-    strictEqual(headCount(compileScore(`H.title: A\n\nH.title: B`).ast), 2);
+test("连续 H 声明整组交给注册的 head，每条声明占一行", context => {
+    class MyHead extends HeadNode {}
+    const parse = context.mock.method(MyHead, "parse");
+    const group = "H.title: 标题\r\nH.subtitle: 副标题\r\nH.left: @text(A) @text(B) H.author: 作者";
+    const { layout } = compileValid(`${group}\n`, { functions: [MyHead, TextNode] });
+    strictEqual(parse.mock.callCount(), 1);
+    const call = parse.mock.calls[0].arguments[1];
+    assert(call.typed && call.args.size === 3);
+    deepStrictEqual(call.span, { start: 0, end: group.length });
 
     const boxes = textBoxes(layout);
+    assert(boxes["标题"].y < boxes["副标题"].y);
+    assertNear(boxes.A.y, boxes.B.y);
     for (const name of ["标题", "副标题"]) expectCentered(boxes[name]);
+});
+
+test("空行和被忽略的标签都会切断谱头分组", () => {
+    const cases = [["\n\n"], ["\r\n \r\n"], ["\r \n"], ["\n@orphan ", "W_LABEL_WITHOUT_TARGET"]];
+    for (const [separator, ...warnings] of cases) {
+        const { ast } = expectDiagnostics(`H.title: A${separator}H.author: B`, ...warnings);
+        strictEqual(ast.content.filter(node => node instanceof HeadNode).length, 2, separator);
+    }
 });
 
 test("H 显式 call 与 brace 的内部换行不终止声明", () => {
