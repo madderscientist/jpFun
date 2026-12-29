@@ -1,5 +1,6 @@
 import { ASTFunctionNode, ASTNodeBase, type ParserContext, type SourceSpan } from "../ASTtypes.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
@@ -132,7 +133,7 @@ export class TieMarkNode extends ASTNodeBase {
     }
 }
 
-function deSugarTieRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+function deSugarTieRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
     const sugar = nodes[at] as GrammarSugarNode;
     const kind = sugar.data as "open" | "close";
     const [height, level] = kind === "open" ? resolveTieOptions(new Map(), ctx, sugar.span) : [0, 0];
@@ -140,17 +141,13 @@ function deSugarTieRelation(ctx: ParserContext, nodes: (GrammarNode | number)[],
     return at + 1;
 }
 
-export function deSugarTieAtom(source: string, start: number) {
+export function deSugarTieAtom({ source }: GrammarParser, start: number): GrammarSugarNode | null {
     const ch = source[start];
     if (ch !== "(" && ch !== ")") return null;
     return {
-        next: start + 1,
-        node: {
-            kind: "sugar" as const,
-            data: ch === "(" ? "open" : "close",
-            span: { start, end: start + 1 },
-            syntaxKind: "operator" as const,
-            relation: deSugarTieRelation,
-        },
+        kind: "sugar",
+        data: ch === "(" ? "open" : "close",
+        span: { start, end: start + 1 },
+        relation: deSugarTieRelation,
     };
 }

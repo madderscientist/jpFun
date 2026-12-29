@@ -1,6 +1,7 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
-import { type ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
+import type { ParserContext } from "../../parser/parserContext.js";
 import { MERGE_KEY_BREAK, TemporalNodeBase } from "../temporal.js";
+import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 
 export class BrNode extends ASTFunctionNode {
@@ -32,21 +33,24 @@ export class BrNode extends ASTFunctionNode {
         ],
     };
 
-    static override deSugarAtom(source: string, start: number, end: number, depth: number) {
-        if (depth > 0) return null;  // 语法糖只在顶层生效
-        if (source[start] !== '\n') return null;
-        // 前一个 \n 必须留在 nodes 里，否则顶层 voice 后的 \n\n 会被吸进 voice 的 children
-        if (source[skipSpacesBack(source, start - 1)] !== '\n') return null;
-        let next = start + 1, p = next;
-        while ((p = skipSpaces(source, p, end)) < end && source[p] === '\n') next = ++p;
-        const node: GrammarCallNodeTyped = {
+    static override deSugarAtom(parser: GrammarParser, start: number): GrammarCallNodeTyped | null {
+        const { source } = parser;
+        if (source[start] !== "\n" || parser.inBrace || parser.inArg) return null;
+        // 第一个换行留给 N: 等行语法糖
+        const previous = parser.nodes?.at(-1);
+        if (typeof previous !== "number" || source[previous] !== "\n") return null;
+        let next = start + 1, p: number;
+        while ((p = parser.skipSpaces(next)) < parser.limit && source[p] === "\n") {
+            if (p > next) parser.skipSpaces(next, p, true);
+            next = p + 1;
+        }
+        return {
             kind: "call",
             typed: true,
             name: "br",
             args: new Map(),
             span: { start, end: next },
         };
-        return { next, node };
     }
 
     readonly lineGap;

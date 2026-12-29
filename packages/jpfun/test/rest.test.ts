@@ -90,7 +90,7 @@ test("serial rests freeze onset meters and preserve exact fractional durations",
 test("invisible boundaries preserve strict first and last measure validation", () => {
     const prefix = "@set(strict=true) @meter(4,4)";
     for (const content of ["1 @rest(2)", "@rest(2) 1234", "@rest(1) 1"]) {
-        const { span } = expectCompileError(`${prefix} | ${content} |`, "E_METER_MISMATCH");
+        const { span } = expectCompileError(`${prefix} | ${content} |`, "E_METER_MISMATCH").cause;
         assert(span.start <= span.end, content);
     }
     compileValid(`${prefix} @rest(3)`);

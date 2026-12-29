@@ -3,10 +3,11 @@ import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic
 import { isLayoutAttachment, type LayoutAttachment, type LayoutHost, type LayoutPrepareContext } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
-import type { CallArgumentInfo, CallInfo, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { findRightParen, trimRange } from "../../parser/parse-utils/call-utils.js";
-import { findClosingQuote, isQuotedString, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import { ParserContext, skipSpaces } from "../../parser/parserContext.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarArgument, GrammarCallNodeRaw, GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
+import { evalArg, type Expr, stringLiteral } from "../../parser/evalExpr.js";
+import { findClosingQuote, isQuotedString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import type { ParserContext } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { MERGE_KEY_VOICE, sizeOf, TemporalNodeBase } from "../temporal.js";
@@ -29,15 +30,14 @@ export function voiceNameStyle(size: number, fontFamily: string): TextStyle {
  * 歌词参数里每个 UTF-16 字符对应的源码位置（末位多一个终点），供词元逐字回指源码
  * 表达式求值得到的歌词（如 @h、"1"+"3"）与原文不对应，无法逐字映射，改为返回整个参数区间
  */
-function lyricSourceMap(source: string, lyric: string, span: SourceSpan): number[] | SourceSpan {
-    const { start, end } = trimRange(source, span.start, span.end);
-    const quoted = isQuotedString(source, start, end);
-    const base = start + (quoted ? 1 : 0), raw = source.slice(base, end - (quoted ? 1 : 0));
-    const literal = parseString(source.slice(start, end));
-    if (lyric !== (typeof literal === "string" ? literal : raw)) return { start, end };
+function lyricSourceMap(source: string, lyric: string, expr: Expr & { kind: "literal" }) {
+    const { start, end } = expr.span;
+    const quoted = !expr.offsets && isQuotedString(source, start, end);
+    const base = expr.offsets ? 0 : start + Number(quoted);
+    const raw = expr.offsets ? expr.offsets.map(i => source[i]).join("") : source.slice(base, end - Number(quoted));
     const offsets: number[] = [];
     let c = 0;
-    if (lyric !== raw || !raw.includes("\\u")) {
+    if (lyric !== raw) {
         raw.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (m, _, i: number) => {
             while (c <= i) offsets.push(base + c++);
             c = i + m.length;
@@ -104,89 +104,132 @@ L: la la la
         ],
     };
 
-    // 去糖第一阶段识别两个标签 这里先不消费换行符，因为 br 可能需要
-    static override deSugarAtom(source: string, start: number, end: number) {
-        if (source[start] !== "N" && source[start] !== "L") return null;
-        let pos = start + 1;
-        let name: SourceSpan = { start: pos, end: pos };
-        if (source[pos] === "(") {
-            // `X(name)` 提取括号
-            const at = findRightParen(source, pos + 1, end);
-            if (at < 0) return null;    // 没有找到匹配的右括号 不去糖
-            name = { start: pos + 1, end: at };
-            pos = at + 1;
+    /** 命名歌词与位置歌词使用相同的文字写法 */
+    static rawArgSyntax() { return "string" as const; }
+
+    /** 读取声部、歌词或分组的前缀，编辑器只需用掩码源码定位正文起点 */
+    static readHeader(source: string, start: number, end: number, parser?: GrammarParser) {
+        const marker = source[start], open = source[start + 1];
+        if (marker === "V") {
+            if (open !== "{" && open !== "[") return null;
+        } else {
+            if (marker !== "N" && marker !== "L") return null;
+            if (open === ":" && start + 1 < end) return { end: start + 2 };
+            if (open !== "(") return null;
         }
-        if (source[pos++] !== ":") return null;   // `:` 之前不允许有空格
-        // 识别具体内容
+        const close = open === "(" ? ")" : open === "{" ? "}" : "]";
+        let depth = 1, first = true, quotedEnd = -1;
+        for (let p = start + 2; p < end; p++) {
+            const ch = source[p];
+            if (marker === "V" && (ch === "\n" || ch === "\r")) return null;
+            if (parser && (ch === "%" || ch === "\\" || ch === "\r")) {
+                const next = parser.skipSpaces(p, end);
+                if (next > p) {
+                    p = next - 1;
+                    continue;
+                }
+            }
+            if (first) {
+                if (/\s/.test(ch)) continue;
+                first = false;
+                if (ch === '"') {
+                    quotedEnd = findClosingQuote(source, p, end);
+                    if (quotedEnd < 0) return null;
+                    p = quotedEnd;
+                    continue;
+                }
+            }
+            if (ch === open) depth++;
+            else if (ch === close && --depth === 0) {
+                if (p + 1 >= end || source[p + 1] !== ":") return null;
+                if (!parser) return { end: p + 2 };
+                // 前缀完整后才消费名称中的注释和续行
+                const from = parser.skipWhitespace(start + 2, p, true);
+                if (quotedEnd >= 0 && parser.skipWhitespace(quotedEnd + 1, p) === p) {
+                    const span = { start: from, end: quotedEnd + 1 };
+                    parser.skipWhitespace(span.end, p, true);
+                    return { end: p + 2, name: stringLiteral(source.slice(from, span.end), span, true) };
+                }
+                const text = parser.readText(from, p);
+                return { end: p + 2, name: stringLiteral(text.text, text.span, false, text.offsets) };
+            }
+        }
+        return null;
+    }
+
+    static override deSugarAtom(parser: GrammarParser, start: number): GrammarSugarNode | null {
+        const { source, limit: end } = parser;
+        if (source[start] !== "N" && source[start] !== "L") return null;
+        const header = VoiceNode.readHeader(source, start, end, parser);
+        if (!header) return null;
+        const { end: pos } = header;
+        const name = header.name?.value ?? "", diagnostics = header.name?.diagnostics;
         if (source[start] === "N") {
             // 等到第二轮寻找该层级的终止符 \n 来确定内容范围
-            const node: GrammarSugarNode = {
+            return {
                 kind: "sugar",
                 data: { name },
+                diagnostics,
                 span: { start, end: pos },
                 relation: VoiceNode.deSugarLine,
             };
-            return { next: pos, node };
         }
-        // 字符串收集
-        const from = skipSpaces(source, pos, end);
-        if (from >= end) return null;    // 没有内容了 不去糖
-        // 整条歌词恰为单个配对引号字符串（可跨行，闭引号后同行仅空白）时按引号截断，否则按整行读到 \n
+        const from = parser.skipSpaces(pos, end, true);
+        if (parser.isEnd(from)) return null;
+        // 仅当整条逻辑行是一个引号字符串时剥去引号
         const close = source[from] === '"' ? findClosingQuote(source, from, end) : -1;
-        const after = close >= 0 ? skipSpaces(source, close + 1, end) : -1;
-        let lyricEnd = close >= 0 && (after >= end || source[after] === "\n") ? close + 1 : from;
-        if (lyricEnd === from) while (lyricEnd < end && source[lyricEnd] !== "\n") lyricEnd++;
-        const lyric: SourceSpan = { start: from, end: lyricEnd };
-        const node: GrammarSugarNode = {
+        const quoted = close >= 0 && parser.isLineEnd(parser.skipSpaces(close + 1, end));
+        const line = quoted ? undefined : parser.readLine(from, true);
+        const span = line?.span ?? { start: from, end: close + 1 };
+        const lyric = stringLiteral(line?.text ?? source.slice(from, span.end), span, quoted, line?.offsets);
+        return {
             kind: "sugar",
             data: { lyric, name },
-            span: { start, end: lyric.end },
+            diagnostics: diagnostics?.concat(lyric.diagnostics ?? []) ?? lyric.diagnostics,
+            span: { start, end: line?.end ?? span.end },
             syntaxKind: [
                 { kind: "operator", span: { start, end: pos } },
-                { kind: "string", span: lyric },
+                { kind: "string", span },
             ],
             relation: VoiceNode.deSugarLine,
         };
-        return { next: lyric.end, node };
     }
 
     /** `N:` / `L:` 的关系去糖；V 声明分组时直接调用并传入 members 收集成员 */
-    static deSugarLine(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number, members?: VoiceNode[]) {
+    static deSugarLine(ctx: ParserContext, nodes: readonly GrammarItem[], at: number, members?: VoiceNode[]) {
         const n = nodes[at++] as GrammarSugarNode;
-        const parseStr = (span: SourceSpan) => ctx.parseText(span) ?? "";
-        if (n.data?.lyric !== void 0) {
-            // 歌词 需要找到最近的voice节点并添加歌词
-            let voiceNode: VoiceNode | null = null;
-            let voiceNodeAt = ctx.nodes.length - 1;
-            for (; voiceNodeAt >= 0; voiceNodeAt--) {
-                const n = ctx.nodes[voiceNodeAt];
-                if (n instanceof ASTTextNode) {
-                    if (!ctx.variables.strict) continue;   // 非严格模式下允许文本节点夹在N和L之间
-                    // ParserContext.parseGrammar 处理后不会有空白字符
-                    throw new ErrorDiagnostic(
-                        "E_LYRICS_WITHOUT_VOICE_NOTES",
-                        `strict 模式下，语法糖 'L:' 或 'L(name)' 必须跟在 @voice 的音符之后，但在其前面发现了未知文本`,
-                        n.sourceSpan,
-                    );
-                }
-                if (n instanceof VoiceNode) voiceNode = n;
-                else if (n instanceof VoicesNode) voiceNode = n.voices.at(-1) ?? null;
-                break;
+        const { name, lyric } = n.data as { name: string; lyric?: ReturnType<typeof stringLiteral> };
+        // 非严格模式跳过夹在声明之间的文本。L 可以跨行找声部，N 遇到换行就另起一组
+        let previousIndex = ctx.nodes.length - 1;
+        while (ctx.nodes[previousIndex] instanceof ASTTextNode) {
+            const span = ctx.nodes[previousIndex].sourceSpan;
+            if (ctx.variables.strict) {
+                if (!lyric) break;
+                throw new ErrorDiagnostic(
+                    "E_LYRICS_WITHOUT_VOICE_NOTES",
+                    `strict 模式下，语法糖 'L:' 或 'L(name)' 必须跟在 @voice 的音符之后，但在其前面发现了未知文本`,
+                    span,
+                );
             }
-            if (voiceNode === null) {
+            if (!lyric && ctx.source.slice(span.start, span.end).includes("\n")) break;
+            previousIndex--;
+        }
+        const previous = ctx.nodes[previousIndex];
+        if (lyric) {
+            const voice = previous instanceof VoicesNode ? previous.voices.at(-1) : previous;
+            if (!(voice instanceof VoiceNode)) {
                 throw new ErrorDiagnostic(
                     "E_LYRICS_WITHOUT_VOICE_NOTES",
                     `语法糖 'L:' 或 'L(name):' 必须跟在 @voice（或 N:）之后，但没有找到符合要求的 voice；请检查语法或直接使用 @voice 函数`,
                     n.span,
                 );
             }
-            voiceNode.addLyric(parseStr(n.data.name), parseStr(n.data.lyric), n.data.lyric, ctx);
-            ctx.nodes.length = voiceNodeAt + 1;   // 清除voiceNodeAt之后的TextNode 因为被夹在N和L之间
+            voice.addLyric(name, lyric.value, lyric, ctx);
+            ctx.nodes.length = previousIndex + 1;
             // 消费后面可能的换行符 只消费一个
             if (at < nodes.length && typeof nodes[at] === "number" && ctx.source[nodes[at] as number] === "\n") at++;
             return at;
         }
-        const name = parseStr(n.data.name);
         // 当前层的换行或 N/L/V 声明结束音符内容，不能把下一组吞进声部
         let breakAt = at;
         let endWithBr = 0;
@@ -202,19 +245,12 @@ L: la la la
                 && (n.relation === VoiceNode.deSugarLine || n.relation === VoicesNode.deSugarGroup)) break;
         }
         // 解析后面的内容 得到 VoiceNode
-        const newCtx = new ParserContext(ctx);
-        const slicedNodes = nodes.slice(at, breakAt);   // 防止子解析越界
-        breakAt += endWithBr;   // 不让子内容有换行符
-        newCtx.makeNodes(slicedNodes);
-        if (newCtx.nodes.length === 0) {
-            throw Diagnostic.error.EmptyContent("voice", 0, n.span);
-        }
-        const span: SourceSpan = { start: n.span.start, end: newCtx.nodes.at(-1)!.sourceSpan.end };
-        const argMap: FunctionArgs = new Map();
-        if (newCtx.nodes.length === 1 && newCtx.nodes[0] instanceof ASTBraceNode) argMap.set(0, newCtx.nodes[0]);
-        // 复制一份：voice 的 span 之后会被歌词撑大，内容 brace 不该跟着长
-        else argMap.set(0, new ASTBraceNode({ ...span }, newCtx.nodes));
-        argMap.set("name", name);
+        const children = ctx.makeChildren(nodes.slice(at, breakAt));
+        breakAt += endWithBr;
+        if (!children.length) throw Diagnostic.error.EmptyContent("voice", 0, n.span);
+        const span: SourceSpan = { start: n.span.start, end: children.at(-1)!.sourceSpan.end };
+        const content = children.length === 1 && children[0] instanceof ASTBraceNode ? children[0] : new ASTBraceNode(span, children);
+        const argMap = new Map<string | number, ASTBraceNode | string>([[0, content], ["name", name]]);
         const newVoice = new VoiceNode(span, argMap, ctx, null);
 
         // V 声明直接收集成员，最后统一组装，避免创建临时 voices
@@ -224,40 +260,16 @@ L: la la la
             return breakAt;
         }
 
-        // 如果前面紧挨着 VoicesNode | VoiceNode 则直接加入
-        let voicesNode: VoicesNode | null = null;
-        let voicesNodeAt = ctx.nodes.length - 1;
-        let textBetween: ASTTextNode | null = null;
-        ifCombine: for (; voicesNodeAt >= 0; voicesNodeAt--) {
-            const n = ctx.nodes[voicesNodeAt];
-            if (n instanceof ASTTextNode) {
-                if (ctx.variables.strict) break;
-                // 如果中间有换行符，直接说明是两个独立的 voice 组件，不能合并
-                for (let i = n.sourceSpan.start; i < n.sourceSpan.end; i++) {
-                    if (ctx.source[i] === "\n") break ifCombine;
-                }
-                textBetween = n;
-                continue;
-            }
-            if (n instanceof VoicesNode) {
-                if (!n.createdBySugar) break;   // 不会合并到函数创建的 voices 中
-                voicesNode = n;
-            } else if (n instanceof VoiceNode) {
-                const args: FunctionArgs = new Map();
-                args.set(0, n);
-                voicesNode = new VoicesNode({
-                    start: n.sourceSpan.start,
-                    end: n.sourceSpan.end,
-                }, args, ctx, null);
-                voicesNode.createdBySugar = true;
-            }
-            break;
-        }
-        if (voicesNode) {
-            ctx.nodes[voicesNodeAt] = voicesNode;
-            voicesNode.addVoice(newVoice);
+        // 连续的声部合并，显式 @voices 自成一组
+        if (previous instanceof VoiceNode || previous instanceof VoicesNode && previous.createdBySugar) {
+            const voices = previous instanceof VoicesNode ? previous
+                : new VoicesNode(previous.sourceSpan, new Map([[0, previous]]), ctx);
+            voices.createdBySugar = true;
+            voices.addVoice(newVoice);
+            ctx.nodes[previousIndex] = voices;
+            const textBetween = ctx.nodes[previousIndex + 1];
             if (textBetween) {
-                ctx.nodes.length = voicesNodeAt + 1;
+                ctx.nodes.length = previousIndex + 1;
                 ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICES_TEXT_BETWEEN",
                     `两个 @voice 之间有未知文本。当前处于非 strict 模式，会忽略该内容、合并为一个 @voices`,
@@ -325,7 +337,7 @@ L: la la la
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null, call?: CallInfo) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null, call?: GrammarCallNodeRaw) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
         let lyricGap: LengthValue, lyricRowGap: LengthValue;
@@ -334,39 +346,44 @@ L: la la la
         this.font = ctx.variables.font;
         this.lyricGap = ctx.length2px(lyricGap);
         this.lyricRowGap = ctx.length2px(lyricRowGap);
-        args.delete(0);
-        args.delete("name");
-        args.delete(1);
-        args.delete("lyricgap");
-        args.delete("lyricrowgap");
-
         this.lyrics = [];
         for (const [key, value] of args) {
+            if (key === 0 || key === 1 || key === "name" || key === "lyricgap" || key === "lyricrowgap") continue;
             if (typeof value === "string") {
-                this.addLyric(key, value, call?.args[key as number]?.valueSpan ?? null, ctx);
+                this.addLyric(key, value, call?.args[key as number]?.expr, ctx);
                 continue;
             }
-            const arg = value as CallArgumentInfo;
+            const { info: arg, expr } = value as GrammarArgument;
             // 参数表的键已转小写，歌词行名要从源码取回原始大小写
             const name = arg.nameSpan ? ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end) : key;
-            const before = ctx.diagnostics.length;
-            const lyric = ctx.parseArgWithType(arg.valueSpan, "string");
-            if (lyric === null) {
-                if (ctx.diagnostics.length === before) ctx.diagnostics.push(new WarningDiagnostic(
+            if (!expr) {
+                ctx.diagnostics.push(new WarningDiagnostic(
                     "W_VOICE_INVALID_LYRIC",
                     typeof name === "string" ? '@voice 的歌词 "{name}" 解析失败，将被忽略' : "@voice 的歌词解析失败，将被忽略",
                     arg.valueSpan,
                     { name },
                 ));
-            } else this.addLyric(name, lyric as string, arg.valueSpan, ctx);
+                continue;
+            }
+            const lyric = evalArg(ctx, expr, "string", false);
+            if (typeof lyric === "string") this.addLyric(name, lyric, expr, ctx);
         }
     }
 
-    addLyric(name: string | number, lyric: string, span: SourceSpan | null = null, ctx: ParserContext | null = null) {
+    addLyric(name: string | number, lyric: string, expr?: Expr, ctx?: ParserContext) {
         if (typeof name === "number") name = "";
-        const sourceMap = ctx && span ? lyricSourceMap(ctx.source, lyric, span) : undefined;
+        const span = expr?.span;
+        const literal = expr?.kind === "literal" ? expr : undefined;
+        const sourceMap = ctx && literal ? lyricSourceMap(ctx.source, lyric, literal) : undefined;
         const spans: (SourceSpan | undefined)[] = [];
-        const tokens = parseLyric(lyric, Array.isArray(sourceMap) ? sourceMap : undefined, spans);
+        const tokens = parseLyric(lyric, sourceMap, spans);
+        // 先还原字符串转义，再把跨行拼接的歌词映射到各自的原文片段
+        const positions = literal?.offsets;
+        if (positions) for (const token of spans) {
+            if (!token) continue;
+            token.start = positions[token.start];
+            token.end = positions[token.end - 1] + 1;
+        }
         if (tokens.length === 0 && ctx && span) {
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_EMPTY_LYRIC",
@@ -376,13 +393,12 @@ L: la la la
             ));
         }
         // 无法逐字映射时，每个词元（含占位槽）都指向整个参数
-        this.lyricSpans[this.lyrics.length] = sourceMap && (Array.isArray(sourceMap) ? spans : tokens.map(() => ({ ...sourceMap })));
+        if (span) this.lyricSpans[this.lyrics.length] = sourceMap ? spans : tokens.map(() => ({ ...span }));
         this.lyrics.push({ name, tokens });
         if (span) {
             // 歌词是成节点之后才补上来的，祖先的 span 得一起长，否则按源码位置查节点会漏掉歌词那几行
             for (let node: ASTNodeBase | null = this; node; node = node.parent) {
-                node.sourceSpan.start = Math.min(span.start, node.sourceSpan.start);
-                node.sourceSpan.end = Math.max(span.end, node.sourceSpan.end);
+                node.growSpan(span);
             }
         }
     }

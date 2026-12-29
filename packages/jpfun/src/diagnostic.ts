@@ -7,17 +7,18 @@ export interface LineColRange {
     endColumn: number;
 }
 
-export type DiagnosticParams = Record<string, string>;
+export type DiagnosticParams = Readonly<Record<string, string>>;
 
+/** 描述源码中的一个问题，可在高亮和多次编译之间共享 */
 export abstract class Diagnostic {
     /** 诊断代码 */
-    code: string;
+    readonly code: string;
     /** 诊断消息，描述问题的具体信息 */
-    message: string;
+    readonly message: string;
     /** 诊断位置，指示问题在源代码中的位置 */
-    span: SourceSpan;
+    readonly span: Readonly<SourceSpan>;
     /** 诊断消息中的结构化参数（构造时复制并字符串化，不修改或持有原对象） */
-    params?: DiagnosticParams;
+    readonly params?: DiagnosticParams;
 
     // 多语言支持：仅需要替换此函数
     static format(code: string, message: string, params?: DiagnosticParams): string {
@@ -33,32 +34,18 @@ export abstract class Diagnostic {
         params?: Record<string, string | number | { toString(): string }>,
     ) {
         this.code = code;
-        this.span = span;
+        this.span = Object.freeze({ start: span.start, end: span.end });
         if (params) {
-            const dict: DiagnosticParams = {};
+            const dict: Record<string, string> = {};
             for (const key of Object.keys(params)) dict[key] = String(params[key]);
-            this.params = dict;
+            this.params = Object.freeze(dict);
         }
         this.message = Diagnostic.format(code, message, this.params);
+        // 插件的派生类还要初始化自己的字段
+        if (new.target === ErrorDiagnostic || new.target === WarningDiagnostic) Object.freeze(this);
     }
 
     toString(): string { return `${this.code}: ${this.message}`; }
-
-    #diagnostics?: readonly Diagnostic[];
-    /** 编译中断时包含此前已收集的诊断（末尾是自身）；单独创建时只含自身 */
-    get diagnostics(): readonly Diagnostic[] { return this.#diagnostics ?? [this]; }
-
-    /**
-     * 运行编译阶段：抛出诊断时挂上此前已收集的诊断（以最近一次捕获为准），其他异常原样抛出
-     * @param span 栈溢出兜底的位置；不传则不转换栈溢出
-     */
-    static capture<T>(diagnostics: readonly Diagnostic[], run: () => T, span?: SourceSpan): T {
-        try { return run(); } catch (e) {
-            const err = span && isStackOverflow(e) ? Diagnostic.error.ExpansionTooDeep(span) : e;
-            if (err instanceof Diagnostic) err.#diagnostics = [...diagnostics, err];
-            throw err;
-        }
-    }
 
     toLineCol(lineStarts: ArrayLike<number>): LineColRange {
         const start = Diagnostic.offsetToLineCol(this.span.start, lineStarts);
@@ -108,9 +95,31 @@ const briefRef = (ref: string) => {
 export class ErrorDiagnostic extends Diagnostic {}
 export class WarningDiagnostic extends Diagnostic {}
 
+/** 编译中断时保留本轮诊断，最后一条是触发中断的 cause */
+export class CompilationError extends Error {
+    declare readonly cause: Diagnostic;
+    readonly diagnostics: readonly Diagnostic[];
+
+    constructor(previous: readonly Diagnostic[], cause: Diagnostic) {
+        super(cause.message, { cause });
+        this.name = cause.code;
+        this.diagnostics = Object.freeze([...previous, cause]);
+    }
+
+    /** 只包装中断编译的诊断。提供 span 时将栈溢出定位到该区间 */
+    static capture<T>(diagnostics: readonly Diagnostic[], run: () => T, span?: SourceSpan): T {
+        try { return run(); } catch (e) {
+            const cause = span && isStackOverflow(e) ? Diagnostic.error.ExpansionTooDeep(span) : e;
+            if (cause instanceof Diagnostic) throw new CompilationError(diagnostics, cause);
+            throw e;
+        }
+    }
+}
+
 /** 宿主调用栈耗尽：V8 与 JavaScriptCore 抛 RangeError（Maximum call stack size exceeded），SpiderMonkey 抛 InternalError（too much recursion） */
 export function isStackOverflow(e: unknown): boolean {
-    return e instanceof Error && /call stack size|too much recursion/.test(e.message);
+    return e instanceof Error && (e.name === "RangeError" && e.message.includes("Maximum call stack size exceeded")
+        || e.name === "InternalError" && e.message.includes("too much recursion"));
 }
 
 const errors = {

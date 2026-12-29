@@ -1,6 +1,7 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, functionAddonKey } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
@@ -42,7 +43,7 @@ export class DotNode extends ASTFunctionNode {
         ]
     };
 
-    static override deSugarAtom(source: string, start: number, end: number) {
+    static override deSugarAtom({ source, limit: end }: GrammarParser, start: number): GrammarSugarNode | null {
         // 检查 . 的数量
         let dotCnt = 0;
         let pos = start;
@@ -52,30 +53,30 @@ export class DotNode extends ASTFunctionNode {
         }
         if (dotCnt === 0) return null;
         // 对前一个节点的探查放到 relation 中
-        const node: GrammarSugarNode = {
+        return {
             kind: "sugar",
             data: dotCnt,
             span: { start, end: pos },
             relation: DotNode.deSugarRelation,
         };
-        return { next: pos, node };
     };
 
-    private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
+        const cnt = n.data as number;
         const prevIndex = ctx.findLastOperandIndex();
         if (prevIndex < 0) return at;   // 没有了 直接当作无效文本跳过
         const prev = ctx.nodes[prevIndex];
         if (prev instanceof DotNode) {
             // 已经是dot了 继续加深
-            prev.n += n.data;
-            prev.sourceSpan.end = Math.max(prev.sourceSpan.end, n.span.end);
+            prev.n += cnt;
+            prev.growSpan(n.span);
             return at;
         }
         // 参数数量不校验 在构造函数里写
-        const argMap: FunctionArgs = new Map();
+        const argMap = new Map<string | number, ASTNodeBase | number>();
         argMap.set(0, prev);
-        argMap.set("n", n.data);
+        argMap.set("n", cnt);
         const spanPrev = prev.sourceSpan;
         ctx.nodes[prevIndex] = new DotNode({
             start: Math.min(spanPrev.start, n.span.start),

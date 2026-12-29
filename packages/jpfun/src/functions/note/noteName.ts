@@ -1,4 +1,5 @@
 import { type Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
+import type { SourceSpan } from "../../parser/types.js";
 
 export interface ParsedNoteName {
     name: string;
@@ -38,10 +39,10 @@ function readAbsOctave(str: string, pos: number, end: number): number {
     return pos > digitStart ? pos : -1;
 }
 
-function finishRelative(str: string, pos: number, end: number, name: string, acc: string | null): ParsedNoteName {
+function finishRelative(str: string, pos: number, end: number, name: string, acc: string | null, allowComma: boolean): ParsedNoteName {
     let octave = 0;
     let next = pos;
-    while (next < end && (str[next] === "," || str[next] === "'")) {
+    while (next < end && (str[next] === "'" || allowComma && str[next] === ",")) {
         octave += str[next++] === "'" ? 1 : -1;
     }
     return { name, next, acc, octave: next > pos ? octave : null, absOctave: false };
@@ -52,53 +53,52 @@ function finishRelative(str: string, pos: number, end: number, name: string, acc
  * 1. 字母音名：`[A-GXZ]` + (`[绝对八度][后置升降号]` | `[升降号][绝对八度]`)
  * 2. 数字音名：`[0-9]` + `[后置升降号]` + `[相对八度 ,']`
  * 3. 前置升降号数字音名：`[#bn]+` + `[0-9]` + `[相对八度 ,']`
+ * @param diagnose 传 false 时只试读，传源码区间时将错误定位到该处，例如 @note(@name)
  */
-export function parseNoteName(str: string, start?: number, end?: number, diagnose?: true): ParsedNoteName | Diagnostic;
-export function parseNoteName(str: string, start: number, end: number, diagnose: false): ParsedNoteName | null;
+export function parseNoteName(str: string, start?: number, end?: number, diagnose?: true | SourceSpan): ParsedNoteName | Diagnostic;
+export function parseNoteName(str: string, start: number, end: number, diagnose: false, allowComma?: boolean): ParsedNoteName | null;
 export function parseNoteName(
     str: string,
     start: number = 0,
     end: number = str.length,
-    diagnose: boolean = true,
+    diagnose: boolean | SourceSpan = true,
+    allowComma = true,
 ): ParsedNoteName | Diagnostic | null {
+    const span = typeof diagnose === "object" ? diagnose : undefined;
     if (end - start === 0) {
         return diagnose ? new ErrorDiagnostic(
             "E_WRONG_NOTE_NAME",
             "@note 的第 1 个参数（name）不能为空",
-            { start, end },
+            span ?? { start, end },
         ) : null;
     }
 
     const ch = str[start];
+    const letter = isLetterNote(ch);
+    // 简写在第一轮已拆出升降号和八度，构造节点时通常只剩音名
+    if (start + 1 === end && (letter || isDigit(ch))) {
+        return { name: ch, next: end, acc: null, octave: null, absOctave: letter };
+    }
     // 分支 1：字母音名（使用绝对八度）
-    if (isLetterNote(ch)) {
-        let pos = start + 1;
-        let acc: string | null = null;
-        let octave: number | null = null;
-        const octEnd = readAbsOctave(str, pos, end);
-        if (octEnd > 0) {
-            octave = parseInt(str.slice(pos, octEnd), 10);
-            pos = octEnd;
-            acc = readTrailingAccidental(str, pos, end);
-            if (acc) pos += acc.length;
-        } else {
-            const accEnd = readAccidental(str, pos, end);
-            if (accEnd > pos) {
-                acc = str.slice(pos, accEnd);
-                const oct2 = readAbsOctave(str, accEnd, end);
-                if (oct2 > 0) {
-                    octave = parseInt(str.slice(accEnd, oct2), 10);
-                    pos = oct2;
-                } else pos = accEnd;
-            }
+    if (letter) {
+        const from = start + 1;
+        const accEnd = readAccidental(str, from, end);
+        const octEnd = readAbsOctave(str, accEnd, end);
+        let acc = accEnd > from ? str.slice(from, accEnd) : null;
+        const octave = octEnd > 0 ? parseInt(str.slice(accEnd, octEnd), 10) : null;
+        let next = octEnd > 0 ? octEnd : accEnd;
+        // 升降号只能出现在八度的一侧，例如 C#4 或 C4#
+        if (!acc && octave !== null) {
+            acc = readTrailingAccidental(str, next, end);
+            if (acc) next += acc.length;
         }
-        return { name: ch, next: pos, acc, octave, absOctave: true };
+        return { name: ch, next, acc, octave, absOctave: true };
     }
 
     // 分支 2：数字音名（使用相对八度）
     if (isDigit(ch)) {
         const acc = readTrailingAccidental(str, start + 1, end);
-        return finishRelative(str, start + 1 + (acc ? acc.length : 0), end, ch, acc);
+        return finishRelative(str, start + 1 + (acc ? acc.length : 0), end, ch, acc, allowComma);
     }
 
     // 分支 3：前置升降号 + 数字音名
@@ -108,7 +108,7 @@ export function parseNoteName(
             return diagnose ? new ErrorDiagnostic(
                 "E_WRONG_NOTE_NAME",
                 "@note 的第 1 个参数（name）格式错误：在升降号开头时，应该接数字音名，但输入已结束",
-                { start, end },
+                span ?? { start, end },
             ) : null;
         }
         const noteCh = str[accEnd];
@@ -116,17 +116,17 @@ export function parseNoteName(
             return diagnose ? new ErrorDiagnostic(
                 "E_WRONG_NOTE_NAME",
                 '@note 的第 1 个参数（name）格式错误：在升降号开头时，应该接数字音名，但发现字符 "{ch}"',
-                { start: accEnd, end: accEnd + 1 },
+                span ?? { start: accEnd, end: accEnd + 1 },
                 { ch: noteCh },
             ) : null;
         }
-        return finishRelative(str, accEnd + 1, end, noteCh, str.slice(start, accEnd));
+        return finishRelative(str, accEnd + 1, end, noteCh, str.slice(start, accEnd), allowComma);
     }
 
     return diagnose ? new ErrorDiagnostic(
         "E_WRONG_NOTE_NAME",
         '@note 的第 1 个参数（name）格式错误：首字符 "{ch}" 不合法，期望 A-G、0-9、X 或 Z 开头，或在开头直接使用升降号（#/b/n）',
-        { start, end: start + 1 },
+        span ?? { start, end: start + 1 },
         { ch },
     ) : null;
 }

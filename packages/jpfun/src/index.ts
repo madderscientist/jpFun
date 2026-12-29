@@ -58,6 +58,7 @@ export {
 export * from "./functions/volta/index.js";
 
 export {
+    CompilationError,
     Diagnostic,
     ErrorDiagnostic,
     WarningDiagnostic,
@@ -67,14 +68,12 @@ export {
 export * from "./fraction.js";
 export * from "./parser/types.js";
 export * from "./parser/grammarType.js";
-export { ParserContext, DEFAULT_FONT_SIZE, skipSpaces, skipSpacesBack } from "./parser/parserContext.js";
-export * from "./parser/preprocess.js";
-export * from "./parser/parse-utils/brace-utils.js";
-export * from "./parser/parse-utils/call-utils.js";
-export * from "./parser/parse-utils/label-utils.js";
+export { GrammarParser, isNonLineWhitespace, isScoreBlock, skipSpaces, skipSpacesBack } from "./parser/grammar.js";
+export { ParserContext, DEFAULT_FONT_SIZE } from "./parser/parserContext.js";
+export { evalExpr, evalArg, type Expr } from "./parser/evalExpr.js";
 export * from "./parser/parse-utils/length-utils.js";
 export * from "./parser/parse-utils/note-utils.js";
-export * from "./parser/parse-utils/string-utils.js";
+export { findClosingQuote, isQuotedString, parseString, quoteSourceString } from "./parser/parse-utils/string-utils.js";
 
 export * from "./lowering/types.js";
 export * from "./lowering/loweringContext.js";

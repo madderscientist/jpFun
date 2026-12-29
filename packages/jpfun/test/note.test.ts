@@ -6,7 +6,7 @@ import type { KeyNode } from "../src/functions/key/index.js";
 import { NoteNode, transformNotes, type NoteTemporalNode, type NoteTransform } from "../src/functions/note/index.js";
 import { applySourceEdits } from "../src/functions/note/source-transform.js";
 import { pathBounds } from "../src/layout/path.js";
-import { compileScore } from "../src/pipeline.js";
+import { compileScore, lowerScore } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import {
     anchorX, assert, assertNear, axisY, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, expectDiagnostics,
@@ -14,7 +14,7 @@ import {
 } from "./helpers.js";
 
 function transformed(source: string, operation: NoteTransform, ranges?: readonly SourceSpan[]) {
-    return applySourceEdits(source, transformNotes(source, lower(source), operation, ranges, lower));
+    return applySourceEdits(source, transformNotes(lowerScore(source), operation, ranges, lower));
 }
 
 /** 按源码顺序读取记谱音高，包括折叠成员与不发声的音符。 */
@@ -38,12 +38,18 @@ test("note source transformations preserve pitches, timing and selections", () =
     deepEqual(midis('@set(note.acc=#) 1 C4 #1 C#4 b1 Cb4 n1 Cn4 @n(1) @n(C4)'),
         [60, 60, 61, 61, 59, 59, 60, 60, 61, 61]);
     equal(transformed("123", "to-absolute", [{ start: 1, end: 2 }]), "1D4 3");
+    equal(transformed('@set(f=@note,p="1") @f(@p)', "to-absolute"), '@set(f=@note,p="1") @f("C4")');
+    equal(transformed("@note(1 % keep\n)", "to-absolute"), "@note(C4 % keep\n)");
     equal(transformed("3 7 B4 E4", "semitone-up"), "4 1' C5 F4");
     equal(transformed("1 4 C4 F4", "semitone-down"), "7, 3 B3 E4");
+    equal(transformed("1^@up(C3,D3)", "to-relative"), "1^@up({1,},{2,})");
+    equal(transformed("@set(m={C3}) @m()", "to-relative"), "@set(m={1,}) @m()");
+    equal(transformed("@set(f=@box) @f({C3})", "to-relative"), "@set(f=@box) @f({1,})");
 
     for (const sample of [
         "1234567 #1 b3 7' 1,, 0 Z 8 9 X C0 C-1 F#4 Bb3",
         "@key(D3) 1 #2 b7 C#4 {C3 D3}>E3",
+        "1^@up(C3,D3) 1 & @stack(C3,D3)",
         'N: C4 D4 | E4 F4\nL: "C4 D4"\nN: G3 A3 | B3 C4',
     ]) {
         const facts = noteFacts(sample);
@@ -57,7 +63,7 @@ test("note source transformations preserve pitches, timing and selections", () =
     }
 
     for (const invalid of ["1 @note(C, octave=bad)", "@note(C, octave=0.5)", "1 @note()"]) {
-        throws(() => transformNotes(invalid, compileScore(invalid).lowering, "semitone-up"), invalid);
+        throws(() => transformNotes(compileScore(invalid), "semitone-up"), invalid);
     }
 });
 
@@ -328,7 +334,7 @@ test("carry：升降半音为保持其他音高不变做最少补记", () => {
         equal(changed.length, ranges ? 1 : before.length, `${source} 只改变选中音`);
     }
     const apply = (source: string, ranges?: SourceSpan[]) =>
-        applySourceEdits(source, transformNotes(source, lower(source), "semitone-up", ranges));
+        applySourceEdits(source, transformNotes(lowerScore(source), "semitone-up", ranges));
     expectDiagnostic(() => apply(`${carry}1 1`), "E_NOTE_TRANSFORM");
     equal(apply(`${carry}C4 C4`, at(0, 2)), `${carry}C#4 C4`, "只有字母音名时不需要 relower");
     equal(apply("1 1"), "#1 #1", "默认关闭时不需要 relower");

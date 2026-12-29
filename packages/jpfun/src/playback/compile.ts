@@ -1,4 +1,4 @@
-import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
+import { CompilationError, type Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
 import { Fraction } from "../fraction.js";
 import { boundaryIndex, hostColumnIndex } from "../lowering/search.js";
 import type { Track } from "../lowering/track.js";
@@ -377,11 +377,11 @@ function collectScales(effects: ReadonlyMap<PlaybackSpan, SpanEffects>) {
  * 把 lowering 的时间流编译成完整的演奏计划
  *
  * 谱面演奏状态 -> 控制流展开 -> 音段结构 -> 连接及效果范围 -> 演奏时钟 -> 声音展开 -> 点事件
- * 失败时抛出中断编译的诊断，其 diagnostics 附带此前收集的诊断，不返回部分计划
+ * 编译中断时由 CompilationError 携带本轮诊断，不返回部分计划
  */
 export function compilePlayback(lowering: LoweringResult, options?: { maxFlowSteps?: number }): PlaybackPlan {
     const diagnostics: Diagnostic[] = [];
-    return Diagnostic.capture(diagnostics, () => {
+    return CompilationError.capture(diagnostics, () => {
         const route = playRoute(lowering, diagnostics, options?.maxFlowSteps ?? 1 << 16);
         const { score, scoreMap, flowEnd, performanceEnd } = route;
         const { tempoMap, stateAt } = compileTempo(score.tempo.points, scoreMap, flowEnd, route.tempoEdits, route.scales);

@@ -1,5 +1,5 @@
 ﻿import type { SourceSpan, LengthValue, deSugarAtomFunction } from "../parser/types.js";
-import type { CallArgumentInfo, CallInfo, GrammarCallNode } from "../parser/grammarType.js";
+import type { GrammarArgument, GrammarCallNode, GrammarCallNodeRaw } from "../parser/grammarType.js";
 import type { ParserContext } from "../parser/parserContext.js";
 import type { Callable, ContentValue, Value, ValueMap, ValueType } from "../parser/evalExpr.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
@@ -12,7 +12,7 @@ import type { LayoutDecorationHandler } from "../layout/types.js";
 
 export type { SourceSpan, ParserContext, LengthValue, Callable, ContentValue, Value, ValueMap, ValueType };
 
-/** 函数参数类型与 parseArgWithType 解析结果的映射 */
+/** 参数声明与求值结果的映射 */
 export interface ParamValueMap extends Omit<ValueMap, "content"> {
     /**
      * content 参数是乐谱中的位置，解析时就地展开为节点，不产生 ContentValue：
@@ -21,7 +21,7 @@ export interface ParamValueMap extends Omit<ValueMap, "content"> {
     content: ASTNodeBase;
     label: ASTFunctionNode;      // 按名查找到的已标注节点
     any: Value;                  // 按表达式求值，类型由表达式自身决定，不做目标类型限制
-    raw: CallArgumentInfo;       // 不解析，原样保留 CallArgumentInfo 给函数自行处理
+    raw: GrammarArgument;        // 由函数自行决定何时使用实参
 }
 export type paramType = keyof ParamValueMap;
 /** 解析后的实参值：值、节点（content、label 参数）或 raw 原始参数 */
@@ -37,9 +37,17 @@ export class ASTNodeBase {
     get children(): ASTNodeBase[] | null { return null; }
 
     constructor(
-        public sourceSpan: SourceSpan,  // 源码区间
+        public sourceSpan: Readonly<SourceSpan>,  // 共享语法区间，扩展时整体替换
         public parent: ASTNodeBase | null = null,
     ) {}
+
+    /** 扩展时才创建新区间，避免改写共享的语法节点 span */
+    growSpan(span: SourceSpan) {
+        const { start, end } = this.sourceSpan;
+        if (span.start < start || span.end > end) {
+            this.sourceSpan = { start: Math.min(start, span.start), end: Math.max(end, span.end) };
+        }
+    }
 
     /**
      * 进入当前层级的回调
@@ -85,7 +93,10 @@ export class ASTNodeBase {
     }
 }
 
-export class ASTTextNode extends ASTNodeBase {}
+export class ASTTextNode extends ASTNodeBase {
+    // pushText 创建的独立区间可原地合并相邻字符
+    declare sourceSpan: SourceSpan;
+}
 
 // label节点只负责语义标记，不参与渲染和其他逻辑
 // 绑定也在解析后完成 和本节点无关
@@ -137,7 +148,7 @@ export interface FunctionArgDef {
 /** 实参匹配只看参数声明：内置函数的定义、用户函数的值（FunctionValue）都满足 */
 export interface ArgsDef {
     args: FunctionArgDef[];     // 参数定义列表
-    /** 允许的额外参数：省略表示不允许；`"raw"` 原样保留 CallArgumentInfo；其余为额外位置参数的类型（额外命名参数仍为 `"raw"`） */
+    /** 额外位置参数的类型；允许额外参数时，额外命名参数按 raw 交给函数 */
     extraArgs?: paramType;
 }
 
@@ -159,9 +170,10 @@ export function resolveArgDef(def: ArgsDef, name: string | undefined, index: num
     return undefined;
 }
 
-/** 参数名 -> 类型的规则：声明优先；未声明时若允许额外参数，命名参数为 `"raw"`，位置参数按 `extraArgs`。已查到声明时传入 arg 免得重查 */
-export function resolveArgType(def: ArgsDef, name: string | undefined, index: number, arg = resolveArgDef(def, name, index)): paramType | undefined {
-    return arg?.type ?? (def.extraArgs ? (name ? "raw" : def.extraArgs) : undefined);
+/** 传入参数位置或已有的声明查找结果；额外命名参数原样传递 */
+export function resolveArgType(def: ArgsDef, name: string | undefined, arg: number | FunctionArgDef | undefined): paramType | undefined {
+    const declaration = typeof arg === "number" ? resolveArgDef(def, name, arg) : arg;
+    return declaration?.type ?? (def.extraArgs && name ? "raw" : def.extraArgs);
 }
 
 /** 别名里的第一个是主名；`@set` 的 key 和 `getArgValue` 的前缀必须用同一个 */
@@ -178,7 +190,7 @@ export function isSettableArg(arg: FunctionArgDef): arg is FunctionArgDef & { na
  * `函数.参数`（小写）指向的设置：返回主名形式的变量名与参数声明，`@set` 写入与 `@函数.参数` 读取共用
  * 不是设置时为 undefined：没有这个函数或参数，或是内容、标签、原始参数（不能作默认值）
  */
-export function resolveSetting(functions: Map<string, BuiltinFunction>, name: string): [string, FunctionArgDef] | undefined {
+export function resolveSetting(functions: ReadonlyMap<string, BuiltinFunction>, name: string): [string, FunctionArgDef] | undefined {
     const dot = name.lastIndexOf(".");
     const def = dot > 0 ? functions.get(name.slice(0, dot))?.def : undefined;
     if (!def) return undefined;
@@ -210,8 +222,8 @@ export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, 
     return out;
 }
 
-// 节点函数构造器收到的实参表：raw 参数保留 CallArgumentInfo，content 参数已展开为 ASTNodeBase（语法糖直构造亦然）；具名空值记为 undefined 表示恢复内置默认
-export type FunctionArgs = Map<string | number, paramValue | undefined>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
+// 构造器只读实参，raw 保留 GrammarArgument，content 已展开为 ASTNodeBase，具名空值用 undefined 恢复内置默认
+export type FunctionArgs = ReadonlyMap<string | number, paramValue | undefined>; // 参数值映射，key可以是位置索引（0,1,2...）或命名参数名
 
 // 所有函数节点的基类，提供通用的参数提取方法和标签功能
 // 不构造节点的调用（未知名字、乐谱中被忽略的值）实例化本类作占位，def 为 undefined
@@ -267,22 +279,22 @@ export class ASTFunctionNode extends ASTNodeBase {
     static layoutDecorationHandler?: LayoutDecorationHandler;
 
     /**
-     * 表达式语境调用的默认行为：返回调用原文的惰性内容值，放置时才解析参数、构造节点
-     * 调用哪个函数在此刻选定，这一点与 `{@f(…)}` 不同（后者展开时才查找 f）：经变量调用时把此刻的节点类记进 params，之后改绑变量不影响
+     * 把调用保存为乐谱值，放置时才求值实参。动态调用只固定这次的目标，实参仍可引用同名变量
      */
-    static evaluate(ctx: ParserContext, call: CallInfo): Value {
-        const content = ctx.quote(call.span);
-        const name = call.name.toLowerCase();
-        if (!ctx.functions.has(name)) content.params = { ...content.params, [name]: this as unknown as ASTFunctionClass };
-        return content;
+    static evaluate(ctx: ParserContext, call: GrammarCallNodeRaw): Value {
+        return ctx.quote(call.span, [call.target ? call : { ...call, target: this }]);
     }
 
     /** 乐谱语境调用：按声明解析参数并将 content 槽位展开为节点后再构造；已类型化的语法糖直接传入 args */
     static parse(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase {
         const Ctor = this as unknown as ASTFunctionClass;
-        const args = call.typed ? call.args : ctx.resolveArgs(Ctor.def!, call);
+        if (call.typed) return new Ctor(call.span, call.args, ctx, null);
+        const args = ctx.resolveArgs(Ctor.def!, call);
         if (!args) return new ASTFunctionNode(call.span, null);
-        return new Ctor(call.span, args, ctx, null, call.typed ? undefined : call);
+        const node = new Ctor(call.span, args, ctx, null, call);
+        // 动态实参可能展开自其他位置，调用区间不能扩展到变量定义处
+        if (call.info.dynamic) node.sourceSpan = call.span;
+        return node;
     }
 
     /**
@@ -309,6 +321,8 @@ export class ASTFunctionNode extends ASTNodeBase {
  */
 export interface BuiltinFunction extends Callable {
     def?: FunctionDef;
+    /** 指定 raw 参数的写法，默认按表达式读取。例如 @set(font=...) 的值按 string 读取 */
+    rawArgSyntax?(key: string | number, functions: ReadonlyMap<string, BuiltinFunction>): paramType | "identifier";
     parse?(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase;
     deSugarAtom?: deSugarAtomFunction;
     layoutDecorationHandler?: LayoutDecorationHandler;
@@ -319,11 +333,11 @@ ASTFunctionNode satisfies BuiltinFunction;
 // 有实际含义的函数类的构造都应该长这样
 export interface ASTFunctionClass extends BuiltinFunction {
     new (
-        sourceSpan: SourceSpan,
+        sourceSpan: Readonly<SourceSpan>,
         args: FunctionArgs,
         ctx: ParserContext,
         parent: ASTNodeBase | null,
-        call?: CallInfo,
+        call?: GrammarCallNodeRaw,
     ): ASTFunctionNode;
     readonly prototype: ASTFunctionNode;
     parse(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase;

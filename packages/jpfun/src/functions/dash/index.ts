@@ -1,4 +1,5 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase, type NoteSource } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
@@ -18,9 +19,9 @@ export class DashNode extends ASTFunctionNode {
         args: []
     };
 
-    static deSugarAtom(source: string, start: number, _end: number) {
+    static deSugarAtom({ source }: GrammarParser, start: number): GrammarCallNodeTyped | null {
         if (source[start] !== '-') return null;
-        const node: GrammarCallNodeTyped = {
+        return {
             kind: "call",
             typed: true,
             name: "-",
@@ -28,8 +29,7 @@ export class DashNode extends ASTFunctionNode {
             span: { start, end: start + 1 },
             syntaxKind: "atom",
         };
-        return { next: start + 1, node };
-    };
+    }
 
     /** 基准字号，排版时按所在轨道缩放 */
     size: number;

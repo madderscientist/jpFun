@@ -1,6 +1,8 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "./noteName.js";
+import type { LowerScoreResult } from "../../pipeline.js";
+import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type { LayoutDecoration, LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -15,13 +17,13 @@ export type { NoteTransform, SourceEdit } from "./source-transform.js";
  * 根据同一源码的 lowering 生成局部修改；传入 ranges 时只处理完整落入任一选区的音符。
  * 乐谱中有开启 carry 的数字音名时，升降半音需要 relower 重新降级比对并补记
  */
-export function transformNotes(source: string, lowering: LoweringResult, operation: NoteTransform,
+export function transformNotes(score: LowerScoreResult, operation: NoteTransform,
     ranges?: readonly SourceSpan[], relower?: (source: string) => LoweringResult): SourceEdit[] {
-    const notes = transformableNotes(lowering);
+    const notes = transformableNotes(score.lowering);
     const carried = notes.find(note => note.ast.carry && /^[1-7]$/.test(note.ast.name));
-    if (!operation.startsWith("semitone") || !carried) return rewriteNotes(source, notes, operation, ranges);
+    if (!operation.startsWith("semitone") || !carried) return rewriteNotes(score, notes, operation, ranges);
     if (!relower) throw new ErrorDiagnostic("E_NOTE_TRANSFORM", "乐谱开启了 carry，升降半音需要重新解析乐谱", carried.ast.sourceSpan);
-    return pinnedSemitone(source, notes, operation, ranges, relower);
+    return pinnedSemitone(score, notes, operation, ranges, relower);
 }
 
 function transformableNotes(lowering: LoweringResult) {
@@ -47,7 +49,7 @@ function byAst(notes: readonly NoteTemporalNode[]) {
  * 每轮只补每个 (小节, 键) 中读谱顺序第一个不一致的音，后面的音可能因此恢复，所以补记最少。
  * 补记的音只读自己的记号，每轮至少新增一个固定点，最多 音符数 + 1 轮。
  */
-function pinnedSemitone(source: string, notes: readonly NoteTemporalNode[], operation: NoteTransform,
+function pinnedSemitone(score: LowerScoreResult, notes: readonly NoteTemporalNode[], operation: NoteTransform,
     ranges: readonly SourceSpan[] | undefined, relower: (source: string) => LoweringResult): SourceEdit[] {
     const delta = operation === "semitone-up" ? 1 : -1;
     const old = byAst(notes);
@@ -58,9 +60,9 @@ function pinnedSemitone(source: string, notes: readonly NoteTemporalNode[], oper
     }
     const pins = new Map<ASTNodeBase, string>();
     for (let round = 0; round <= old.length; round++) {
-        const edits = rewriteNotes(source, notes, operation, ranges, pins);
+        const edits = rewriteNotes(score, notes, operation, ranges, pins);
         let fresh: NoteTemporalNode[][];
-        try { fresh = byAst(transformableNotes(relower(applySourceEdits(source, edits)))); } catch { return fail(); }
+        try { fresh = byAst(transformableNotes(relower(applySourceEdits(score.rawSource, edits)))); } catch { return fail(); }
         if (fresh.length !== old.length) fail();
         const misses: [ASTNodeBase, NoteTemporalNode, number, AccidentalReading][] = [];
         for (const [index, group] of fresh.entries()) {
@@ -147,27 +149,26 @@ export class NoteNode extends ASTFunctionNode {
         ]
     };
 
-    static override deSugarAtom(source: string, start: number, end: number) {
-        // 解析音符名
-        const parseResult = parseNoteName(source, start, end, false);
+    static override deSugarAtom({ source, limit: end, inArg }: GrammarParser, start: number): GrammarCallNodeTyped | null {
+        // 裸乐谱的逗号分隔实参，例如 @up(1,2) 与 @up({1,},2)
+        const parseResult = parseNoteName(source, start, end, false, !inArg);
         if (!parseResult) return null;
         // 末尾的 `!` 是 force=true 的简写；没写时继承 @set(note.force=...)
         const force = parseResult.next < end && source[parseResult.next] === "!";
         const next = parseResult.next + (force ? 1 : 0);
-        const argMap: FunctionArgs = new Map();
-        argMap.set("name", parseResult.name);
-        if (parseResult.octave !== null) argMap.set("octave", parseResult.octave);
-        argMap.set("acc", parseResult.acc ?? "");   // 必须覆盖不然会用到 set 的默认值
-        if (force) argMap.set("force", true);
-        const node: GrammarCallNodeTyped = {
+        const args = new Map<string, string | number | boolean>();
+        args.set("name", parseResult.name);
+        if (parseResult.octave !== null) args.set("octave", parseResult.octave);
+        args.set("acc", parseResult.acc ?? "");   // 必须覆盖不然会用到 set 的默认值
+        if (force) args.set("force", true);
+        return {
             kind: "call",
             typed: true,
             name: "note",
-            args: argMap,
+            args,
             span: { start, end: next },
             syntaxKind: "atom",
         };
-        return { next, node };
     }
 
     override labelable() { return this; }
@@ -214,11 +215,8 @@ export class NoteNode extends ASTFunctionNode {
             this.force = true;
         }
         // 校验 note name
-        const parseResult = parseNoteName(this.name);
-        if (parseResult instanceof Diagnostic) {
-            parseResult.span = sourceSpan;   // 定位到整个函数调用
-            throw parseResult;
-        }
+        const parseResult = parseNoteName(this.name, 0, this.name.length, sourceSpan);
+        if (parseResult instanceof Diagnostic) throw parseResult;
         if (parseResult.next !== this.name.length) throw new ErrorDiagnostic(
             "E_WRONG_NOTE_NAME",
             '@note 的第 1 个参数（name）格式错误：无法解析尾部 "{tail}"',

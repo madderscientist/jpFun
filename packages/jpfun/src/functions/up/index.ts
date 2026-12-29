@@ -1,6 +1,7 @@
 import { type FunctionDef, type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
 import type { ParserContext } from "../../parser/parserContext.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { MERGE_KEY_DEFAULT, MERGE_KEY_INSERTION, TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -110,11 +111,6 @@ export class FoldNode extends ASTFunctionNode {
         return this;
     }
 
-    growSpan(s: SourceSpan) {
-        this.sourceSpan.start = Math.min(this.sourceSpan.start, s.start);
-        this.sourceSpan.end = Math.max(this.sourceSpan.end, s.end);
-    }
-
     /** 每行独立展开，复合成员只按它对外提供的事件计数 */
     override loweringEnter(ctx: LoweringContext, track: Track) {
         const rows: FoldRow[] = [];
@@ -188,9 +184,9 @@ export class FoldNode extends ASTFunctionNode {
     }
 
     /** `^` / `_` 共用的关系去糖；sugar 的 data 是发出它的子类，方向和构造都从它取 */
-    protected static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+    protected static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
-        const cls: typeof FoldNode = n.data;
+        const cls = n.data as typeof FoldNode;
         const label = cls.side === "above" ? "@up" : "@down";
         const leftNode = ctx.takeLeftOperand();
         if (!leftNode) throw new ErrorDiagnostic(
@@ -198,7 +194,7 @@ export class FoldNode extends ASTFunctionNode {
             "{fn} 语法糖错误：左边没有找到可叠加的目标",
             n.span, { fn: label }
         );
-        const wrapper = new cls({ ...n.span }, new Map(), ctx);
+        const wrapper = new cls(n.span, new Map(), ctx);
         const host = leftNode instanceof FoldNode
             ? leftNode
             : wrapper.addContent(leftNode, "above", ctx);
@@ -240,10 +236,9 @@ export class UpNode extends FoldNode {
         args: FOLD_ARGS,
     };
 
-    static override deSugarAtom(source: string, start: number, _end: number) {
+    static override deSugarAtom({ source }: GrammarParser, start: number): GrammarSugarNode | null {
         if (source[start] !== "^") return null;
-        const node: GrammarSugarNode = { kind: "sugar", data: UpNode, span: { start, end: start + 1 }, relation: FoldNode.deSugarRelation };
-        return { next: start + 1, node };
+        return { kind: "sugar", data: UpNode, span: { start, end: start + 1 }, relation: FoldNode.deSugarRelation };
     }
 }
 
@@ -264,10 +259,9 @@ export class DownNode extends FoldNode {
         args: FOLD_ARGS,
     };
 
-    static override deSugarAtom(source: string, start: number, _end: number) {
+    static override deSugarAtom({ source }: GrammarParser, start: number): GrammarSugarNode | null {
         if (source[start] !== "_") return null;
-        const node: GrammarSugarNode = { kind: "sugar", data: DownNode, span: { start, end: start + 1 }, relation: FoldNode.deSugarRelation };
-        return { next: start + 1, node };
+        return { kind: "sugar", data: DownNode, span: { start, end: start + 1 }, relation: FoldNode.deSugarRelation };
     }
 }
 

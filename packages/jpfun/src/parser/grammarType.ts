@@ -1,44 +1,69 @@
 import type { SourceSpan, deSugarRelationFunction } from "./types.js";
-import type { FunctionArgs } from "../functions/ASTtypes.js";
+import type { BuiltinFunction, FunctionArgDef, FunctionArgs, paramType } from "../functions/ASTtypes.js";
+import type { Expr } from "./evalExpr.js";
+import type { Diagnostic } from "../diagnostic.js";
 
-// 仅仅是数据传递，所以没用 class
+/** 同一份语法可以用于高亮，也可以在不同变量环境下反复构造 AST */
+export interface Grammar {
+    readonly source: ScoreSource;
+    readonly nodes: readonly GrammarItem[];
+    readonly functions: ReadonlyMap<string, BuiltinFunction>;
+}
 
 export type GrammarNode =
+    | { readonly kind: "error"; readonly diagnostic: Diagnostic; readonly span: Readonly<SourceSpan> }
     | GrammarBraceNode
     | GrammarLabelNode
     | GrammarCallNode
     | GrammarSugarNode;
 
+/** 未被识别的单个字符保留原文下标 */
+export type GrammarItem = GrammarNode | number;
+
 export interface GrammarNodeBase {
-    kind: "brace" | "label" | "call" | "sugar";
-    span: SourceSpan;
-    /**
-     * 语法高亮类型；缺省为 operator，复合语法糖可直接给出多段 SyntaxToken
-     * 多段须按源码顺序、互不重叠，且落在 deSugarAtom 本次消费的 [start, next) 内（可超出 span，如 `H.title:` 后的正文）；
-     * 解析器既不排序也不校验，违反时编辑器高亮会出错
-     */
-    syntaxKind?: SyntaxTokenKind | SyntaxToken[];
+    readonly span: Readonly<SourceSpan>;
+    /** 高亮时收集，编译时只在使用此节点时报告 */
+    readonly diagnostics?: readonly Diagnostic[];
 }
 
+/** 语法糖可按源码顺序给出不重叠的子区间，缺省为 operator */
+type SugarSyntax = SyntaxTokenKind | readonly SyntaxToken[];
+
 export interface GrammarBraceNode extends GrammarNodeBase {
-    kind: "brace";
+    readonly kind: "brace";
+    /** 未闭合时 span.end 为实际读取上限 */
+    readonly closed: boolean;
+    readonly children: readonly GrammarItem[];
 }
 
 export interface GrammarLabelNode extends GrammarNodeBase {
-    kind: "label";
-    label: string;
+    readonly kind: "label";
+    readonly label: string;
 }
 
-export interface GrammarCallNodeRaw extends GrammarNodeBase, CallInfo {
-    kind: "call";
-    typed: false;
+export interface GrammarCallNodeRaw extends GrammarNodeBase {
+    readonly kind: "call";
+    readonly typed: false;
+    readonly info: CallInfo;
+    /** 注册函数在读调用时确定，变量转发的节点函数在成为内容值时确定 */
+    readonly target?: BuiltinFunction;
+    readonly args: readonly GrammarArgument[];
 }   // 只有正规函数调用写法才会生成 GrammarCallNodeRaw
 
+/** 显式实参保存静态匹配结果和读好的内容或表达式，空参数只保留位置 */
+export interface GrammarArgument {
+    readonly info: CallArgumentInfo;
+    readonly declaration?: FunctionArgDef;
+    readonly expr?: Expr;
+    readonly content?: readonly GrammarItem[];
+}
+
 export interface GrammarCallNodeTyped extends GrammarNodeBase {
-    kind: "call";
-    name: string;
-    typed: true;
-    args: FunctionArgs;
+    readonly kind: "call";
+    readonly name: string;
+    readonly typed: true;
+    readonly args: FunctionArgs;
+    readonly syntaxKind?: SugarSyntax;
 }
 
 export type GrammarCallNode = GrammarCallNodeRaw | GrammarCallNodeTyped;
@@ -47,9 +72,10 @@ export type GrammarCallNode = GrammarCallNodeRaw | GrammarCallNodeTyped;
  * 语法糖节点，由发出它的 deSugarAtom 同时给出数据和第二轮的处理函数
  */
 export interface GrammarSugarNode extends GrammarNodeBase {
-    kind: "sugar";
-    data?: any;
-    relation: deSugarRelationFunction;
+    readonly kind: "sugar";
+    readonly data?: unknown;
+    readonly relation: deSugarRelationFunction;
+    readonly syntaxKind?: SugarSyntax;
 }
 
 /**
@@ -58,30 +84,34 @@ export interface GrammarSugarNode extends GrammarNodeBase {
  */
 export interface CallInfo {
     /** 调用名（不包含 `@` 前缀），例如 `note`、`set` */
-    name: string;
+    readonly name: string;
+    /** 调用目标由变量提供，所有实参均按表达式书写 */
+    readonly dynamic: boolean;
     /** 整个调用表达式在源码中的范围 */
-    span: SourceSpan;
+    readonly span: Readonly<SourceSpan>;
     /** 调用名在源码中的范围，包含 `@` 前缀 */
-    nameSpan: SourceSpan;
+    readonly nameSpan: Readonly<SourceSpan>;
     /** 左括号 `(` 在源码中的范围 */
-    openParenSpan: SourceSpan;
+    readonly openParenSpan: Readonly<SourceSpan>;
     /** 右括号 `)` 在源码中的范围；调用未闭合时不存在 */
-    closeParenSpan?: SourceSpan;
+    readonly closeParenSpan?: Readonly<SourceSpan>;
     /** 按源码顺序排列的调用参数 */
-    args: CallArgumentInfo[];
+    readonly args: readonly CallArgumentInfo[];
 }
 
 export interface CallArgumentInfo {
+    /** 命名参数的小写名称，位置参数无此值 */
+    readonly name?: string;
     /** 整个调用参数在源码中的范围 */
-    span: SourceSpan;
+    readonly span: Readonly<SourceSpan>;
     /** 值的范围 */
-    valueSpan: SourceSpan;
+    readonly valueSpan: Readonly<SourceSpan>;
     /** 命名参数 name 的范围 */
-    nameSpan?: SourceSpan;
+    readonly nameSpan?: Readonly<SourceSpan>;
     /** 命名参数 等号 的范围 */
-    equalsSpan?: SourceSpan;
+    readonly equalsSpan?: Readonly<SourceSpan>;
     /** 尾随逗号的范围 */
-    commaSpan?: SourceSpan;
+    readonly commaSpan?: Readonly<SourceSpan>;
 }
 
 /** 编辑器展示所需的词法角色；不参与 AST 或 lowering 语义 */
@@ -101,8 +131,27 @@ export type SyntaxTokenKind =
 
 /** 指向原始源码的非重叠着色区间 */
 export interface SyntaxToken {
-    kind: SyntaxTokenKind;
-    span: SourceSpan;
+    readonly kind: SyntaxTokenKind;
+    readonly span: Readonly<SourceSpan>;
+}
+
+/** 实参或乐谱块的内部区间。光标在两端时仍在本层，parent 指向外层 */
+export type SourceContext = Readonly<SourceSpan> & { readonly parent?: SourceContext } & (
+    | { readonly type: "brace"; readonly closed: boolean }
+    /** type 为解析时采用的参数类型，空调用和尾逗号之后也有可填写的参数位置 */
+    | { readonly type: paramType | "identifier"; readonly call: CallInfo; readonly index: number }
+);
+
+/** 源码索引，位置均指向原文 */
+export interface ScoreSource {
+    readonly rawSource: string;
+    readonly maskedSource: string;
+    readonly lineStarts: readonly number[];
+    readonly commentSpans: readonly Readonly<SourceSpan>[];
+    /** 按原文顺序收录所有显式调用，包括未执行的分支 */
+    readonly callsByStart: ReadonlyMap<number, CallInfo>;
+    /** 光标所在的最内层实参或乐谱块，顶层返回 undefined */
+    contextAt(pos: number): SourceContext | undefined;
 }
 
 /**
@@ -110,7 +159,7 @@ export interface SyntaxToken {
  * tokens 用于着色，calls 保留调用与参数边界供补全定位；两者都引用原始源码 offset
  * tokens 按起点升序且互不重叠；calls 按起点严格递增，外层调用在内层之前
  */
-export interface SyntaxAnalysis {
+export interface SyntaxAnalysis extends ScoreSource {
     tokens: SyntaxToken[];
     calls: CallInfo[];
 }

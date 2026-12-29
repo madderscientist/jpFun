@@ -22,24 +22,28 @@ C D E @oct({C D E}) @oct({C D E}, -1)
         ],
     },
 
+    rawArgSyntax: key => typeof key === "string" ? "any" : "identifier",
+
     evaluate(ctx, call): Callable {
         const [first, ...params] = call.args;
-        const body = first && !first.nameSpan ? first.valueSpan : undefined;
-        if (!body || body.start >= body.end) throw Diagnostic.error.MissingArg(call.name, 0, call.span);
+        const body = first?.info.name ? undefined : first?.expr;
+        if (!body) throw Diagnostic.error.MissingArg(call.info.name, 0, call.span);
         const args: FunctionArgDef[] = [];
-        for (const { nameSpan, valueSpan } of params) {
+        for (const { info: { name: keyword, nameSpan, valueSpan }, expr } of params) {
             const r = nameSpan ?? valueSpan;
-            const name = ctx.source.slice(r.start, r.end).toLowerCase();
+            const id = keyword ?? (expr && evalExpr(ctx, expr));
+            const name = typeof id === "string" ? id.toLowerCase() : "";
             if (!IDENT_RE.test(name) || ctx.functions.has(name) || Object.hasOwn(ParserContext.systemVariables, name)
                 || args.some(arg => arg.name === name)) throw Diagnostic.error.FunParam(name, r);
             // 命名参数是带默认值的形参，默认值在定义时求值
-            args.push({ name, type: "any", default: nameSpan ? evalExpr(ctx, valueSpan) : null });
+            if (nameSpan && !expr) throw Diagnostic.error.ExprIncomplete(valueSpan);
+            args.push({ name, type: "any", default: nameSpan ? evalExpr(ctx, expr!) : null });
         }
         const def = { args };
         return {
             span: call.span,
             evaluate(callCtx, invokeCall) {
-                const values = argValues(def, callCtx.resolveArgs(def, invokeCall)!, callCtx, invokeCall.name, invokeCall.span);
+                const values = argValues(def, callCtx.resolveArgs(def, invokeCall)!, callCtx, invokeCall.info.name, invokeCall.span);
                 const bound = Object.fromEntries(args.map((arg, i) => [arg.name!, values[i] as Value]));
                 return evalExpr(callCtx.enter(invokeCall.span, bound), body);
             },

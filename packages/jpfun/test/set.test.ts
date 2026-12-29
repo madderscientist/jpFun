@@ -1,10 +1,9 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
-import { ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type FunctionDef, type paramValue, type SourceSpan } from "../src/functions/ASTtypes.js";
+import { ASTFunctionNode, type ASTNodeBase, type ParserContext, type FunctionArgs, type FunctionDef, type paramValue, type SourceSpan } from "../src/functions/ASTtypes.js";
 import { defaultFunctions } from "../src/functions/default.js";
 import { sizeOf } from "../src/functions/temporal.js";
-import { ParserContext } from "../src/parser/parserContext.js";
 import {
     assert, assertNear, astNodes, commandsOfKind, compileValid, expectCompileError, expectDiagnostic,
     expectDiagnostics, layoutOf, parse, parsedContext, recordCommands, sameAs,
@@ -21,9 +20,9 @@ test("自定义变量允许与原型属性同名，并保留假值", () => {
     }
 });
 
-test("整参数 @名字 读取变量，类型须与参数一致，未定义的保持原样", () => {
+test("整参数 @名字 读取变量，类型须与参数一致", () => {
     sameAs('@set(o=5, c="#f00") @set(note.octave=@o, note.color=@c) 1', "@set(note.octave=5, note.color=#f00) 1");
-    sameAs("@set(m={1 2}) @voice(@m(), @nope)", "@voice({1 2}, @nope)");
+    expectDiagnostics("@set(m={1 2}) @voice(@m(), @nope)", "E_UNDEFINED_NAME");
     sameAs("@set(o=5) { @set(o=6) } @set(a=@o, o=7) @set(note.octave=@a) 1", "@set(note.octave=5) 1");
     sameAs('@set(t="1", g=1px) @text(@t) @br(@g)', '@text("1") @br(1px)');
     for (const source of ['@set(o="5") @set(note.octave=@o)', "@set(a=1) @set(fontsize=@a)", "@set(a=1) @set(font=@a)"]) {
@@ -53,7 +52,7 @@ test("自定义变量的值是表达式，结果决定类型，文字须加引�
         expectDiagnostics(`@set(x=${value})`, "E_EXPR_SYNTAX");
     }
     expectDiagnostics("@set(x=@x)", "E_UNDEFINED_NAME");
-    expectDiagnostics('@set(x="abc)', "E_EXPR_INCOMPLETE");
+    expectCompileError('@set(x="abc)', "E_UNTERMINATED_CALL");
     for (const name of ["my-var", "__proto__"]) {
         expectDiagnostics(`@set(${name}=1)`, "W_SET_INVALID_NAME");
     }
@@ -77,8 +76,8 @@ test("参数不是该类型的字面量时按表达式求值", () => {
     assert(!ref.includes("\n") && ref.endsWith("…"), longDiag.message);
 });
 
-test("文字参数只在像表达式时求值，语法糖歌词、非标识符 @ 和单独未定义 @名字 保留原文", () => {
-    for (const text of ["a+b", '"abc', '"', "@foo", "@1 abc"]) {
+test("文字参数以 @名字 开头时求值，语法糖歌词和非标识符 @ 保留原文", () => {
+    for (const text of ["a+b", "@1 abc"]) {
         sameAs(`@text(${text})`, `@text(${JSON.stringify(text)})`);
     }
     strictEqual(compileValid("@page(barNumbering=(1)) 1").layout.pages[0].config.barNumbering, "(1)");
@@ -92,6 +91,8 @@ test("文字参数只在像表达式时求值，语法糖歌词、非标识符 @
     for (const text of ["@ 你好", "@@hold"]) {
         sameAs(`@set(hold="x") @voice({1 2}, , ${text})`, `@voice({1 2}, , "${text}")`);
     }
+    expectCompileError('@text("abc)', "E_UNTERMINATED_CALL");
+    expectCompileError("@text(@foo)", "E_UNDEFINED_NAME");
     expectCompileError('@text(@foo + "x")', "E_UNDEFINED_NAME");
 });
 
@@ -146,7 +147,7 @@ test("通用参数解析保留 0、false 和空字符串", () => {
             ],
         };
     }
-    const context = new ParserContext({ source: "" });
+    const context = parsedContext("");
     const node = new ValueFunction({ start: 0, end: 0 });
     context.variables = { "value.count": 2, "value.enabled": true, "value.label": "Preset" };
     const expected = [0, false, ""];
@@ -171,7 +172,7 @@ test("仅命名选项不占用位置参数，必需的位置参数仍会校验",
         };
     }
     const node = new OptionsFunction({ start: 0, end: 0 });
-    const context = new ParserContext({ source: "" });
+    const context = parsedContext("");
     context.variables["options.style"] = "";
     const args = new Map<string | number, paramValue>([[0, 7], [1, "extra"]]);
     deepStrictEqual(node.getArgValue(args, context), ["", 7]);

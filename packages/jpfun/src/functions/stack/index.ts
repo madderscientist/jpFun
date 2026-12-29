@@ -1,6 +1,7 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
 import type { ParserContext } from "../../parser/parserContext.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { Extent, MeasureFn, Track, TrackArrangement, TrackPlacement } from "../../lowering/track.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
@@ -63,17 +64,16 @@ export class StackNode extends ASTFunctionNode {
         ],
     };
 
-    static override deSugarAtom(source: string, start: number, _end: number) {
-        if (source[start] === '&') {
-            const node: GrammarSugarNode = {
-                kind: "sugar",
-                span: { start, end: start + 1 },
-                relation: StackNode.deSugarRelation,
-            }; return { next: start + 1, node };
-        } return null;
+    static override deSugarAtom({ source }: GrammarParser, start: number): GrammarSugarNode | null {
+        if (source[start] !== "&") return null;
+        return {
+            kind: "sugar",
+            span: { start, end: start + 1 },
+            relation: StackNode.deSugarRelation,
+        };
     }
 
-    private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
         const leftNode = ctx.takeLeftOperand();
         if (!leftNode) {
@@ -121,9 +121,7 @@ export class StackNode extends ASTFunctionNode {
     /** 遇到另一个 stack 就展平，间隙取两者较大值；接收者存活，被吞并的成员列表最后清空 */
     addContent(node: ASTNodeBase): StackNode {
         const contents = node instanceof StackNode ? node.contents : [node];
-        const s = node.sourceSpan;
-        this.sourceSpan.start = Math.min(this.sourceSpan.start, s.start);
-        this.sourceSpan.end = Math.max(this.sourceSpan.end, s.end);
+        this.growSpan(node.sourceSpan);
         for (const c of contents) c.parent = this;
         this.contents.push(...contents);
         // stack 不实现 labelable、不进候选表，所以被吞并的空壳不会被 @tie() 取到，无需像 up 那样撤销登记

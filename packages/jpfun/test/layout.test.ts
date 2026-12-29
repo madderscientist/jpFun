@@ -19,7 +19,7 @@ import type { AttachmentPainter, NotationFactory } from "../src/layout/notation.
 import { MERGE_KEY_ANCHOR, sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import {
-    anchorX, assert, assertNear, axisY, countMeasurements, emptyGeometry, firstRegion,
+    anchorX, assert, assertNear, axisY, countMeasurements, emptyGeometry, expectCompileError, firstRegion,
     layoutContext, layoutOf, lower, nearly, probe, proportionalSolver, recordCommands, regionsOf,
 } from "./helpers.js";
 
@@ -1102,7 +1102,7 @@ test("横向查询里横坐标相同的主体与附件同进同出，不随坐�
 
 test("横排时已知在这一行没有段的附件不记墨迹：什么也不读的画法不撑框", () => {
     const source = `@box(@voices(@voice(1),@voice(2),connect="{1-2:LongGroup}"),width=80px,stroke=0px)`;
-    throws(() => compileScore(source), { code: "E_BOX_WIDTH_TOO_SMALL" }, "画在框里的组名撑框");
+    expectCompileError(source, "E_BOX_WIDTH_TOO_SMALL"); // 画在框里的组名撑框
     const { layout } = compileScore(source, {
         notation: () => ({
             relation: attachment => attachment.kind !== "voices" ? undefined : {

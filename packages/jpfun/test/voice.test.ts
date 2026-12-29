@@ -52,6 +52,7 @@ test("声部名与歌词的 Unicode 转义、引号剥离、源码区间与往�
     deepStrictEqual(words('"1" 2'), ['"1"', "2"]);
     strictEqual(words('"1" "2"').join(""), '"1""2"');
     deepStrictEqual(words('"一 二" % comment'), ["一", "二"]);
+    deepStrictEqual(words('"foo%bar"\\ % comment\r\n'), ["foo%bar"]);
     deepStrictEqual(words('"一\n二"'), ["一", "二"]);
     deepStrictEqual(words('"abc 2'), ['"abc', "2"]);
 
@@ -66,6 +67,9 @@ test("声部名与歌词的 Unicode 转义、引号剥离、源码区间与往�
     deepStrictEqual(spansOf(String.raw`@voice({1 2}, , "一 \u4e8c")`, 2), ["一", String.raw`\u4e8c`]);
     deepStrictEqual(spansOf('@set(h="ab cd ef") @voice({1 2 3}, , @h)', 3), ["@h", "@h", "@h"]);
     deepStrictEqual(spansOf('@voice({1 2}, , "1 "+"3")', 2), ['"1 "+"3"', '"1 "+"3"']);
+    for (const source of ["N: 1 2\nL: 一\\ %x\r\n二", "@voice(1 2,, 一\\\n二)"]) {
+        deepStrictEqual(spansOf(source, 2), ["一", "二"]);
+    }
 
     // 名称、歌词槽位与嵌套 LF/tab 往返序列化
     const lyric = String.raw`{你好} {hello world} @ \@ {你\}好} {\{brace\}} {back\\slash} {hel\-lo} {"quoted",word} @`;

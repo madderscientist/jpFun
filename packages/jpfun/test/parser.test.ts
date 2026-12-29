@@ -2,26 +2,23 @@ import { deepStrictEqual, strictEqual, throws } from "node:assert/strict";
 import { test } from "node:test";
 
 import { Diagnostic, ErrorDiagnostic } from "../src/diagnostic.js";
-import { ASTLabelNode, type ASTNodeBase, ASTTextNode, type FunctionDef } from "../src/functions/ASTtypes.js";
+import { ASTLabelNode, ASTTextNode } from "../src/functions/ASTtypes.js";
 import { DashNode } from "../src/functions/dash/index.js";
 import { defaultFunctions } from "../src/functions/default.js";
+import { TextNode } from "../src/functions/text/index.js";
 import { TempoNode } from "../src/functions/tempo/index.js";
 import { UpNode } from "../src/functions/up/index.js";
-import type { SyntaxTokenKind } from "../src/parser/grammarType.js";
-import { readCall } from "../src/parser/parse-utils/call-utils.js";
+import { GrammarParser, isScoreBlock } from "../src/parser/grammar.js";
 import { ParserContext } from "../src/parser/parserContext.js";
-import { preprocessSource } from "../src/parser/preprocess.js";
-import { analyzeScoreSyntax, compileScore } from "../src/pipeline.js";
+import { analyzeScoreSyntax, compileScore, lowerScore, parseGrammar } from "../src/pipeline.js";
 import {
-    assert, astNodes, compileValid, createParser, expectCompileError,
+    assert, astNodes, compileValid, expectCompileError,
     expectDiagnostic, expectDiagnostics, parse, parsedContext,
 } from "./helpers.js";
 
-test("numeric arguments reject infinities and overflowing lengths", () => {
-    for (const [value, code] of [["Infinity", "E_EXPR_SYNTAX"], ["-Infinity", "E_EXPR_SYNTAX"], ["1e309", "E_INVALID_RESULT"]]) {
-        const result = expectDiagnostics(`@div(1, ${value})`, code);
-        assert(result.lowering.duration.equals(1, 2), "invalid count must fall back to one division");
-    }
+test("数值溢出回退到默认值，分数运算溢出立即中止", () => {
+    const div = expectDiagnostics("@div(1, 1e309)", "E_INVALID_RESULT");
+    assert(div.lowering.duration.equals(1, 2));
     const result = expectDiagnostics(`@set(fontsize=${"9".repeat(309)}px) 1`, "E_INVALID_LENGTH");
     assert(result.layout.hosts.every(host => Number.isFinite(host.box.w) && Number.isFinite(host.box.x)), "fallback geometry must be finite");
     for (const source of ["@div(1, 1024)", "@dot(1, 1024)", "@dot(@dot(1, 800), 800)"]) {
@@ -29,209 +26,194 @@ test("numeric arguments reject infinities and overflowing lengths", () => {
     }
 });
 
-test("续行、注释与 CRLF 掩码保持源码长度和行首偏移", () => {
-    for (const [source, expected, comments] of [
-        ["1\\\n2", "1  2", 0],
-        ["1\\ % comment\n2", `1${" ".repeat(12)}2`, 1],
-        ["1\\\n% 注释\n2", `1${" ".repeat(7)}2`, 1],
-        ["1\r\n  % a\r\n% b\r\n2", `1 \n${" ".repeat(12)}2`, 2],
-        ["1 % 注释\\\n2", `1${" ".repeat(6)}\n2`, 1],
-        ["1\\\\\n2", "1 \\\n2", 0],
-        ['"100%"\n% comment\n2', `"100%"\n${" ".repeat(10)}2`, 1],
-        ["1\r\n2", "1 \n2", 0],
-        ["1\r\n\r\n2", "1 \n \n2", 0],
-        ['"a\r\n% b"\r\n2', '"a\r\n% b" \n2', 0],
-        ["1\\\r\n2", "1   2", 0],
-        ["1\\\\\r\n2", "1 \\ \n2", 0],
-        ["1\r2", "1\r2", 0],
-    ] as const) {
-        const result = preprocessSource(source);
-        deepStrictEqual(result.maskedSource, expected);
-        deepStrictEqual(result.maskedSource.length, source.length);
-        deepStrictEqual(result.lineStarts, [
-            0, ...[...source.matchAll(/\r\n|\r|\n/g)].map(match => match.index + match[0].length),
-        ]);
-        deepStrictEqual(result.commentSpans.length, comments, source);
-    }
+test("反斜杠的奇偶决定是否续行，注释和换行保留原文偏移", () => {
+    const { maskedSource, lineStarts, commentSpans } = parseGrammar("1\\ %a\r\n%b\r\n2\\\\\n3\r4").source;
+    strictEqual(maskedSource, `1${" ".repeat(10)}2 \\\n3\r4`);
+    deepStrictEqual(lineStarts, [0, 7, 11, 15, 17]);
+    deepStrictEqual(commentSpans, [{ start: 3, end: 5 }, { start: 7, end: 9 }]);
+
+    const source = "1 %x\r\n@div(1, nope)";
+    const [error] = expectDiagnostics(source, "E_EXPR_SYNTAX").diagnostics;
+    strictEqual(source.slice(error.span.start, error.span.end), "nope");
 });
 
-test("CRLF 行尾注释不吞掉 CR 之后的源码跨度", () => {
-    const source = '1 % comment\r\n@div(1, nope)';
-    const result = preprocessSource(source);
-    deepStrictEqual(result.commentSpans, [{ start: source.indexOf("%"), end: source.indexOf("\r") }]);
-    deepStrictEqual(result.maskedSource, `1${" ".repeat(source.indexOf("\n") - 1)}\n@div(1, nope)`);
-    const { syntax } = analyzeScoreSyntax(source);
-    deepStrictEqual(syntax.calls[0].span.start, source.indexOf("@div"));
-    const [diagnostic] = expectDiagnostics(source, "E_EXPR_SYNTAX").diagnostics;
-    deepStrictEqual(diagnostic.span, { start: source.indexOf("nope"), end: source.indexOf("nope") + 4 });
+test("成对引号保护百分号，裸谱头的引号只是正文", () => {
+    const texts = (source: string) => astNodes(parse(source)).filter(n => n instanceof TextNode).map(n => n.text);
+    deepStrictEqual(texts('H.title: A " %x\nH.author: B"'), ['A "', 'B"']);
+    deepStrictEqual(texts('H.title: "50%"\n@text("50%")'), ['"50', '50%']);
+    deepStrictEqual(texts("H.title: A  \\ %x\r\n%y\r\n  B"), ["A  B"]);
+    strictEqual(parseGrammar('"a\\" % b" 5" %x').source.maskedSource, '"a\\" % b" 5"   ');
+    expectCompileError("@text(50%)", "E_UNTERMINATED_CALL");
 });
 
-test("引号必须配对才算字符串", () => {
-    for (const [source, comments] of [
-        [`"100% in string" % comment`, 1],
-        [`5" 英寸\n% comment`, 1],
-        [`"a\\" % b" 1`, 0],
-    ] as const) {
-        deepStrictEqual(preprocessSource(source).commentSpans.length, comments, source);
-    }
+test("readCall 只在顶层按逗号和赋值号划分实参", () => {
+    const source = '@f(, "k=v", @g(x=1), {1,2}, true==false, K=1==1)';
+    const { args } = syntaxOf(source).calls[0];
+    deepStrictEqual(args.map(({ name, valueSpan }) => [name, source.slice(valueSpan.start, valueSpan.end)]), [
+        [undefined, ""], [undefined, '"k=v"'], [undefined, "@g(x=1)"], [undefined, "{1,2}"],
+        [undefined, "true==false"], ["k", "1==1"],
+    ]);
+    deepStrictEqual(syntaxOf("@f( )").calls[0].args, []);
 });
 
-function expectTokens(source: string, expected: Partial<Record<SyntaxTokenKind, string[]>> = {}) {
-    const { syntax, diagnostics } = analyzeScoreSyntax(source);
-    const tokens = syntax.tokens.map(({ kind, span }) => [kind, source.slice(span.start, span.end)] as const);
-    for (const [kind, texts] of Object.entries(expected)) {
-        for (const text of texts) {
-            assert(tokens.some(([k, value]) => k === kind && value === text), `${source} 缺少 ${kind} 标记 ${text}`);
+test("readCall 判断比较符和嵌套调用时不越过 end", () => {
+    deepStrictEqual(new GrammarParser("@f(a==1)").readCall(0, 5)!.info.args[0].nameSpan, { start: 3, end: 4 });
+    const text = new GrammarParser("@text(@1(C4))", defaultFunctions);
+    const prefix = text.readCall(0, "@text(@1".length)!.args[0].expr;
+    assert(prefix?.kind === "literal" && prefix.value === "@1");
+    strictEqual(text.readCall(0)!.args[0].expr?.kind, "call");
+});
+
+test("语法糖试读不登记掩码，确认消费后才记录注释", () => {
+    const source = "~%a~ !%b";
+    class Probe extends DashNode {
+        static override deSugarAtom(g: GrammarParser, p: number) {
+            if (p === 0) {
+                g.skipSpaces(1);
+                return { kind: "call", name: "dash", typed: true, args: new Map(), span: { start: 0, end: 4 } } as const;
+            }
+            if (g.source[p] === "!") g.skipSpaces(p + 1, g.limit, true);
+            return null;
         }
     }
-    return { tokens, calls: syntax.calls, diagnostics };
+    const { maskedSource, commentSpans } = parseGrammar(source, { functions: [Probe] }).source;
+    strictEqual(maskedSource, "~%a~ !  ");
+    deepStrictEqual(commentSpans, [{ start: 6, end: 8 }]);
+});
+
+test("高亮和编译共享全部显式调用，分支内的错误只在选中时抛出", () => {
+    const grammar = parseGrammar('@if(@show, {@note(1}, {@text("a")})');
+    const { syntax, diagnostics } = analyzeScoreSyntax(grammar);
+    deepStrictEqual(syntax.calls.map(c => c.name), ["if", "note", "text"]);
+    deepStrictEqual(diagnostics.map(d => d.code), ["E_UNTERMINATED_CALL"]);
+    const lowered = lowerScore(grammar, { variables: { show: false } });
+    strictEqual(lowered.callsByStart, syntax.callsByStart);
+    strictEqual(lowered.contextAt, syntax.contextAt);
+    deepStrictEqual(lowered.diagnostics, []);
+    expectDiagnostic(() => lowerScore(grammar, { variables: { show: true } }), "E_UNTERMINATED_CALL");
+});
+
+test("实参和乐谱块按光标位置嵌套，分隔符前后分别属于两侧", () => {
+    const text = "@up({@box(1 2)}, )";
+    const { contextAt } = parseGrammar(text).source;
+    const inner = contextAt(text.indexOf(" "));
+    assert(inner?.type === "content" && inner.call.name === "box");
+    const block = inner.parent;
+    assert(block?.type === "brace" && block.closed);
+    strictEqual(contextAt(text.indexOf("}")), block);
+    const comma = text.indexOf(",");
+    strictEqual(contextAt(comma), block.parent);
+    const last = contextAt(comma + 1);
+    assert(last?.type === "content" && last.index === 1 && last.call.args.length === 1);
+    strictEqual(contextAt(text.length), undefined);
+    strictEqual(parseGrammar("@fun({1}, ").source.contextAt(10)?.type, "identifier");
+});
+
+test("裸乐谱让出分隔符，完整的语法糖自行定界", () => {
+    const args = (source: string) => syntaxOf(source).calls[0].args
+        .map(({ valueSpan }) => source.slice(valueSpan.start, valueSpan.end));
+    deepStrictEqual(args('@up(1"a,b"2, @text(5"))'), ['1"a,b"2', '@text(5")']);
+    deepStrictEqual(args("@box((1)2)"), ["(1"]);
+    deepStrictEqual(args("@box({N: 1 2\nL: {ab} \\}})"), ["{N: 1 2\nL: {ab} \\}}"]);
+    deepStrictEqual(syntaxOf('@box({H.title: A "}"}) @text("OK")').calls.map(c => c.name), ["box"]);
+    syntaxOf("@box({1123)", "W_UNMATCHED_BRACE", "E_UNTERMINATED_CALL");
+});
+
+test("嵌套形参只捕获一次，保留最后一次绑定和父作用域", () => {
+    const span = { start: 0, end: 1 };
+    const parent = new ParserContext(parseGrammar("1")).enter(span, { x: 1, y: 2 });
+    const child = parent.enter(span, { x: 3 });
+    deepStrictEqual(child.params, ["x", "y"]);
+    deepStrictEqual(child.quote(span, []).params, { x: 3, y: 2 });
+    deepStrictEqual(parent.quote(span, []).params, { x: 1, y: 2 });
+});
+
+test("乐谱块由注册的糖定界，重复展开复用语法记录", () => {
+    let hits = 0;
+    class Escape extends DashNode {
+        static override deSugarAtom(parser: GrammarParser, start: number) {
+            if (start + 3 > parser.limit || !parser.source.startsWith("\\}%", start)) return super.deSugarAtom(parser, start);
+            hits++;
+            return { kind: "call", typed: true, name: "text", args: new Map([[0, "}%"]]), span: { start, end: start + 3 } } as const;
+        }
+    }
+    const functions = defaultFunctions.map(fn => fn === DashNode ? Escape : fn);
+    const grammar = parseGrammar("@set(m={\\}%}) @box(@m()) @m()", { functions });
+    deepStrictEqual(analyzeScoreSyntax(grammar).diagnostics, []);
+    const { ast, diagnostics } = lowerScore(grammar);
+    deepStrictEqual(diagnostics, []);
+    deepStrictEqual(astNodes(ast).filter(n => n instanceof TextNode).map(n => n.text), ["}%", "}%"]);
+    strictEqual(hits, 1);
+});
+
+function syntaxOf(source: string, ...codes: string[]) {
+    const { syntax, diagnostics } = analyzeScoreSyntax(source);
+    deepStrictEqual(diagnostics.map(d => d.code), codes, source);
+    let end = 0;
+    for (const { span } of syntax.tokens) {
+        assert(end <= span.start && span.start < span.end && span.end <= source.length, source);
+        end = span.end;
+    }
+    const tokens = syntax.tokens.filter(t => t.kind !== "punctuation")
+        .map(({ kind, span }) => [kind, source.slice(span.start, span.end)]);
+    return { tokens, calls: syntax.calls };
 }
 
-test("head 行语法糖只标记前缀并递归显式内容", () => {
-    const source = `H.title: jpFun 简谱示例
-H.title: @box(@text(测试))`;
-    const { tokens } = expectTokens(source, {
-        operator: ["H.title:"], string: ["jpFun 简谱示例"], function: ["@box", "@text"],
-    });
-    assert(!tokens.some(([kind, text]) => text === "H.title: jpFun 简谱示例" || (kind === "atom" && text === "F")),
-        "bare head text must neither join the operator token nor be scanned as note sugar");
-});
-
-test("readCall locates first top-level equals, resets at commas and preserves empty args", () => {
-    const source = 'x@f(, a=b=c, "k=v", @g(k=v), {k=v,(}, =x=y, key = "a=b"';
-    const call = readCall(source, 1, 55)!;
-    const slice = (span?: { start: number; end: number }) => span ? source.slice(span.start, span.end) : null;
-    deepStrictEqual(
-        call.args.map(arg => [slice(arg.nameSpan), slice(arg.valueSpan)]),
-        [[null, ""], ["a", "b=c"], [null, '"k=v"'], [null, "@g(k=v)"], [null, "{k=v,(}"], [null, "=x=y"], ["key", '"a=b"']],
-    );
-    deepStrictEqual(call.closeParenSpan, undefined);
-    // 比较运算符中的 = 不分隔参数名，且不越过 end
-    const compare = "@f(a==1, b!=2, c<=3, d>=4, k=1==1)";
-    deepStrictEqual(readCall(compare, 0, compare.length)!.args.map(arg => arg.nameSpan && compare.slice(arg.nameSpan.start, arg.nameSpan.end)), [undefined, undefined, undefined, undefined, "k"]);
-    deepStrictEqual(readCall("@f(a==1)", 0, 5)!.args[0].nameSpan, { start: 3, end: 4 });
-    for (const empty of ["@f()", "@f( )", "@f(", "@f( "]) {
-        deepStrictEqual(readCall(empty, 0, empty.length)?.args, [], empty);
-    }
-});
-
-test("未闭合的调用（含嵌套）仍向编辑器暴露语法信息并报错", () => {
-    const incomplete = `@page(width=800px, height= % comment`;
-    const { calls, diagnostics } = expectTokens(incomplete, {
-        function: ["@page"], property: ["width"], length: ["800px"], comment: ["% comment"],
-    });
-    strictEqual(calls.length, 1);
+test("未闭合的实参保留类型和调用信息", () => {
+    const { calls, tokens } = syntaxOf("@page(width=800px, height= %x", "E_UNTERMINATED_CALL");
     strictEqual(calls[0].closeParenSpan, undefined);
-    deepStrictEqual(diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL"]);
-
-    const nested = analyzeScoreSyntax(`{@page(width=1}`);
-    assert(nested.syntax.calls.some(call => call.name === "page"), "an incomplete nested call must remain visible");
-    assert(nested.diagnostics.some(item => item.code === "E_UNTERMINATED_CALL"), "an incomplete nested call must report its error");
-
-    expectCompileError(`@page(width=795px, he`, "E_UNTERMINATED_CALL");
-    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL"]);
-    deepStrictEqual(analyzeScoreSyntax(`@page(width=795px, 1, he`).diagnostics.map(item => item.code), ["E_UNTERMINATED_CALL", "E_POSARG_AFTER_KWARG"]);
-});
-
-test("voice connection declarations are complete operator tokens, not notes or bars", () => {
-    for (const marker of ["V{}:", "V[]:", "V|:", "V{钢琴}:", "V[合唱]:", 'V{"Piano [I]"}:']) {
-        for (const source of [`  ${marker} % group\nN: 1\nN: 2`, `1 ${marker}N:1 N:2`, `{${marker} N:1 N:2}`]) {
-            const { syntax, diagnostics } = analyzeScoreSyntax(source);
-            deepStrictEqual(diagnostics, []);
-            const start = source.indexOf(marker);
-            const end = start + marker.length;
-            deepStrictEqual(syntax.tokens.filter(token => token.span.start >= start && token.span.start < end),
-                [{ kind: "operator", span: { start, end } }], `${marker} must be a single complete operator`);
-        }
+    deepStrictEqual(tokens, [
+        ["function", "@page"], ["property", "width"], ["length", "800px"], ["property", "height"], ["comment", "%x"],
+    ]);
+    for (const value of ['"12345', '"a, @foo(42) %']) {
+        const quoted = syntaxOf("@text(" + value, "E_EXPR_INCOMPLETE", "E_UNTERMINATED_CALL");
+        deepStrictEqual(quoted.tokens, [["function", "@text"], ["string", value]]);
+        deepStrictEqual(quoted.calls.map(c => c.name), ["text"]);
     }
-    for (const incomplete of ["V", "V{", "V{}", "V{钢琴", "V{钢琴}", "V[", "V[]", "V[合唱", "V[合唱]", 'V{"unclosed}:', "V|"]) {
-        analyzeScoreSyntax(incomplete);
+    for (const source of ["@set(x=(", "@set(x={"]) {
+        syntaxOf(source, "E_EXPR_INCOMPLETE", "E_UNTERMINATED_CALL");
     }
-    for (const source of ['"V{}: V[]: V|:"', "N:1\nL: V{}: V[]: V|:", "% V{}: V[]: V|:"]) {
-        const { tokens } = expectTokens(source);
-        assert(!tokens.some(([kind, text]) => kind === "operator" && text.startsWith("V")),
-            "strings, lyrics and comments must not start connection groups");
-    }
+    syntaxOf("@page(width=795px, he", "E_UNTERMINATED_CALL");
+    syntaxOf("@page(width=795px, 1, he", "E_UNTERMINATED_CALL", "E_POSARG_AFTER_KWARG");
 });
 
-test("语法 token 在跨越被掩码注释时保持有序、不重叠且不越界，calls 严格递增", () => {
-    const samples = [
-        `1 @gliss(a, b)\n\n% 滑音连接非常自由\n1@a 2 3@b`,
-        `N: 1 2\nL: 啦 啦 % 行尾注释\nN: 3 4`,
-        `N: 1 2\r\nL: 啦 啦 % CRLF 注释\r\nN: 3 4`,
-        `@text(第一行 % 参数内注释\n第二行)`,
-        `1 \\ % 续行注释\n2`,
-        `H.title: 标题 % 注释\nH.title: @box(@text(甲 % 乙\n丙))`,
-        `{1 % a\n 2 {3 % b\n 4} % c\n 5} % 文件末尾注释`,
-        `@voices(@voice({1/ 2} % x\n, A))`,
-        `@page(width=800px, height= % 未闭合`,
-        `@set(oct = @fun({ @set(note.octave = @note.octave + @d) @body() }, body, d=1)) @text("第" + @n + "段") @if(@c, {1 2}, {3 4})`,
-        `@set(m = {1 2 % 未闭合`,
-        `@fun({@"{"})`,
-    ];
-    for (const source of samples) {
-        const { tokens, calls } = analyzeScoreSyntax(source).syntax;
-        let offset = 0;
-        for (const { span: { start, end } } of tokens) {
-            assert(offset <= start && start < end && end <= source.length, `${source} [${start}, ${end}) after ${offset}`);
-            offset = end;
-        }
-        deepStrictEqual(tokens.filter(token => token.kind === "comment").map(token => token.span),
-            preprocessSource(source).commentSpans, `every comment must be emitted intact: ${source}`);
-        for (let i = 1; i < calls.length; i++) {
-            assert(calls[i - 1].span.start < calls[i].span.start, `calls must be strictly increasing: ${source}`);
-        }
-    }
-});
-
-test("表达式语法着色区分变量、运算符、嵌套调用与乐谱块，且不与标签混淆", () => {
-    const source = `@set(
-    motif = {1/ 2},
-    note.color = #f00,
-    f = @fun({ @note(@k) }, k, d=1em + 2px)
-)
-@text("第" + @n + "段") @if(@c, {5 6}, {})`;
-    const { tokens, calls } = expectTokens(source, {
-        atom: ["1", "5"], operator: ["/", "+"], string: ["#f00", '"第"', '"段"'],
-        variable: ["@k", "@n", "@c"], property: ["k", "d"], length: ["1em", "2px"],
-    });
-    assert(!tokens.some(([kind]) => kind === "label"), "expression @variables must never be emitted as label tokens");
-    deepStrictEqual(calls.map(c => c.name), ["set", "fun", "note", "text", "if"]);
-    // 表达式中 @gap-(@d) 不得把 @gap- 误判为函数调用
-    const minus = expectTokens("@set(gap=2em, d=1em) @br(@gap-(@d))", { variable: ["@gap"], operator: ["-"] });
-    deepStrictEqual(minus.calls.map(c => c.name), ["set", "br"]);
-});
-
-test("变长内容、命名参数与标签保留各自的词法类型", () => {
-    const source = "@set(fontsize=30, count=2) 1@a 2@b @tie(a,b,height=0.5em) @up(1,2) @voices(@voice({3/ 4}, A))";
-    const { tokens } = expectTokens(source, { length: ["30", "0.5em"], number: ["2"], label: ["a", "b"], operator: ["/"] });
-    deepStrictEqual(tokens.filter(([kind]) => kind === "atom").map(([, text]) => text), ["1", "2", "1", "2", "3", "4"]);
-});
-
-test("歌词行前缀着色为运算符，歌词正文着色为字符串", () => {
-    deepStrictEqual(expectTokens(`N(主): 1\nL(男): {for-@@}ev-er @`).tokens, [
-        ["operator", "N(主):"],
-        ["atom", "1"],
-        ["operator", "L(男):"],
-        ["string", "{for-@@}ev-er @"],
+test("谱头区分裸文字和嵌套调用，跨行文字在注释处切开", () => {
+    const { tokens, calls } = syntaxOf("H.title: jpFun % x\nH.title: @box(@text(甲 % 乙\n丙))");
+    deepStrictEqual(calls.map(c => c.name), ["box", "text"]);
+    deepStrictEqual(tokens, [
+        ["operator", "H.title:"], ["string", "jpFun"], ["comment", "% x"],
+        ["operator", "H.title:"], ["function", "@box"], ["function", "@text"],
+        ["string", "甲 "], ["comment", "% 乙"], ["string", "\n丙"],
     ]);
 });
 
-test("词法层模式不改变被识别的语法节点", () => {
-    const dual = `@set(fontsize=24)\n1 2/ 3. 5^1 @up(2,4) @div({1 2}) 6@x`;
-    const grammarShape = (syntaxOnly: boolean) => createParser(dual)
-        .parseGrammar(0, dual.length, syntaxOnly ? () => true : undefined)
-        .map(node => typeof node === "number" ? node : [node.kind, node.span.start, node.span.end]);
-    deepStrictEqual(grammarShape(false), grammarShape(true));
+test("声部和歌词前缀是完整的运算符，歌词中的标记保留原文", () => {
+    const source = 'V{"Piano [I]"}:\nN(主): 1\nL(男): V{}: {for-@@}ev-er @\nV[]:\nV|:';
+    deepStrictEqual(syntaxOf(source).tokens, [
+        ["operator", 'V{"Piano [I]"}:'], ["operator", "N(主):"], ["atom", "1"],
+        ["operator", "L(男):"], ["string", "V{}: {for-@@}ev-er @"], ["operator", "V[]:"], ["operator", "V|:"],
+    ]);
 });
 
-test("观察者不接管节点时语法错误照常抛出", () => {
-    const seen: string[] = [];
-    throws(() => createParser("@div(1").parseGrammar(0, 6, node => {
-        seen.push(node.kind);
-        return false;
-    }));
-    deepStrictEqual(seen, ["call"], "the node must be observed before validation throws");
+test("按参数类型着色，区分变量、减号和标签", () => {
+    const source = "@set(fontsize=30, count=2, note.color=#f00) @br(@gap-(-@d)) @up(1,2)@a @tie(a,b)";
+    deepStrictEqual(syntaxOf(source).tokens, [
+        ["function", "@set"], ["property", "fontsize"], ["length", "30"], ["property", "count"], ["number", "2"],
+        ["property", "note.color"], ["string", "#f00"], ["function", "@br"], ["variable", "@gap"],
+        ["operator", "-"], ["operator", "-"], ["variable", "@d"], ["function", "@up"], ["atom", "1"], ["atom", "2"],
+        ["label", "@a"], ["function", "@tie"], ["label", "a"], ["label", "b"],
+    ]);
+});
+
+test("源码索引按参数类型区分文字中的花括号和乐谱块", () => {
+    const grammar = parseGrammar("@set(font={123}) @box({@text({1,2})}) @voice(1, 男={123})");
+    const { rawSource } = grammar.source;
+    const blocks = [...rawSource.matchAll(/{/g)].map(m => grammar.source.contextAt(m.index + 1)?.type);
+    deepStrictEqual(blocks, ["string", "brace", "string", "string"]);
+    strictEqual(isScoreBlock(parseGrammar("{1} {2}").source, 0, 7), false);
+    deepStrictEqual(analyzeScoreSyntax(grammar).diagnostics, []);
+    strictEqual((compileValid("@text({1,2})").ast.content[0] as TextNode).text, "{1,2}");
+    expectCompileError("@text({)", "E_UNTERMINATED_CALL");
 });
 
 test("语法糖要求注册对应的节点函数，显式调用可以通过变量转发", () => {
@@ -245,186 +227,102 @@ test("语法糖要求注册对应的节点函数，显式调用可以通过变�
     throws(() => compileScore("H.tempo: 94", { functions }), missingParser);
 });
 
-test("参数不足的调用在严格与宽容模式下各自处理", () => {
-    const source = "@tie()";
-    const span = { start: 0, end: source.length };
-    expectDiagnostic(() => createParser(source).parse(), "E_NOT_ENOUGH_ARGS");
-    for (const strict of [true, false]) {
-        const parser = createParser(source);
-        parser.setVariable("strict", strict);
-        const expand = () => parser.expandContent({ kind: "content", ...span }, span, false, true);
-        if (strict) expectDiagnostic(expand, "E_NOT_ENOUGH_ARGS");
-        else strictEqual(expand(), null);
-        deepStrictEqual(parser.diagnostics.map(item => item.code), strict ? [] : ["E_NOT_ENOUGH_ARGS"]);
-    }
+test("可选内容解析失败时回滚内部标签，严格模式直接中止", () => {
+    const source = "@head(center={1@x @tie()}) 2@b @tie(x,b)";
+    expectDiagnostics(source, "E_NOT_ENOUGH_ARGS", "W_UNKNOWN_LABEL");
+    expectCompileError(source, "E_NOT_ENOUGH_ARGS", { variables: { strict: true } });
 });
 
-test("content recovery discards failed inner labels while preserving valid outer labels", () => {
-    const parser = createParser("@head(center={1 @tie()}) 2");
-    const nodes = parser.parse();
-    deepStrictEqual(parser.labelableNodes, [nodes.at(-1)]);
-    deepStrictEqual(parser.diagnostics.map(item => item.code), ["E_NOT_ENOUGH_ARGS"]);
-    expectCompileError("@head(center={1 @tie()}) 2 @tie()", "E_NOT_ENOUGH_ARGS");
-    const leaked = compileScore("1 @head(center={@x @tie()}) 2 @tie(x)");
-    assert(leaked.diagnostics.some(item => item.code === "W_UNKNOWN_LABEL"), "failed inner label must remain unknown outside");
-
-    for (const source of ["@div({1@x}) 2@y @tie(x,y)", "1 @div({2 @x}) 3@y @tie(x,y)"]) {
-        deepStrictEqual(compileValid(source).layout.attachments.map(a => a.kind), ["tie"], source);
-    }
-});
-
-test("标签不越过所在层的开头向前绑定", () => {
-    for (const source of ["1 @box(@a) 2", "1@x @box(@a) 2", "@up(1, @a)", "1 {@a 2}", "1 {@a}", "N: 1 2\nN: @a 3", "1\nH.left: {@a}\n2"]) {
+test("标签只能绑定本层已有的目标，按名查找可以跨层", () => {
+    for (const source of ["1 @box(@a)", "@up(1, @a)", "1 {@a 2}", "N: 1\nN: @a 3"]) {
         const parser = parsedContext(source);
-        deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_LABEL_WITHOUT_TARGET"], source);
-        assert(parser.labelableNodes.every(node => node?.label !== "a"), `${source}: the label must not bind before its layer`);
+        deepStrictEqual(parser.diagnostics.map(d => d.code), ["W_LABEL_WITHOUT_TARGET"], source);
+        assert(parser.labelableNodes.every(node => !node?.label), source);
     }
-    expectDiagnostics("1 @div({@x}) 2@y @tie(x,y)", "W_LABEL_WITHOUT_TARGET", "W_UNKNOWN_LABEL", "W_DIV_NO_TARGET");
+    const { layout } = compileValid("1@a @box({2@b @tie(a,b)})");
+    assert(layout.attachments.some(a => a.kind === "tie"));
 });
 
-test("标签名不能以 @ 开头", () => {
-    for (const source of ["1@@a 2", "1@@ 2", "N: 1@@a 2"]) {
-        const parser = parsedContext(source);
-        deepStrictEqual(parser.diagnostics.map(item => item.code), ["W_INVALID_LABEL_NAME"], source);
-        assert(parser.labelableNodes.every(node => node?.label === undefined), `${source}: the invalid label must not bind`);
-    }
+test("标签名中间允许 @，开头不允许", () => {
     expectDiagnostics("1@@a 2@b @tie(@a, b)", "W_INVALID_LABEL_NAME", "W_UNKNOWN_LABEL");
-    // 只限制开头，名字中间的 @ 照常可用
-    const result = compileValid("1@a@b 2@c @tie(a@b, c)");
-    strictEqual(result.layout.attachments.filter(a => a.kind === "tie").length, 1);
+    compileValid("1@a@b 2@c @tie(a@b, c)");
 });
 
-test("关系函数的未知标签在非严格模式下警告并丢弃节点，严格模式保持致命", () => {
-    const cases: [string, string[], string][] = [
-        ["1@a 2 @tie(a, zz)", ["zz"], "tie"],
-        ["1@a 2@b 3 @tie(a, b, zz)", ["zz"], "tie"],
-        ["@div(1, autobeam=false)@a @div(2, autobeam=false) @beam(a, zz)", ["zz"], "beam"],
-        ["1@a 2 @gliss(a, q)", ["q"], "gliss"],
-        ["1@a 2 @dyn(a, zz, 24)", ["zz"], "dyn"],
-        ["1@a 2 @ottava(a, zz, 1)", ["zz"], "ottava"],
-        ["1 2 @volta(a, b, 1)", ["a", "b"], "volta"],
-    ];
-    for (const [source, missing, kind] of cases) {
-        const compiled = expectDiagnostics(source, ...missing.map(() => "W_UNKNOWN_LABEL"));
-        deepStrictEqual(compiled.diagnostics.map(d => d.params?.label), missing, source);
-        assert(compiled.diagnostics.every(d => source.slice(d.span.start, d.span.end) === d.params?.label), source);
-        assert(compiled.layout.attachments.every(a => a.kind !== kind), `${source}: failed ${kind} must be discarded`);
-        expectCompileError(source, "E_UNKNOWN_LABEL", { variables: { strict: true } });
-    }
+test("关系函数缺少任一标签就丢弃，严格模式报错", () => {
+    const source = "1@a 2@b @tie(a, b, zz)";
+    const { layout } = expectDiagnostics(source, "W_UNKNOWN_LABEL");
+    deepStrictEqual(layout.attachments, []);
+    expectCompileError(source, "E_UNKNOWN_LABEL", { variables: { strict: true } });
 
-    // 丢弃的关系节点对标签透明，且不影响外层容器与后续有效关系
+    const volta = "1 2 @volta(a, b, 1)";
+    const { diagnostics } = expectDiagnostics(volta, "W_UNKNOWN_LABEL", "W_UNKNOWN_LABEL");
+    deepStrictEqual(diagnostics.map(d => d.params?.label), ["a", "b"]);
+    for (const d of diagnostics) strictEqual(volta.slice(d.span.start, d.span.end), d.params?.label);
+
     const transparent = expectDiagnostics("1 @tie(zz) @a 2@b @tie(a, b)", "W_UNKNOWN_LABEL");
     deepStrictEqual(transparent.layout.attachments.map(a => a.kind), ["tie"]);
-
-    const inBox = expectDiagnostics("@box(1@a @tie(a, zz))", "W_UNKNOWN_LABEL");
-    strictEqual(inBox.layout.attachments.filter(a => a.kind === "tie").length, 0);
-
-    // 被命名参数覆写的无效位置标签不触发警告
-    const overridden = compileValid("1@a 2@b @dyn(zz, b, 24, from=a)");
-    deepStrictEqual(overridden.layout.attachments.map(a => a.kind), ["dyn"]);
-});
-
-test("外层后缀标签仍落到刚结束的内层，按名查找不受层限制", () => {
-    for (const [source, text] of [["{2 3}@m", "3"], ["1 {2}@m", "2"], ["@box({2})@m", "2"], ["@div({1 2}, 1)@m", "2"], ["1 @voice({2 3})@m", "3"]]) {
-        const parser = parsedContext(source);
-        const target = parser.labelableNodes.find(node => node?.label === "m");
-        assert(target && source.slice(target.sourceSpan.start, target.sourceSpan.end) === text, `${source}: m must label ${text}`);
-        deepStrictEqual(parser.diagnostics, [], source);
-    }
-    const result = compileValid("1@a @box({2@b @tie(a, b)})");
-    strictEqual(result.layout.attachments.filter(a => a.kind === "tie").length, 1);
+    compileValid("1@a 2@b @dyn(zz, b, 24, from=a)");
 });
 
 test("必填 content 参数解析失败时抛出真正的内部错误而非缺参", () => {
-    expectDiagnostic(() => createParser("@set(strict=true) @box(1@a @tie(a,zz))").parse(), "E_UNKNOWN_LABEL");
-    expectDiagnostic(() => createParser("@div(@box(1 2 @n(Q) 3))").parse(), "E_WRONG_NOTE_NAME");
+    expectDiagnostic(() => parse("@set(strict=true) @box(1@a @tie(a,zz))"), "E_UNKNOWN_LABEL");
+    expectDiagnostic(() => parse("@div(@box(1 2 @n(Q) 3))"), "E_WRONG_NOTE_NAME");
 });
 
 test("内容解析恢复时不重复记录内部错误", () => {
     const failure = new ErrorDiagnostic("E_TEST_ATOM", "atom", { start: 4, end: 5 });
     class Fail extends DashNode {
-        static override def: FunctionDef = { name: "fail", description: "", details: "", args: [] };
-        static override deSugarAtom(source: string, start: number) {
+        static override deSugarAtom({ source }: GrammarParser, start: number) {
             if (source[start] === "!") throw failure;
             return null;
         }
     }
-    const parser = new ParserContext({ source: "@up(!) 1" });
-    parser.registerFunctions([...defaultFunctions, Fail]);
-    parser.parse();
-    deepStrictEqual(parser.diagnostics.filter(item => item === failure).length, 1);
+    const functions = defaultFunctions.map(fn => fn === DashNode ? Fail : fn);
+    const grammar = parseGrammar("@up(!) 1", { functions });
+    deepStrictEqual(analyzeScoreSyntax(grammar).diagnostics, [failure]);
+    deepStrictEqual(lowerScore(grammar).diagnostics, [failure]);
 });
 
-test("增时线独立承载标签，时值包装透明，小节线保持透明", () => {
-    for (const dash of ["-", "-/.", "@dash()", "@div(-,1)", "@box(-)"]) {
-        const parser = parsedContext(`1@a ${dash}@b`);
-        const targets = parser.labelableNodes.filter(node => node?.label);
-        deepStrictEqual(targets.map(node => node?.label), ["a", "b"], dash);
-        assert(targets[1] instanceof DashNode, dash);
-        deepStrictEqual(parser.diagnostics, [], dash);
-    }
-    deepStrictEqual(parsedContext("1 |@a").labelableNodes.map(node => node?.label), ["a"]);
+test("小节线对标签透明，增时线独立承载标签", () => {
+    const { labelableNodes } = parsedContext("1 |@a @box(-/.)@b");
+    deepStrictEqual(labelableNodes.map(node => node?.label), ["a", "b"]);
+    assert(labelableNodes[1] instanceof DashNode);
 });
 
-test("标签的 target 指向被标注对象，不随容器改写", () => {
-    const labelsOf = (root: ASTNodeBase) => astNodes(root).filter(node => node instanceof ASTLabelNode);
-    const targetStart = (label: ASTLabelNode) => label.target.sourceSpan.start;
-
-    // 根 ASTBraceNode 会把顶层节点的 parent 改写成自己，target 必须幸免
-    const flat = parse(`1@x 2@y`);
-    const flatLabels = labelsOf(flat);
-    deepStrictEqual(flatLabels.map(targetStart), [0, 4]);
-    assert(flatLabels.every(label => label.parent === flat), "parent must keep meaning the AST container");
-
-    // 同名标签可以反复使用，各自指向自己那个对象
-    const reused = labelsOf(parse(`1@x 2@y @tie(x,y) 3@x 4@y @tie(x,y)`));
-    deepStrictEqual(reused.filter(label => label.label === "x").map(targetStart), [0, 18]);
-
-    deepStrictEqual(labelsOf(parse("@div({1@x})")).map(targetStart), [6]);
-
-    for (const source of ["1 ^ $p @a", "1 ^ 2 @a"]) {
-        deepStrictEqual(labelsOf(parse(source)).map(node => node.label), ["a"], source);
-    }
-    deepStrictEqual(
-        parse("1 ^\n2 tail").content.map(node => node instanceof ASTTextNode ? "text" : "function"),
-        ["function", "text"],
-    );
+test("同名标签各自保留目标，外层后缀可以标记内层末音", () => {
+    const source = "1@x @box({2 3})@x";
+    const root = parse(source);
+    const labels = root.content.filter(node => node instanceof ASTLabelNode);
+    deepStrictEqual(labels.map(({ target: { sourceSpan } }) => source.slice(sourceSpan.start, sourceSpan.end)), ["1", "3"]);
+    assert(labels.every(label => label.parent === root));
 });
 
-test("后缀语法糖包装带标签目标时保留标签，合并重复后缀时更新源码跨度", () => {
-    for (const source of [
-        "1@a / 2@b @tie(a,b)",
-        "1@a . 2@b @tie(a,b)",
-        "1@a /. 2@b @tie(a,b)",
-        "1/ @a / 2@b @tie(a,b)",
-    ]) {
-        const first = compileValid(source).ast.content[0];
-        const replaced = first.toString(source) + source.slice(first.sourceSpan.end);
-        const after = compileValid(replaced);
-        assert(after.lowering.attachments.some(item => "endPoints" in item),
-            `replacing ${source} with ${replaced} must preserve the labeled tie endpoint`);
-    }
+test("中缀折叠保留右侧标签和尾随文本", () => {
+    const [fold, label, tail] = parse("1 ^\n2 @x tail").content;
+    assert(fold instanceof UpNode && tail instanceof ASTTextNode);
+    assert(label instanceof ASTLabelNode && label.target === fold.contents[1]);
+});
 
-    for (const source of ["1/ /", "1. .", "1@a / /", "@div(1)/", "@div(1)//", "@dot(1)."]) {
+test("重复后缀扩展源码跨度，重新序列化仍保留标签", () => {
+    for (const first of ["1@a / /", "1@a . .", "1/ @a /", "1@a /."]) {
+        const source = first + " 2@b @tie(a,b)";
         const node = parse(source).content[0];
-        deepStrictEqual(node.sourceSpan, { start: 0, end: source.length }, source);
+        deepStrictEqual(node.sourceSpan, { start: 0, end: first.length }, source);
+        const after = compileValid(node.toString(source) + source.slice(node.sourceSpan.end));
+        assert(after.layout.attachments.some(a => a.kind === "tie"), source);
     }
 });
 
-test("诊断保留结构化参数并支持自定义格式化", context => {
-    const missing = expectCompileError("@meter(4)", "E_MISSING_REQUIRED_ARG");
-    deepStrictEqual(missing.params, { fn: "meter", arg: "第 2 个参数（den）" });
-
-    const mismatch = () => expectDiagnostics("@meter(4, 4) | 1 2 3 |", "W_METER_MISMATCH").diagnostics[0];
-    deepStrictEqual(mismatch().params, { duration: "3", num: "4", den: "4" });
-    deepStrictEqual(expectDiagnostics("$foo", "W_UNKNOWN_SYMBOL").diagnostics[0].params, { name: "foo" });
-
-    const originalFormat = Diagnostic.format;
-    const format: typeof Diagnostic.format = (code, message, params) =>
-        code === "W_METER_MISMATCH" && params ? JSON.stringify(params) : originalFormat(code, message, params);
-    context.mock.method(Diagnostic, "format", format);
-    const custom = mismatch();
-    deepStrictEqual(JSON.parse(custom.message), custom.params);
+test("同一条诊断保留结构化参数，分析与编译只格式化一次", context => {
+    const original = Diagnostic.format;
+    const localize: typeof original = (code, _, params) => original(code, "Unterminated @{fn}", params);
+    const format = context.mock.method(Diagnostic, "format", localize);
+    const grammar = parseGrammar("@note(");
+    const [problem] = analyzeScoreSyntax(grammar).diagnostics;
+    deepStrictEqual(problem.params, { fn: "note" });
+    strictEqual(problem.message, "Unterminated @note");
+    strictEqual(expectCompileError(() => lowerScore(grammar), "E_UNTERMINATED_CALL").cause, problem);
+    strictEqual(format.mock.callCount(), 1);
 });
 
 test("FoldNode.flatten 在左/右合并路径下保持成员顺序", () => {

@@ -1,6 +1,6 @@
 import type { BuiltinFunction } from "../ASTtypes.js";
 import { Diagnostic } from "../../diagnostic.js";
-import { evalExpr } from "../../parser/evalExpr.js";
+import { evalArg, evalExpr, warnExtraArg } from "../../parser/evalExpr.js";
 
 export const IfFunction: BuiltinFunction = {
     def: {
@@ -21,17 +21,17 @@ export const IfFunction: BuiltinFunction = {
         ],
     },
 
-    evaluate(ctx, { name, args, span }) {
-        // 命名参数只能在位置参数之后，过滤后仍按位置对应；三个都必填，空参数（如 `@if(c, , {1})`）也算缺少
-        const [cond, then, otherwise, ...excess] = args.filter(arg => !arg.nameSpan).map(arg => arg.valueSpan);
-        if (excess.length) ctx.diagnostics.push(Diagnostic.warning.TooManyPosArgs(name, 3, 3 + excess.length, { start: excess[0].start, end: excess.at(-1)!.end }));
-        for (const arg of args) {
-            if (arg.nameSpan) ctx.diagnostics.push(Diagnostic.warning.UnknownArg(name, ctx.source.slice(arg.nameSpan.start, arg.nameSpan.end), arg.span));
+    evaluate(ctx, { info, args }) {
+        // 只取前三个位置参数，保留空位。分支等到条件确定后再求值
+        const positional = [];
+        for (let i = 0; i < args.length; i++) {
+            if (i < 3 && !args[i].info.name) positional.push(args[i].expr);
+            else i = warnExtraArg(ctx, info, i);
         }
-        const value = cond && ctx.parseArgWithType(cond, "boolean", undefined, true);
-        if (value == null) throw Diagnostic.error.MissingArg(name, 0, span);
-        const missing = [then, otherwise].findIndex(branch => !branch || branch.start === branch.end);
-        if (missing >= 0) throw Diagnostic.error.MissingArg(name, missing + 1, span);
+        const [cond, then, otherwise] = positional;
+        if (!cond) throw Diagnostic.error.MissingArg(info.name, 0, info.span);
+        const value = evalArg(ctx, cond, "boolean", true);
+        if (!then || !otherwise) throw Diagnostic.error.MissingArg(info.name, then ? 2 : 1, info.span);
         return evalExpr(ctx, value ? then : otherwise);
     },
 };

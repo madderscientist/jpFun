@@ -1,7 +1,9 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import { stringLiteral } from "../../parser/evalExpr.js";
+import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_TEXT, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
@@ -53,25 +55,18 @@ export class TextNode extends ASTFunctionNode {
         ],
     };
 
-    static override deSugarAtom(source: string, start: number, end: number) {
+    static override deSugarAtom({ source, limit: end }: GrammarParser, start: number): GrammarCallNodeTyped | null {
         if (source[start] !== '"') return null;
         const close = findClosingQuote(source, start, end);
-        if (close < 0) return null; // 未闭合就不去糖，与预处理“配对才算字符串”一致
-        const node: GrammarSugarNode = {
-            kind: "sugar",
-            span: { start, end: close + 1 },
+        if (close < 0) return null; // 未闭合就不去糖
+        const span = { start, end: close + 1 };
+        const { value, diagnostics } = stringLiteral(source.slice(start, span.end), span, true);
+        return {
+            kind: "call", typed: true, name: "text", span,
+            args: new Map([[0, value]]),
+            diagnostics,
             syntaxKind: "string",
-            relation: TextNode.deSugarRelation,
         };
-        return { next: close + 1, node };
-    }
-
-    private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
-        const { span } = nodes[at] as GrammarSugarNode;
-        // 转义诊断需要解析上下文，留到第二轮解码
-        const args: FunctionArgs = new Map([[0, ctx.parseText(span)!]]);
-        ctx.pushNode(ctx.parseCallNode({ kind: "call", typed: true, name: "text", args, span }));
-        return at + 1;
     }
 
     readonly text: string;

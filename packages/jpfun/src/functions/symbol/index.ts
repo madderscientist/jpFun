@@ -2,6 +2,7 @@ import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { createScratch } from "../../layout/host.js";
 import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.js";
 import { MERGE_KEY_FLOW, MERGE_KEY_SYMBOL, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
+import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import type {
     PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook, PlaybackState,
@@ -132,7 +133,7 @@ function symbolDef(table: SymbolTable): FunctionDef {
 ~~~jpfun
 1 ^ @symbol(p, size=0.5em)
 ~~~
-**简写**：\`$name\`，如 \`1 ^ $p\`。名称读取到下一个空白或当前内容区间末尾，连续的标点也属于名称。
+**简写**：\`$name\`，如 \`1 ^ $p\`。名称在空白、注释、续行或当前乐谱块末尾结束，可包含连续标点。
 
 **可用记号**
 ${Object.values(table).map(item => `- \`$${item.name}\`：${item.description}`).join("\n")}`,
@@ -169,20 +170,18 @@ export class SymbolNode extends ASTFunctionNode {
         };
     }
 
-    static override deSugarAtom(source: string, start: number, end: number) {
-        if (source[start] !== "$") return null;
-        const name = /^\S+/.exec(source.slice(start + 1, end))?.[0];
+    static override deSugarAtom(parser: GrammarParser, start: number): GrammarCallNodeTyped | null {
+        if (parser.source[start] !== "$") return null;
+        const name = parser.readToken(start + 1);
         if (!name) return null;
-        const next = start + 1 + name.length;
-        const node: GrammarCallNodeTyped = {
+        return {
             kind: "call",
             typed: true,
             name: "symbol",
             args: new Map([[0, name]]),
-            span: { start, end: next },
+            span: { start, end: start + 1 + name.length },
             syntaxKind: "atom",
         };
-        return { next, node };
     }
 
     readonly size: number;

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
-import { compileScore, lowerScore } from "../src/pipeline.js";
+import { analyzeScoreSyntax, compileScore, lowerScore, parseGrammar } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import {
-    assert, commandsOfKind, compileValid, expectCompileError, expectDiagnostic, notesOf, playedNotes, recordCommands,
+    assert, commandsOfKind, compileValid, expectCompileError, notesOf, playedNotes, recordCommands,
 } from "./helpers.js";
 
 test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放计划", () => {
@@ -19,11 +19,12 @@ test("lowerScore 无需排版，同一份放不下的谱仍能生成完整播放
     strictEqual(plan.durationSeconds, 1);
 });
 
-test("各阶段失败抛出的诊断附带中断前已收集的诊断", () => {
+test("编译中断的诊断列表以原始诊断结尾", () => {
     const expectFailure = (run: () => unknown, warning: string, fatal: string) => {
-        const error = expectDiagnostic(run, fatal);
-        strictEqual(error.diagnostics.at(-1), error);
-        assert(JSON.stringify(error), "fatal diagnostic must serialize");
+        const error = expectCompileError(run, fatal);
+        strictEqual(error.diagnostics.at(-1), error.cause);
+        strictEqual(String(error), String(error.cause));
+        strictEqual(JSON.parse(JSON.stringify(error)).diagnostics.at(-1).code, fatal);
         deepStrictEqual(error.diagnostics.map(item => item.code), [warning, fatal]);
     };
     expectFailure(() => lowerScore("@tmepo(1) 1 2 @meter() @key()"), "W_UNKNOWN_FUNCTION", "E_MISSING_REQUIRED_ARG");
@@ -33,7 +34,26 @@ test("各阶段失败抛出的诊断附带中断前已收集的诊断", () => {
     expectFailure(() => compilePlayback(lowered), "W_PLAYBACK_SUSTAIN_WITHOUT_TARGET", "E_PLAYBACK_BPM_SCALE");
 });
 
-test("lowerScore 保留预处理偏移和解析诊断，并尊重替换的函数表", () => {
+test("同一语法问题可以先恢复再中断，诊断列表只属于本次编译", () => {
+    const grammar = parseGrammar("@set(m={@div(1, bad)}) @m() @set(strict=true) @m()");
+    const [problem] = analyzeScoreSyntax(grammar).diagnostics;
+    const first = expectCompileError(() => lowerScore(grammar), "E_EXPR_SYNTAX");
+    const second = expectCompileError(() => lowerScore(grammar, { variables: { strict: true } }), "E_EXPR_SYNTAX");
+    strictEqual(first.cause, problem);
+    strictEqual(second.cause, problem);
+    deepStrictEqual(first.diagnostics, [problem, problem]);
+    deepStrictEqual(second.diagnostics, [problem]);
+});
+
+test("高亮收集所有分支的警告，编译只报告实际使用的语法节点", () => {
+    const grammar = parseGrammar('@if(@show, {V{"\\u12"}:\nN: 1}, {1})\n{2');
+    const { diagnostics } = analyzeScoreSyntax(grammar);
+    deepStrictEqual(diagnostics.map(d => d.code), ["W_STRING_INVALID_UNICODE_ESCAPE", "W_UNMATCHED_BRACE"]);
+    deepStrictEqual(lowerScore(grammar, { variables: { show: true } }).diagnostics, diagnostics);
+    deepStrictEqual(lowerScore(grammar, { variables: { show: false } }).diagnostics, [diagnostics[1]]);
+});
+
+test("lowerScore 保留原文偏移和解析诊断，并尊重替换的函数表", () => {
     const source = "% comment\n@note(1)";
     const result = lowerScore(source, { functions: [] });
     deepStrictEqual(result.lineStarts, [0, 10]);

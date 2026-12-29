@@ -60,7 +60,7 @@ const playback = compilePlayback(lowering);
 
 `lowerScore` accepts `functions` and `variables` and returns the same intermediate results as `compileScore`, without `layout`. If you already compiled a layout, reuse `compiled.lowering` as above.
 
-Check returned `diagnostics` for recoverable problems. When processing user input, catch errors from `compileScore`, `lowerScore`, and `compilePlayback`: a compilation failure throws the fatal `Diagnostic`, whose `diagnostics` holds everything collected before the failure, ending with itself. The host handles audio/MIDI devices, real-time scheduling, and MIDI byte encoding.
+Check returned `diagnostics` for recoverable problems. When a diagnostic stops compilation, `compileScore`, `lowerScore`, and `compilePlayback` throw a `CompilationError`. Its `cause` is the original `Diagnostic`. The read-only `error.diagnostics` array lists the diagnostics collected by that call, ending with `error.cause`. The host handles audio/MIDI devices, real-time scheduling, and MIDI byte encoding.
 
 For Canvas, create and size one canvas per layout page; see the [rendering example](https://madderscientist.github.io/jpFun/docs/developer/use/#渲染结果). The default text measurer estimates widths; `CanvasTextMeasurer` measures browser font widths for both SVG and Canvas layout.
 
@@ -68,7 +68,7 @@ Node.js TypeScript consumers must include `"DOM"` in `compilerOptions.lib` (for 
 
 ## Core APIs
 
-Import public APIs directly from `jpfun`, including built-in function nodes, `ParserContext`, `LoweringContext`, parser utilities, layout helpers, playback events, painters, and symbol definitions.
+Import public APIs directly from `jpfun`, including built-in function nodes, `GrammarParser`, `ParserContext`, `LoweringContext`, parser utilities, layout helpers, playback events, painters, and symbol definitions.
 
 ### Custom Symbols (`SymbolNode.with`)
 
@@ -95,9 +95,10 @@ compileScore("1 ^ $dizi.dy", { functions });
 
 ### Note Transformations & Editor Analysis
 
-- `transformNotes(source, lowering, operation, ranges?, relower?)`: Returns `{ span, text }[]` edits for `"to-absolute"`, `"to-relative"`, `"semitone-up"`, or `"semitone-down"`. Use lowering from the exact same source; apply edits in one editor transaction or from right to left. Semitone shifts on numbered notes with `note.carry` enabled need `relower(source) => LoweringResult` to re-lower candidates and pin accidentals so other pitches stay unchanged.
-- `analyzeScoreSyntax(source, { functions? }?)`: Fault-tolerant lexical/call analysis for real-time editor highlighting and completion.
-- `Diagnostic.format(code, message, params)`: Override to localize diagnostic messages.
+- `transformNotes(score, operation, ranges?, relower?)`: Returns `{ span, text }[]` edits for `"to-absolute"`, `"to-relative"`, `"semitone-up"`, or `"semitone-down"`. Pass the result of `lowerScore` or `compileScore` and apply edits in one editor transaction or from right to left. Semitone shifts on numbered notes with `note.carry` enabled need `relower(source) => LoweringResult` to re-lower candidates and pin accidentals so other pitches stay unchanged.
+- `parseGrammar(source, { functions? }?)` returns a `Grammar` you can pass to `analyzeScoreSyntax`, `lowerScore`, and `compileScore`. Parse again when the source or function registry changes.
+- `analyzeScoreSyntax(input)` accepts source text or a `Grammar`. It returns tokens and explicit calls, including incomplete calls and calls in unselected branches, for editor highlighting and completion.
+- Override `Diagnostic.format(code, message, params)` before parsing to localize messages. Each diagnostic is formatted once, when created.
 
 ### MIDI & MusicXML Import
 

@@ -1,10 +1,8 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import type { ASTNodeBase } from "../ASTtypes.js";
 import type { SourceSpan } from "../../parser/types.js";
-import { preprocessSource } from "../../parser/preprocess.js";
-import { callArgName, readCall } from "../../parser/parse-utils/call-utils.js";
-import type { CallInfo } from "../../parser/grammarType.js";
-import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import type { CallInfo, ScoreSource } from "../../parser/grammarType.js";
+import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import {
     FLAT_NOTE_NAMES,
     NOTE_LETTERS,
@@ -83,30 +81,6 @@ function targetPitch(note: NoteSource, operation: NoteTransform) {
     return { name, acc, octave, absolute };
 }
 
-/**
- * 仅在函数参数的顶层保护低八度逗号；已有大括号内的简写无需再包装。
- * 沿 AST 父链定位最近一层显式函数调用 `@call(...)` 及目标音符所属实参，
- * 统计实参起点到音符前的 `{}` 深度（跳过双引号字符串字面量）。
- */
-export function needsBraces(masked: string, ast: ASTNodeBase): boolean {
-    for (let parent = ast.parent; parent; parent = parent.parent) {
-        const call = readCall(masked, parent.sourceSpan.start, parent.sourceSpan.end);
-        const arg = call?.args.find(item => item.valueSpan.start <= ast.sourceSpan.start
-            && item.valueSpan.end >= ast.sourceSpan.end);
-        if (!arg) continue;
-        let depth = 0;
-        for (let position = arg.valueSpan.start; position < ast.sourceSpan.start; position++) {
-            if (masked[position] === '"') {
-                const close = findClosingQuote(masked, position, arg.valueSpan.end);
-                if (close >= 0) position = close;
-            } else if (masked[position] === "{") depth++;
-            else if (masked[position] === "}") depth--;
-        }
-        return depth === 0;
-    }
-    return false;
-}
-
 export interface NotePitch { name: string; acc: string; octave: number; absolute: boolean }
 
 /** 音高简写文本；省略的部分由显式实参提供 */
@@ -130,9 +104,8 @@ const NOTE_POS_SLOTS = ["name", "acc", "octave"] as const;
 export function rewriteNoteCall(source: string, masked: string, call: CallInfo, pitch: NotePitch, hasDefaultAcc: boolean, edits: SourceEdit[] = []): SourceEdit[] {
     const slots = new Map<string, SourceSpan>();
     call.args.forEach((arg, index) => {
-        const name = callArgName(masked, arg);
-        if (arg.valueSpan.start >= arg.valueSpan.end && !name) return;
-        const slot = name ?? NOTE_POS_SLOTS[index];
+        if (arg.valueSpan.start >= arg.valueSpan.end && !arg.name) return;
+        const slot = arg.name ?? NOTE_POS_SLOTS[index];
         if (slot) slots.set(slot, arg.valueSpan);
     });
     const nameSlot = slots.get("name");
@@ -140,7 +113,7 @@ export function rewriteNoteCall(source: string, masked: string, call: CallInfo, 
     const octaveSlot = slots.get("octave");
     const additions: string[] = [];
     const valueText = (value: string, slot?: SourceSpan) =>
-        !value || value.includes(",") || slot && slot.start < slot.end && source[slot.start] === '"' ? quoteSourceString(value) : value;
+        call.dynamic || !value || value.includes(",") || slot && slot.start < slot.end && source[slot.start] === '"' ? quoteSourceString(value) : value;
     // name 末尾的 `!`（force）不属于音高，原样保留
     const bang = nameSlot && /!"?$/.test(source.slice(nameSlot.start, nameSlot.end)) ? "!" : "";
     const name = pitchToken(pitch, !accSlot && !hasDefaultAcc, !octaveSlot) + bang;
@@ -161,15 +134,15 @@ export function rewriteNoteCall(source: string, masked: string, call: CallInfo, 
  * edits 始终引用原文；参数只改值，默认参数只在当前调用覆盖，避免影响其他音符。
  * pins 给指定音符强制写出升降号（升降半音后为保持 carry 下其他音高不变而补记）
  */
-export function rewriteNotes(source: string, notes: readonly NoteSource[], operation: NoteTransform,
+export function rewriteNotes(score: ScoreSource, notes: readonly NoteSource[], operation: NoteTransform,
     ranges?: readonly SourceSpan[], pins?: ReadonlyMap<ASTNodeBase, string>): SourceEdit[] {
-    const { maskedSource: masked } = preprocessSource(source);
+    const { rawSource: source, maskedSource: masked } = score;
     const edits: SourceEdit[] = [];
     const tokens: SourceEdit[] = [];
     for (const note of notes) {
         const { ast } = note;
         const span = ast.sourceSpan;
-        const call = readCall(masked, span.start, span.end);
+        const call = score.callsByStart.get(span.start);
         const explicit = call?.span.end === span.end && call.closeParenSpan;
         const already = operation === "to-absolute" && NOTE_LETTERS.includes(ast.name)
             || operation === "to-relative" && /^[1-7]$/.test(ast.name);
@@ -185,7 +158,7 @@ export function rewriteNotes(source: string, notes: readonly NoteSource[], opera
         }
         // 简写末尾的 `!`（force）不属于音高，原样保留
         let text = pitchToken(pitch) + (source[span.end - 1] === "!" ? "!" : "");
-        if (text.includes(",") && needsBraces(masked, ast)) text = `{${text}}`;
+        if (text.includes(",") && score.contextAt(span.start)?.type === "content") text = `{${text}}`;
         tokens[tokens.length - 1].text = text;
     }
     // 相邻原子改写后仍须是两个音符，例如 C4D4 -> C4 2，不能合并成 C42。

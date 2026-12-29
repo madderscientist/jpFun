@@ -6,7 +6,8 @@ import type { LoweringAttachment, LoweringResult } from "../../lowering/types.js
 import { Fraction } from "../../fraction.js";
 import { Track } from "../../lowering/track.js";
 import { TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { ParserContext } from "../../parser/parserContext.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
@@ -76,7 +77,7 @@ export class GraceNode extends ASTFunctionNode {
 
     override labelable() { return ASTFunctionNode.findLabelable(this.host); }
 
-    static override deSugarAtom(source: string, start: number, _end: number) {
+    static override deSugarAtom({ source }: GrammarParser, start: number): GrammarSugarNode | null {
         let char = source[start];
         switch (char) {
             case '>': char = "pre"; break;
@@ -84,20 +85,17 @@ export class GraceNode extends ASTFunctionNode {
             default: return null;
         }
         return {
-            next: start + 1,
-            node: {
-                kind: "sugar",
-                data: char as GraceSide,
-                span: { start, end: start + 1 },
-                relation: GraceNode.deSugarRelation,
-            } as GrammarSugarNode
+            kind: "sugar",
+            data: char,
+            span: { start, end: start + 1 },
+            relation: GraceNode.deSugarRelation,
         };
     }
 
     // 取左右操作数的流程同 stack / up
-    private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
-        const side: GraceSide = n.data;
+        const side = n.data as GraceSide;
         // 箭头指向宿主：`1>2>3` 是 `{1>2}>3`，所以 `>` 登记 chain 左结合；`1<2<3` 是 `1<{2<3}`，`<` 保持右结合
         const chain = side === "pre" ? GraceNode : undefined;
         const leftNode = ctx.takeLeftOperand(chain);
@@ -142,8 +140,7 @@ export class GraceNode extends ASTFunctionNode {
 
     private adopt(node: ASTNodeBase) {
         node.parent = this;
-        this.sourceSpan.start = Math.min(this.sourceSpan.start, node.sourceSpan.start);
-        this.sourceSpan.end = Math.max(this.sourceSpan.end, node.sourceSpan.end);
+        this.growSpan(node.sourceSpan);
     }
 
     /** 宿主收敛成一个可见 Temporal，倚音展开成局部时间列，然后整体折叠进一个复合节点 */

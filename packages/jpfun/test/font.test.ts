@@ -1,19 +1,19 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual, ok } from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { compileScore } from "../src/pipeline.js";
+import { compileScore, parseGrammar } from "../src/pipeline.js";
 import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.js";
 import { ASTBraceNode, ASTFunctionNode, type ASTNodeBase } from "../src/functions/ASTtypes.js";
 import type { TextStyle } from "../src/render/types.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT, defaultTextMeasurer } from "../src/render/text.js";
 import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT, ParserContext } from "../src/parser/parserContext.js";
 import {
-    astNodes, commandsOfKind, compileValid, createLowering, createParser, expectCompileError, expectDiagnostics,
+    astNodes, commandsOfKind, compileValid, createLowering, parsedContext, expectCompileError, expectDiagnostics,
     firstRegion, layoutContext, notesOf, recordCommands, sameAs,
 } from "./helpers.js";
 
 test("ParserContext variables preserve defaults, resets and child scope", () => {
-    const parent = new ParserContext({ source: "" });
+    const parent = new ParserContext(parseGrammar(""));
     const defaults = { font: DEFAULT_TEXT_FONT, numberfont: JIANPU_NUMBER_FONT, numberweight: DEFAULT_NUMBER_WEIGHT, fontsize: DEFAULT_FONT_SIZE, strict: false };
     deepStrictEqual(parent.variables, defaults);
     const overrides = { font: "Ordinary", numberfont: "Digits", numberweight: 400, fontsize: { px: 30, em: 0 }, strict: true };
@@ -35,8 +35,8 @@ test("ParserContext preserves raw root overrides independently", () => {
         { font: "", numberfont: undefined, numberweight: 0, fontsize: 0, strict: false, custom: undefined },
     ]) {
         const original = { ...variables };
-        const root = new ParserContext({ source: "", variables });
-        const independent = new ParserContext({ source: "", variables });
+        const root = new ParserContext(parseGrammar(""), variables);
+        const independent = new ParserContext(parseGrammar(""), variables);
         deepStrictEqual(root.variables, original);
         root.setVariable("fontsize", { px: 0, em: 0 });
         deepStrictEqual(independent.variables, original);
@@ -45,14 +45,14 @@ test("ParserContext preserves raw root overrides independently", () => {
 });
 
 test("setVariable converts fontsize once and resets converted zero", () => {
-    const context = new ParserContext({ source: "" });
+    const context = new ParserContext(parseGrammar(""));
     for (const [px, em, expected] of [
         [0, 2, DEFAULT_FONT_SIZE * 2], [0, 2, DEFAULT_FONT_SIZE * 4], [18, 0, 18], [0, 0, DEFAULT_FONT_SIZE],
     ]) {
         context.setVariable("fontsize", { px, em });
         strictEqual(context.variables.fontsize, expected);
     }
-    const zero = new ParserContext({ source: "", variables: { fontsize: 0 } });
+    const zero = new ParserContext(parseGrammar(""), { fontsize: 0 });
     zero.setVariable("fontsize", { px: 0, em: 2 });
     strictEqual(zero.variables.fontsize, DEFAULT_FONT_SIZE);
 });
@@ -90,8 +90,8 @@ function serializeCall(parent: ASTNodeBase, name: string, source: string) {
 }
 
 function layoutFrozen(source: string, variable: "font" | "numberfont") {
-    const parser = createParser(source);
-    const ast = new ASTBraceNode({ start: 0, end: source.length }, parser.parse());
+    const parser = parsedContext(source);
+    const ast = new ASTBraceNode({ start: 0, end: source.length }, parser.nodes);
     astNodes(ast).forEach(Object.freeze);
     parser.setVariable(variable, "Later");
     return layoutDocument(createLowering().lowerDocument(ast), layoutContext);

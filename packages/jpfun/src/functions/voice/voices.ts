@@ -4,8 +4,9 @@ import { padSide, reserveTree } from "../../layout/horizontal.js";
 import type { AttachmentLayoutContext, Extent, LineView, LayoutAttachment, LayoutContext, LayoutHost, LayoutRegion } from "../../layout/types.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { MeasureFn, Track } from "../../lowering/track.js";
-import type { GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
+import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { ParserContext } from "../../parser/parserContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, PathCommand, PathTransform } from "../../render/types.js";
@@ -13,7 +14,7 @@ import {
     BRACKET_HOOK_COMMANDS, BRACKET_HOOK_CORNER, BRACKET_HOOK_DROP, BRACKET_HOOK_REACH,
     CURVED_BRACE_BOUNDS, CURVED_BRACE_COMMANDS,
     parseConnections, resolveConnections, serializeConnections,
-    type ConnectionSpec, type VoiceConnection,
+    type ConnectionKind, type ConnectionSpec, type VoiceConnection,
 } from "./connections.js";
 import { VoiceNode, type VoiceNameTemporal, voiceNameStyle } from "./voice.js";
 
@@ -95,20 +96,6 @@ function makeVoicesMeasure({ size, gap, minGap }: VoicesNode): VoicesMeasure {
     return measure;
 }
 
-function findClosingGroupName(source: string, start: number, end: number, open: "{" | "[", close: "}" | "]"): number {
-    let depth = 1;
-    for (let i = start; i < end; i++) {
-        const ch = source[i];
-        if (ch === '"') {
-            i = findClosingQuote(source, i, end);
-            if (i < 0) return -1;
-        } else if (ch === "\r" || ch === "\n") return -1;
-        else if (ch === open) depth++;
-        else if (ch === close && --depth === 0) return i;
-    }
-    return -1;
-}
-
 export class VoicesNode extends ASTFunctionNode {
     static override def: FunctionDef = {
         name: ["voices", "vs"],
@@ -161,39 +148,33 @@ N(女低): 1 2 3
         ],
     };
 
-    static override deSugarAtom(source: string, start: number, end: number) {
+    static override deSugarAtom(parser: GrammarParser, start: number): GrammarSugarNode | null {
+        const { source, limit: end } = parser;
         if (source[start] !== "V") return null;
         if (source.startsWith("V|:", start) && start + 3 <= end) {
             return {
-                next: start + 3,
-                node: {
-                    kind: "sugar" as const,
-                    data: { kind: "line" as const },
-                    span: { start, end: start + 3 },
-                    relation: VoicesNode.deSugarGroup,
-                },
+                kind: "sugar",
+                data: { kind: "line" },
+                span: { start, end: start + 3 },
+                relation: VoicesNode.deSugarGroup,
             };
         }
-        const open = source[start + 1];
-        if (open !== "{" && open !== "[") return null;
-        const at = findClosingGroupName(source, start + 2, end, open, open === "{" ? "}" : "]");
-        if (at < 0 || at + 1 >= end || source[at + 1] !== ":") return null;
+        const header = VoiceNode.readHeader(source, start, end, parser);
+        if (!header) return null;
         return {
-            next: at + 2,
-            node: {
-                kind: "sugar" as const,
-                data: {
-                    kind: open === "{" ? "brace" as const : "bracket" as const,
-                    name: { start: start + 2, end: at },
-                },
-                span: { start, end: at + 2 },
-                relation: VoicesNode.deSugarGroup,
+            kind: "sugar",
+            data: {
+                kind: source[start + 1] === "{" ? "brace" : "bracket",
+                name: header.name?.value,
             },
+            diagnostics: header.name?.diagnostics,
+            span: { start, end: header.end },
+            relation: VoicesNode.deSugarGroup,
         };
     }
 
     /** `V|:`、`V{name}:`、`V[name]:` 的关系去糖；向后连续收集 V 声明及其 N/L 行 */
-    static deSugarGroup(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+    static deSugarGroup(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
         const first = nodes[at] as GrammarSugarNode;
 
         let previousIndex = ctx.nodes.length - 1;
@@ -212,6 +193,8 @@ N(女低): 1 2 3
         while (cursor < nodes.length) {
             const marker = nodes[cursor];
             if (typeof marker === "number" || marker.kind !== "sugar" || marker.relation !== VoicesNode.deSugarGroup) break;
+            // makeNodes 只处理了第一个 V，后面直接消费的 V、N、L 也要报告诊断
+            if (cursor !== at && marker.diagnostics) ctx.report(marker.diagnostics);
             cursor++;
             const carriageReturn = nodes[cursor];
             if (typeof carriageReturn === "number" && ctx.source[carriageReturn] === "\r") cursor++;
@@ -224,22 +207,23 @@ N(女低): 1 2 3
             while (cursor < nodes.length) {
                 const node = nodes[cursor];
                 if (typeof node === "number" || node.kind !== "sugar" || node.relation !== VoiceNode.deSugarLine) break;
+                if (node.diagnostics) section.report(node.diagnostics);
                 cursor = VoiceNode.deSugarLine(section, nodes, cursor, members);
             }
             if (members.length < from) {
                 throw new ErrorDiagnostic("E_VOICES_GROUP_EMPTY", "V 声部分组必须至少包含一条 N: 声部声明", marker.span);
             }
-            if (marker.data.kind === "brace" || marker.data.kind === "bracket") {
-                const name = marker.data.name ? ctx.parseText(marker.data.name) ?? "" : "";
+            const { kind, name } = marker.data as { kind: ConnectionKind | "line"; name?: string };
+            if (kind !== "line") {
                 connections.push({
-                    kind: marker.data.kind,
+                    kind,
                     from,
                     to: members.length,
                     ...(name ? { name } : {}),
                 });
             }
         }
-        const args: FunctionArgs = new Map();
+        const args = new Map<number | string, VoiceNode | string>();
         members.forEach((member, index) => args.set(index, member));
         args.set("connect", serializeConnections(connections));
         const voices = new VoicesNode({
@@ -346,8 +330,7 @@ N(女低): 1 2 3
     addVoice(v: VoiceNode) {
         this.voices.push(v);
         v.parent = this;
-        this.sourceSpan.start = Math.min(v.sourceSpan.start, this.sourceSpan.start);
-        this.sourceSpan.end = Math.max(v.sourceSpan.end, this.sourceSpan.end);
+        this.growSpan(v.sourceSpan);
     }
 
     toString(source: string) {

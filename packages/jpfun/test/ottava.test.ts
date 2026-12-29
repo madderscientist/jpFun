@@ -1,4 +1,5 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { lowerScore } from "../src/pipeline.js";
 import { test } from "node:test";
 
 import { Fraction } from "../src/fraction.js";
@@ -103,9 +104,9 @@ test("八度号同时移调装饰音，并按实际音高决定延音线连接",
 
 test("八度号不污染音符源码转换，与渐强渐弱共享播放状态", () => {
     const source = "1@a 2@b @dyn(a,b,20) @ottava(a,b,1)";
-    const lowered = lower(source);
-    deepStrictEqual(transformNotes(source, lowered, "to-absolute").map(edit => edit.text), ["C4", "D4"]);
-    const notes = notesOf(lowered);
+    const lowered = lowerScore(source);
+    deepStrictEqual(transformNotes(lowered, "to-absolute").map(edit => edit.text), ["C4", "D4"]);
+    const notes = notesOf(lowered.lowering);
     deepStrictEqual(notes.map(note => note.midi), [72, 74]);
     deepStrictEqual(notes.map(note => note.velocity), [80, 100]);
 });

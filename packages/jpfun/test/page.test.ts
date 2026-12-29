@@ -131,7 +131,7 @@ test("fillRatio 固化任意有限值，非有限值报错并取默认值", () =
 test("非法页面参数指向它的声明，非正高度固化为无限", () => {
     const declaration = "@page(width=-1px, top=5px)";
     const invalid = `${declaration} 1 @br() 2`;
-    const { span } = expectCompileError(invalid, "E_INVALID_PAGE_CONFIG");
+    const { span } = expectCompileError(invalid, "E_INVALID_PAGE_CONFIG").cause;
     strictEqual(invalid.slice(span.start, span.end), declaration);
 
     for (const source of [
@@ -412,7 +412,7 @@ test("page 沿用跨持续事件、刚性复合体和单行溢出的校验", () 
     assert(overflow.span.start === overflow.span.end - 1, "page overflow must point to the unplaceable score content");
     const empty = "@page(height=50px,top=10px,bottom=10px) 1@a @br() @br() 2@b" + " @tie(a,b)".repeat(5);
     const start = empty.indexOf("@br()");
-    deepStrictEqual(expectCompileError(empty, "E_PAGE_OVERFLOW").span, { start, end: start + "@br()".length });
+    deepStrictEqual(expectCompileError(empty, "E_PAGE_OVERFLOW").cause.span, { start, end: start + "@br()".length });
     assert(compileValid("{1 @page(justify=false) 2}").layout.pages.length === 2, "ordinary blocks support page");
     expectDiagnostics("@pb() @pagebreak()", "W_UNKNOWN_FUNCTION", "W_UNKNOWN_FUNCTION");
     for (const name of ["justify", "once"]) expectDiagnostics(`1 @page(${name}=invalid) 2`, "E_EXPR_SYNTAX");

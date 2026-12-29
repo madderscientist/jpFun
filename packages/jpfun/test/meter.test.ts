@@ -139,7 +139,7 @@ test("meter 失配诊断覆盖整个小节，并按声明处 strict 决定是否
         .map(diagnostic => [diagnostic.span.start, diagnostic.span.end]), [[bars[0], bars[1]], [bars[1], bars[2]]]);
 
     const strict = `@set(strict=true) @meter(2,4) | 1 |`;
-    const diagnostic = expectCompileError(strict, "E_METER_MISMATCH");
+    const diagnostic = expectCompileError(strict, "E_METER_MISMATCH").cause;
     deepStrictEqual(diagnostic.span, { start: strict.indexOf("|") + 1, end: strict.lastIndexOf("|") + 1 });
 });
 

@@ -1,4 +1,5 @@
 import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { PlaybackColumnOf, PlaybackCursor, PlaybackFlow, PlaybackFlowHook } from "../../playback/types.js";
@@ -30,31 +31,29 @@ export class BarNode extends ASTFunctionNode {
         ]
     };
 
-    static deSugarAtom(source: string, start: number, _end: number) {
+    static deSugarAtom({ source, limit: end }: GrammarParser, start: number): GrammarCallNodeTyped | null {
         let pos = start;
         let type = 0;
+        const second = start + 1 < end ? source[start + 1] : undefined;
         if (source[pos] === "|") {
-            if (source[pos + 1] === "|") {
-                if (source[pos + 2] === "|") type = 2, pos += 3;
+            if (second === "|") {
+                if (pos + 2 < end && source[pos + 2] === "|") type = 2, pos += 3;
                 else type = 1, pos += 2;
-            } else if (source[pos + 1] === ":") type = 3, pos += 2;
+            } else if (second === ":") type = 3, pos += 2;
             else type = 0, pos += 1;
-        } else if (source[pos] === ":" && source[pos + 1] === "|") {
-            if (source[pos + 2] === ":") type = 5, pos += 3;
+        } else if (source[pos] === ":" && second === "|") {
+            if (pos + 2 < end && source[pos + 2] === ":") type = 5, pos += 3;
             else type = 4, pos += 2;
         } else return null;
 
-        const argMap = new Map();
-        argMap.set("type", type);
-        const node: GrammarCallNodeTyped = {
+        return {
             kind: "call",
             typed: true,
             name: "bar",
-            args: argMap,
+            args: new Map<string, number>().set("type", type),
             span: { start, end: pos },
             syntaxKind: "atom",
         };
-        return { next: pos, node };
     }
 
     type: number;

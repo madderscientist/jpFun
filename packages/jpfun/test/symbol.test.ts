@@ -22,11 +22,13 @@ test("符号查表、正则变体与未知符号诊断", () => {
     assert("definition" in variant && variant.definition && typeof variant.definition === "object"
         && "name" in variant.definition && variant.definition.name === "tr+++", "正则应构造小写名称变体");
 
-    for (const name of ["tr", "tr+", "tr+++", "TR++++"]) {
+    for (const name of ["tr", "tr+", "tr+++", "TR++++", "a\\b"]) {
         const source = `$${name}`;
         const { syntax, diagnostics } = analyzeScoreSyntax(source);
         assert(diagnostics.length === 0 && syntax.tokens.length === 1 && syntax.tokens[0].span.end === source.length, source);
     }
+
+    for (const source of ["$p%comment", "$p\\\n1", "{$p}"]) compileValid(source);
 
     for (const source of [
         "$tr+++/", "$tr+++oops", "$123", "$中文", "$not-registered",

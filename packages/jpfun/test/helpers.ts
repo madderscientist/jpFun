@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok as assert, strictEqual } from "node:assert/strict";
 
-import { ErrorDiagnostic } from "../src/diagnostic.js";
+import { CompilationError, ErrorDiagnostic } from "../src/diagnostic.js";
 import { ASTBraceNode, type ASTNodeBase } from "../src/functions/ASTtypes.js";
 import { defaultFunctions } from "../src/functions/default.js";
 import { SymbolNode, symbols } from "../src/functions/symbol/index.js";
@@ -13,8 +13,7 @@ import {
 import { LoweringContext } from "../src/lowering/loweringContext.js";
 import type { LoweringResult } from "../src/lowering/types.js";
 import { ParserContext } from "../src/parser/parserContext.js";
-import { preprocessSource } from "../src/parser/preprocess.js";
-import { compileScore, lowerScore, type CompileScoreOptions } from "../src/pipeline.js";
+import { compileScore, lowerScore, parseGrammar, type CompileScoreOptions } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { performanceTimeToBpm } from "../src/playback/time.js";
 import type { PlaybackPlan, PlaybackState } from "../src/playback/types.js";
@@ -54,22 +53,15 @@ export function expectDiagnostics(source: string, ...codes: string[]) {
     return result;
 }
 
-export function createParser(source: string) {
-    const parser = new ParserContext({ source });
-    parser.registerFunctions(defaultFunctions);
-    return parser;
-}
-
 export function parsedContext(source: string) {
-    const parser = createParser(source);
-    parser.parse();
-    return parser;
+    const grammar = parseGrammar(source);
+    const ctx = new ParserContext(grammar);
+    ctx.makeNodes(grammar.nodes);
+    return ctx;
 }
 
 export function parse(source: string) {
-    const { maskedSource } = preprocessSource(source);
-    const nodes = createParser(maskedSource).parse();
-    return new ASTBraceNode({ start: 0, end: source.length }, nodes);
+    return new ASTBraceNode({ start: 0, end: source.length }, parsedContext(source).nodes);
 }
 
 export function astNodes(root: ASTNodeBase): ASTNodeBase[] {
@@ -265,23 +257,30 @@ export function attachmentCommands(attachment: PlacedAttachment) {
 
 // ---- 断言工具 ----
 
-export function expectDiagnostic(run: () => unknown, code: string) {
+function expectFailure(run: () => unknown, code: string) {
     try {
         run();
     } catch (error) {
-        assert(error instanceof ErrorDiagnostic, `Expected ${code} to throw ErrorDiagnostic, got ${String(error)}`);
-        strictEqual(error.code, code);
-        return error;
+        const cause = error instanceof CompilationError ? error.cause : error;
+        assert(cause instanceof ErrorDiagnostic, `Expected ${code}, got ${String(error)}`);
+        strictEqual(cause.code, code);
+        return { error, cause };
     }
     throw new Error(`Expected ${code}`);
+}
+
+export function expectDiagnostic(run: () => unknown, code: string) {
+    return expectFailure(run, code).cause;
 }
 
 export function expectLoweringError(source: string, code: string) {
     return expectDiagnostic(() => lower(source), code);
 }
 
-export function expectCompileError(source: string, code: string, options?: CompileScoreOptions) {
-    return expectDiagnostic(() => compileScore(source, options), code);
+export function expectCompileError(source: string | (() => unknown), code: string, options?: CompileScoreOptions) {
+    const { error } = expectFailure(typeof source === "string" ? () => compileScore(source, options) : source, code);
+    assert(error instanceof CompilationError);
+    return error;
 }
 
 /** 只在布局期才抛出的错误，必须先单独跑完 lowering */

@@ -8,9 +8,10 @@ import {
 } from "./layout/engine.js";
 import { LoweringContext } from "./lowering/loweringContext.js";
 import type { LoweringResult } from "./lowering/types.js";
-import { Diagnostic } from "./diagnostic.js";
+import { CompilationError, type Diagnostic } from "./diagnostic.js";
 import { ParserContext } from "./parser/parserContext.js";
-import { preprocessSource } from "./parser/preprocess.js";
+import { GrammarParser } from "./parser/grammar.js";
+import type { Grammar, ScoreSource } from "./parser/grammarType.js";
 import { collectSyntax } from "./parser/syntax.js";
 import type { TextMeasurer } from "./render/types.js";
 
@@ -23,9 +24,7 @@ export interface CompileScoreOptions extends LowerScoreOptions, DocumentLayoutOp
     textMeasurer?: TextMeasurer;       // 替换默认文本测量来源
 }
 
-export interface LowerScoreResult {
-    lineStarts: number[];       // diagnostics 使用的逻辑行起点
-    maskedSource: string;       // 保持源码偏移不变的预处理结果
+export interface LowerScoreResult extends ScoreSource {
     diagnostics: Diagnostic[];  // 解析与时间固化的诊断；排版不写入，排版结果另持副本
     ast: ASTBraceNode;          // 完整 AST 根节点
     lowering: LoweringResult;   // 时间流与关系对象
@@ -35,56 +34,44 @@ export interface CompileScoreResult extends LowerScoreResult {
     layout: DocumentLayoutResult; // 最终几何结果
 }
 
-/** 解析源码并固化音乐时间，不执行布局；播放或时间分析可直接使用 lowering */
-export function lowerScore(
-    source: string,
-    { functions = defaultFunctions, variables }: LowerScoreOptions = {},
-): LowerScoreResult {
-    const { maskedSource, lineStarts } = preprocessSource(source);
-    const parser = new ParserContext({ source: maskedSource, variables });
-    parser.registerFunctions(functions);
-    const span = { start: 0, end: source.length };
-    return Diagnostic.capture(parser.diagnostics, () => {
-        const ast = new ASTBraceNode(span, parser.parse());
+/** 静态函数声明与源码共同确定语法，结果可供编辑器和多次编译共用 */
+export function parseGrammar(source: string, { functions = defaultFunctions }: Pick<LowerScoreOptions, "functions"> = {}): Grammar {
+    return new GrammarParser(source, functions).parse();
+}
+
+/** 按当前变量求值并固化音乐时间，例如先解析一次 grammar，再用不同的字号排版 */
+export function lowerScore(input: string | Grammar, options: LowerScoreOptions = {}): LowerScoreResult {
+    const diagnostics: Diagnostic[] = [];
+    const span = { start: 0, end: typeof input === "string" ? input.length : input.source.rawSource.length };
+    return CompilationError.capture(diagnostics, () => {
+        const grammar = typeof input === "string" ? parseGrammar(input, options) : input;
+        const ctx = new ParserContext(grammar, options.variables, diagnostics);
+        const ast = new ASTBraceNode(span, ctx.makeNodes(grammar.nodes));
         return {
-            lineStarts,
-            maskedSource,
-            diagnostics: parser.diagnostics,
+            ...grammar.source,
+            diagnostics,
             ast,
-            lowering: new LoweringContext().lowerDocument(ast, parser.diagnostics),
+            lowering: new LoweringContext().lowerDocument(ast, diagnostics),
         };
     }, span);
 }
 
 /** 完成从源码到布局的流水线，同时保留可供编辑器和播放器复用的中间结果 */
 export function compileScore(
-    source: string,
+    input: string | Grammar,
     { functions = defaultFunctions, variables, textMeasurer, ...layoutOptions }: CompileScoreOptions = {},
 ): CompileScoreResult {
-    const result = lowerScore(source, { functions, variables });
-    const context = createLayoutResources(functions, { textMeasurer });
-    return {
-        ...result,
-        layout: Diagnostic.capture(result.diagnostics,
-            () => layoutDocument(result.lowering, context, layoutOptions), result.ast.sourceSpan),
-    };
+    const result = lowerScore(input, { functions, variables });
+    const layout = CompilationError.capture(result.diagnostics, () => {
+        const context = createLayoutResources(typeof input === "string" ? functions : input.functions.values(), { textMeasurer });
+        return layoutDocument(result.lowering, context, layoutOptions);
+    }, result.ast.sourceSpan);
+    return { ...result, layout };
 }
 
-/**
- * 只分析编辑器所需的源码结构，不构造 AST
- *
- * 输入期间（防抖时）源码经常缺少右括号或完整参数；
- * 该入口会把这些问题记录到 diagnostics，并尽量返回已经识别的 call/token，供高亮和补全继续工作
- */
-export function analyzeScoreSyntax(
-    source: string,
-    { functions = defaultFunctions }: Pick<LowerScoreOptions, "functions"> = {},
-) {
-    const { maskedSource, commentSpans } = preprocessSource(source);
-    const parser = new ParserContext({ source: maskedSource });
-    parser.registerFunctions(functions);
-    return {
-        syntax: collectSyntax(parser, commentSpans),
-        diagnostics: parser.diagnostics,
-    };
+/** 收集所有分支的源码结构与高亮，保留输入途中的不完整调用 */
+export function analyzeScoreSyntax(input: string | Grammar, options: Pick<LowerScoreOptions, "functions"> = {}) {
+    const grammar = typeof input === "string" ? parseGrammar(input, options) : input;
+    const diagnostics: Diagnostic[] = [];
+    return { syntax: collectSyntax(grammar, diagnostics), diagnostics };
 }

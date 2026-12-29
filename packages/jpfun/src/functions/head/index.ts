@@ -5,8 +5,9 @@ import type { LineView, LayoutContext, LayoutHost, Extent } from "../../layout/t
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
 import { sizeOf, TemporalNodeBase } from "../temporal.js";
-import type { GrammarCallNodeTyped, GrammarNode, GrammarSugarNode } from "../../parser/grammarType.js";
-import { ParserContext, skipSpaces, skipSpacesBack } from "../../parser/parserContext.js";
+import type { GrammarParser } from "../../parser/grammar.js";
+import type { GrammarCallNodeTyped, GrammarItem, GrammarNode, GrammarSugarNode, SyntaxToken } from "../../parser/grammarType.js";
+import type { ParserContext } from "../../parser/parserContext.js";
 import {
     ASTBraceNode,
     ASTFunctionNode,
@@ -36,11 +37,6 @@ function sugarRow(span: SourceSpan, content: ASTNodeBase[]) {
     return content.length === 1 && content[0] instanceof ASTBraceNode
         ? content[0]
         : new ASTBraceNode(span, content);
-}
-
-function findLineEnd(source: string, start: number, end = source.length) {
-    while (start < end && source[start] !== "\r" && source[start] !== "\n") start++;
-    return start;
 }
 
 /** 首边界横排时协调整块 Head 的工作表，只活到侧栏收尾 */
@@ -332,79 +328,76 @@ H.tempo: 94
 
     override get children() { return this.slots; }
 
-    static override deSugarAtom(source: string, start: number, end: number) {
+    static override deSugarAtom(parser: GrammarParser, start: number): GrammarNode | null {
+        const { source, limit: end } = parser;
         if (source[start] !== "H" || source[start + 1] !== ".") return null;
         let pos = start + 2;
         while (pos < end && source[pos] >= "a" && source[pos] <= "z") pos++;
         const field = source.slice(start + 2, pos) as HeadField;
-        if (!Object.hasOwn(FIELD_SLOT, field) || source[pos] !== ":") return null;
+        if (pos >= end || !Object.hasOwn(FIELD_SLOT, field) || source[pos] !== ":") return null;
         pos++;
-        const lineEnd = findLineEnd(source, pos, end);
-        const contentStart = skipSpaces(source, pos, lineEnd);
-        const explicitContent = source[contentStart] === "@" || source[contentStart] === "{";
-        // 裸文本整行归 Head 所有，直接越过可避免其中的 F 等字符被识别成音符
-        // 显式 DSL 仍从冒号后继续扫描，保留内部函数高亮
-        const last = skipSpacesBack(source, lineEnd - 1, contentStart);
-        const contentSpan = explicitContent ? undefined : { start: contentStart, end: Math.max(contentStart, last + 1) };
+        const prefix = { start, end: pos };
+        const contentStart = parser.skipSpaces(pos, end, true);
+        const explicit = contentStart < end && (source[contentStart] === "@" || source[contentStart] === "{");
+        const line = explicit ? undefined : parser.readLine(contentStart);
+        const contentSpan = line?.span;
+        const calls = line && HeadNode.sugarCalls(field, line);
+        const span = { start, end: line?.end ?? contentStart };
+        if (calls instanceof ErrorDiagnostic) return { kind: "error", span, diagnostic: calls };
+        const syntaxKind: SyntaxToken[] = [{ kind: "operator", span: prefix }];
+        if (contentSpan && field !== "signature" && field !== "tempo" && contentSpan.start < contentSpan.end) {
+            syntaxKind.push({ kind: "string", span: contentSpan });
+        }
         return {
-            next: explicitContent ? pos : lineEnd,
-            node: {
-                kind: "sugar",
-                data: { field, contentSpan },
-                span: { start, end: pos },
-                relation: HeadNode.deSugarRelation,
-                syntaxKind: contentSpan && field !== "signature" && field !== "tempo" && contentSpan.start < contentSpan.end
-                    ? [{ kind: "operator", span: { start, end: pos } }, { kind: "string", span: contentSpan }]
-                    : undefined,
-            } as GrammarSugarNode,
+            kind: "sugar",
+            data: { field, contentSpan, calls, prefix },
+            span,
+            relation: HeadNode.deSugarRelation,
+            syntaxKind,
         };
     }
 
-    private static deSugarRelation(ctx: ParserContext, nodes: (GrammarNode | number)[], at: number) {
+    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
         const first = nodes[at] as GrammarSugarNode;
         const span = { ...first.span };
         const rows: Record<SlotName, ASTBraceNode[]> = { left: [], center: [], right: [] };
-        const isField = (node: GrammarNode | number) =>
+        const isField = (node: GrammarItem) =>
             typeof node !== "number" && node.kind === "sugar" && node.relation === first.relation;
 
         // 按源码顺序解析，每条声明有独立的变量作用域
         do {
             const sugar = nodes[at++] as GrammarSugarNode;
-            const field = sugar.data.field as HeadField;
-            let rowSpan = sugar.data.contentSpan as SourceSpan | undefined;
-            const sub = new ParserContext(ctx);
-            if (!rowSpan) {
+            const { field, prefix, calls, contentSpan } = sugar.data as {
+                field: HeadField; prefix: SourceSpan; calls?: GrammarCallNodeTyped[]; contentSpan?: SourceSpan;
+            };
+            let items: readonly GrammarItem[] | undefined = calls;
+            if (!items) {
                 const from = at;
                 for (; at < nodes.length; at++) {
                     const node = nodes[at];
                     if (isField(node)) break;
                     if (typeof node === "number" && (ctx.source[node] === "\r" || ctx.source[node] === "\n")) break;
                 }
-                sub.makeNodes(nodes.slice(from, at));
-                const end = sub.nodes.at(-1)?.sourceSpan.end ?? sugar.span.end;
-                rowSpan = { start: skipSpaces(ctx.source, sugar.span.end, end), end };
-            } else if (rowSpan.start < rowSpan.end) {
-                sub.makeNodes(HeadNode.sugarCalls(field, rowSpan, ctx.source.slice(rowSpan.start, rowSpan.end)));
+                items = nodes.slice(from, at);
             }
-            if (rowSpan.start >= rowSpan.end) throw new ErrorDiagnostic(
+            const children = ctx.makeChildren(items);
+            if (!children.length) throw new ErrorDiagnostic(
                 "E_HEAD_EMPTY_DECLARATION",
                 "H.{field}: 后必须有内容",
-                sugar.span,
+                prefix,
                 { field }
             );
-            rows[FIELD_SLOT[field]].push(sugarRow(rowSpan, sub.nodes));
+            // 显式内容的前缀已经读到 @ 或 {，直接从这里开始
+            const rowSpan = contentSpan ?? { start: sugar.span.end, end: children.at(-1)!.sourceSpan.end };
+            rows[FIELD_SLOT[field]].push(sugarRow(rowSpan, children));
             span.end = rowSpan.end;
 
             // 只消费本行的换行，空行留给外层处理
-            const stop = nodes[at];
-            if (typeof stop === "number") {
-                at++;
-                if (nodes[at] === stop + 1 && ctx.source.startsWith("\r\n", stop)) at++;
-            }
+            if (typeof nodes[at] === "number") at++;
         } while (at < nodes.length && isField(nodes[at]));
 
         // 即使只有一行也要包住整栏，避免把调号和拍号拆成两行
-        const args: FunctionArgs = new Map();
+        const args = new Map<string, ASTBraceNode>();
         for (const [slot, content] of Object.entries(rows)) {
             if (content.length) args.set(slot, new ASTBraceNode(span, content));
         }
@@ -412,14 +405,17 @@ H.tempo: 94
         return at;
     }
 
-    private static sugarCalls(field: HeadField, span: SourceSpan, text: string): GrammarCallNodeTyped[] {
+    /** 把裸谱头转为带参数的调用，展开时再读取默认值与字号 */
+    private static sugarCalls(field: HeadField, { span, text, offsets }: ReturnType<GrammarParser["readLine"]>): GrammarCallNodeTyped[] | ErrorDiagnostic {
+        if (!text) return [];
         const call = (name: string, args: FunctionArgs, sourceSpan = span): GrammarCallNodeTyped =>
             ({ kind: "call", typed: true, name, args, span: sourceSpan });
         if (field === "signature") {
             const match = /^(1\s*=\s*(\S+))\s+((\d+)\s*\/\s*(\d+))$/.exec(text);
-            if (!match) throw new ErrorDiagnostic("E_HEAD_INVALID_SIGNATURE", "H.signature 的格式应为 1=C 4/4", span);
-            const keySpan = { start: span.start, end: span.start + match[1].length };
-            const meterSpan = { start: span.end - match[3].length, end: span.end };
+            if (!match) return new ErrorDiagnostic("E_HEAD_INVALID_SIGNATURE", "H.signature 的格式应为 1=C 4/4", span);
+            const keyEnd = match[1].length, meterStart = text.length - match[3].length;
+            const keySpan = { start: span.start, end: offsets ? offsets[keyEnd - 1] + 1 : span.start + keyEnd };
+            const meterSpan = { start: offsets?.[meterStart] ?? span.start + meterStart, end: span.end };
             return [
                 call("key", new Map([[0, match[2]]]), keySpan),
                 call("meter", new Map([[0, Number(match[4])], [1, Number(match[5])]]), meterSpan),
@@ -427,10 +423,10 @@ H.tempo: 94
         }
         if (field === "tempo") {
             const bpm = Number(text);
-            if (!Number.isFinite(bpm) || bpm <= 0) throw new ErrorDiagnostic("E_HEAD_INVALID_TEMPO", "H.tempo 后必须是正数", span);
+            if (!Number.isFinite(bpm) || bpm <= 0) return new ErrorDiagnostic("E_HEAD_INVALID_TEMPO", "H.tempo 后必须是正数", span);
             return [call("tempo", new Map([[0, bpm]]))];
         }
-        const args: FunctionArgs = new Map([[0, text]]);
+        const args = new Map<string | number, string | LengthValue>([[0, text]]);
         const em = TEXT_SIZE_EM[field];
         if (em !== void 0) {
             args.set("size", { px: 0, em });
