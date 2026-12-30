@@ -5,7 +5,7 @@ import {
     type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 
@@ -28,7 +28,7 @@ export class ProgramNode extends ASTFunctionNode {
 
     readonly program: number;
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [program] = this.getArgValue(args, ctx) as [number];
         if (!Number.isSafeInteger(program) || program < 0 || program > 127) {

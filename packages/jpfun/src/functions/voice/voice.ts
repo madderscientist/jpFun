@@ -7,7 +7,7 @@ import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarArgument, GrammarCallNodeRaw, GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { evalArg, type Expr, stringLiteral } from "../../parser/evalExpr.js";
 import { findClosingQuote, isQuotedString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import type { ParserContext } from "../../parser/parserContext.js";
+import type { EvalContext } from "../../parser/evalContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { MERGE_KEY_VOICE, sizeOf, TemporalNodeBase } from "../temporal.js";
@@ -196,7 +196,7 @@ L: la la la
     }
 
     /** `N:` / `L:` 的关系去糖；V 声明分组时直接调用并传入 members 收集成员 */
-    static deSugarLine(ctx: ParserContext, nodes: readonly GrammarItem[], at: number, members?: VoiceNode[]) {
+    static deSugarLine(ctx: EvalContext, nodes: readonly GrammarItem[], at: number, members?: VoiceNode[]) {
         const n = nodes[at++] as GrammarSugarNode;
         const { name, lyric } = n.data as { name: string; lyric?: ReturnType<typeof stringLiteral> };
         // 非严格模式跳过夹在声明之间的文本。L 可以跨行找声部，N 遇到换行就另起一组
@@ -337,7 +337,7 @@ L: la la la
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null, call?: GrammarCallNodeRaw) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null, call?: GrammarCallNodeRaw) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
         let lyricGap: LengthValue, lyricRowGap: LengthValue;
@@ -370,7 +370,7 @@ L: la la la
         }
     }
 
-    addLyric(name: string | number, lyric: string, expr?: Expr, ctx?: ParserContext) {
+    addLyric(name: string | number, lyric: string, expr?: Expr, ctx?: EvalContext) {
         if (typeof name === "number") name = "";
         const span = expr?.span;
         const literal = expr?.kind === "literal" ? expr : undefined;

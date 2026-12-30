@@ -14,7 +14,7 @@ import {
     type FunctionArgs,
     type FunctionArgDef,
     type LengthValue,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 
@@ -55,7 +55,7 @@ export class PageNode extends ASTFunctionNode implements PageStart {
     constructor(
         sourceSpan: SourceSpan,
         args: FunctionArgs,
-        ctx: ParserContext,
+        ctx: EvalContext,
         parent: ASTNodeBase | null = null,
     ) {
         super(sourceSpan, parent);

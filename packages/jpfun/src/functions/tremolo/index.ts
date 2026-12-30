@@ -14,7 +14,7 @@ import {
     type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
@@ -111,7 +111,7 @@ export class TremoloNode extends ASTFunctionNode {
     readonly n: number;
     override get children() { return [this.content]; }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [content, n] = this.getArgValue(args, ctx) as [ASTNodeBase, number];
         if (!Number.isSafeInteger(n) || n < 1 || n > 3) {

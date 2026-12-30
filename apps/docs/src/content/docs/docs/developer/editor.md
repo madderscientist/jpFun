@@ -8,7 +8,7 @@ sidebar:
 ```mermaid
 flowchart TB
   Doc(["宿主 · 当前源码"])
-  Doc -->|parseGrammar| Grammar["Grammar<br/>语法节点与索引"]
+  Doc -->|parseGrammar| Grammar["Grammar<br/>语法树与源码索引"]
   Grammar -->|analyzeScoreSyntax| Syntax["词元与调用区间"]
   subgraph Compile["compileScore"]
     direction LR

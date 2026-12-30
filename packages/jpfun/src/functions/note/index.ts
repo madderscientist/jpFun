@@ -1,4 +1,4 @@
-import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type EvalContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { parseNoteName } from "./noteName.js";
@@ -194,7 +194,7 @@ export class NoteNode extends ASTFunctionNode {
     readonly hasDefaultCarry: boolean;
     readonly hasDefaultForce: boolean;
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         this.hasDefaultAcc = Boolean(ctx.variables["note.acc"]);
         this.hasDefaultCarry = Boolean(ctx.variables["note.carry"]);

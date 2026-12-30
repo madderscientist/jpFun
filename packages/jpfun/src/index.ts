@@ -69,7 +69,7 @@ export * from "./fraction.js";
 export * from "./parser/types.js";
 export * from "./parser/grammarType.js";
 export { GrammarParser, findCallOpen, isNonLineWhitespace, skipSpaces, skipSpacesBack, startsStringExpr } from "./parser/grammar.js";
-export { ParserContext, DEFAULT_FONT_SIZE } from "./parser/parserContext.js";
+export { EvalContext, DEFAULT_FONT_SIZE } from "./parser/evalContext.js";
 export { evalExpr, evalArg, IDENT_RE, type Expr } from "./parser/evalExpr.js";
 export * from "./parser/parse-utils/length-utils.js";
 export * from "./parser/parse-utils/note-utils.js";

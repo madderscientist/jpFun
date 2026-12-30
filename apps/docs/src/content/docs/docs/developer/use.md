@@ -65,7 +65,7 @@ const pages = renderLayoutPagesToSvg(result.layout);
 compileScore(input: string | Grammar, options?: CompileScoreOptions): CompileScoreResult
 ```
 
-`input` 可以是完整的 jpFun 源码，也可以是 `parseGrammar` 返回的 `Grammar`。`compileScore` 依次完成解析、时间固化和布局，保留每个阶段对外有用的结果。
+`input` 可以是完整的 jpFun 源码，也可以是 `parseGrammar` 返回的 `Grammar`。传入 `Grammar` 时，`compileScore` 直接复用语法树，从求值开始，再固化音乐时间并排版。
 
 | 字段 | 内容 | 常见用途 |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ compileScore(input: string | Grammar, options?: CompileScoreOptions): CompileSco
 | `maskedSource` | 用空格遮盖注释、续行等区间的等长源码 | 按原始偏移检查有效源码字符 |
 | `diagnostics` | 解析和固化阶段共享的诊断 | 展示语法、参数和音乐时间问题 |
 | `layout.diagnostics` | 上述诊断数组的副本和本轮布局诊断 | 展示本次编译和排版的全部问题 |
-| `ast` | 完整 AST 根节点 | 源码工具、自定义分析 |
+| `ast` | 求值后的乐谱树根节点 | 遍历展开后的乐谱、分析节点关系 |
 | `lowering` | 记谱时间、音高、轨道和关系对象 | 播放、MIDI 或时间分析 |
 | `layout` | 页面、对象位置和最终几何 | SVG、Canvas 或自定义渲染 |
 
@@ -91,7 +91,7 @@ const compiled = compileScore(source, {
 });
 ```
 
-`variables` 直接传给根 `ParserContext`，覆盖系统默认值。`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
+`variables` 直接传给根 `EvalContext`，覆盖系统默认值。`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
 
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。
 - `functions` 在解析源码时替换内置函数注册表。扩展默认能力时，将 `defaultFunctions` 和自定义函数组成新数组。传入 `Grammar` 时沿用解析时的函数表。

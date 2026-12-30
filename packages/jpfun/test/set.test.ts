@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 
-import { ASTFunctionNode, type ASTNodeBase, type ParserContext, type FunctionArgs, type FunctionDef, type paramValue, type SourceSpan } from "../src/functions/ASTtypes.js";
+import { ASTFunctionNode, type ASTNodeBase, type EvalContext, type FunctionArgs, type FunctionDef, type paramValue, type SourceSpan } from "../src/functions/ASTtypes.js";
 import { defaultFunctions } from "../src/functions/default.js";
 import { sizeOf } from "../src/functions/temporal.js";
 import {
@@ -239,7 +239,7 @@ test("空右值恢复内置默认值：@set 支持系统选项与函数参数，
     const seen: (number | undefined)[] = [];
     class DynFunction extends ASTFunctionNode {
         static override def: FunctionDef = { name: "dynopt", description: "", details: "", args: [{ name: "opt", type: "number" }] };
-        constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+        constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
             super(span, parent);
             seen.push(this.getArgValue(args, ctx)[0] as number | undefined);
         }

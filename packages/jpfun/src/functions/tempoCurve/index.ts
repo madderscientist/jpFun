@@ -11,7 +11,7 @@ import { paintRichLine, parseRichText, prepareRichLine, type PreparedRichLine } 
 import type { Painter } from "../../render/types.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type ASTNodeBase, type FunctionArgs, type FunctionDef,
-    type ParserContext, type SourceSpan,
+    type EvalContext, type SourceSpan,
 } from "../ASTtypes.js";
 import type { TemporalNodeBase } from "../temporal.js";
 
@@ -53,7 +53,7 @@ export class TempoCurveNode extends ASTFunctionNode {
     readonly size: number;
     readonly font: string;
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         [this.from, this.to, this.text] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, string];
         const deltas: number[] = [];

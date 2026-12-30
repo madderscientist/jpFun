@@ -1,4 +1,4 @@
-import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type EvalContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { Track } from "../../lowering/track.js";
 import type { LoweringContent, LoweringGroup } from "../../lowering/types.js";
@@ -110,7 +110,7 @@ export class BoxNode extends ASTFunctionNode {
         return [];
     }
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [tgt, pad, stroke, width] = this.getArgValue(args, ctx) as [ASTNodeBase, LengthValue, LengthValue, LengthValue];
         tgt.parent = this;

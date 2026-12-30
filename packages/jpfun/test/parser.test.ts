@@ -9,7 +9,7 @@ import { TextNode } from "../src/functions/text/index.js";
 import { TempoNode } from "../src/functions/tempo/index.js";
 import { UpNode } from "../src/functions/up/index.js";
 import { GrammarParser } from "../src/parser/grammar.js";
-import { ParserContext } from "../src/parser/parserContext.js";
+import { EvalContext } from "../src/parser/evalContext.js";
 import { analyzeScoreSyntax, compileScore, lowerScore, parseGrammar } from "../src/pipeline.js";
 import {
     assert, astNodes, compileValid, expectCompileError,
@@ -129,7 +129,7 @@ test("裸实参让出分隔符，裸谱头和歌词读到逻辑行末", () => {
 
 test("嵌套形参只捕获一次，保留最后一次绑定和父作用域", () => {
     const span = { start: 0, end: 1 };
-    const parent = new ParserContext(parseGrammar("1")).enter(span, { x: 1, y: 2 });
+    const parent = new EvalContext(parseGrammar("1")).enter(span, { x: 1, y: 2 });
     const child = parent.enter(span, { x: 3 });
     deepStrictEqual(child.params, ["x", "y"]);
     deepStrictEqual(child.quote(span, []).params, { x: 3, y: 2 });

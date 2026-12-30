@@ -68,7 +68,7 @@ Node.js TypeScript consumers must include `"DOM"` in `compilerOptions.lib` (for 
 
 ## Core APIs
 
-Import public APIs directly from `jpfun`, including built-in function nodes, `GrammarParser`, `ParserContext`, `LoweringContext`, parser utilities, layout helpers, playback events, painters, and symbol definitions.
+Import public APIs directly from `jpfun`, including built-in function nodes, `GrammarParser`, `EvalContext`, `LoweringContext`, parser utilities, layout helpers, playback events, painters, and symbol definitions.
 
 ### Custom Symbols (`SymbolNode.with`)
 

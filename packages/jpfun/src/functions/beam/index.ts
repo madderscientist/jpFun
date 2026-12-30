@@ -1,5 +1,5 @@
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type SourceSpan } from "../ASTtypes.js";
-import type { ParserContext } from "../ASTtypes.js";
+import type { EvalContext } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import { endpointLabels } from "../../lowering/search.js";
@@ -22,7 +22,7 @@ export class BeamNode extends ASTFunctionNode {
 
     endPoints: ASTFunctionNode[];
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         this.endPoints = endpointLabels(args, ctx.labelableNodes);
         if (this.endPoints.length < 2) {

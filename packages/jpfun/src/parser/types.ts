@@ -1,6 +1,6 @@
 import type { GrammarParser } from "./grammar.js";
 import type { GrammarItem, GrammarNode } from "./grammarType.js";
-import type { ParserContext } from "./parserContext.js";
+import type { EvalContext } from "./evalContext.js";
 
 /**
  * 源码区间（左闭右开）
@@ -26,4 +26,4 @@ export type deSugarAtomFunction = (parser: GrammarParser, start: number) => Gram
  * 返回值是下一个位置 指 nodes 数组；返回 null 表示放弃，该 sugar 保留为文本
  * 失败时直接抛出诊断，由调用方决定恢复或终止
  */
-export type deSugarRelationFunction = (ctx: ParserContext, nodes: readonly GrammarItem[], at: number) => number | null;
+export type deSugarRelationFunction = (ctx: EvalContext, nodes: readonly GrammarItem[], at: number) => number | null;

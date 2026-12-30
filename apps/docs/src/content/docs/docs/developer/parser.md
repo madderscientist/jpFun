@@ -1,27 +1,26 @@
 ---
 title: 源码解析
-description: 从源码到 AST 的两轮解析、参数绑定和语法糖扩展。
+description: 从源码到 AST 的语法解析、求值、参数绑定和语法糖扩展。
 sidebar:
   order: 3
 ---
 
-源码解析分两轮。[`GrammarParser`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/grammar.ts) 根据源码和函数声明识别语法，[`ParserContext`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/parserContext.ts) 在当前作用域中求值，构造 AST。编辑器只做高亮和补全时，第一轮就够了。
+[`GrammarParser`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/grammar.ts) 按函数声明解析源码，生成 `Grammar`。[`EvalContext`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/evalContext.ts) 在当前作用域中求值，构造乐谱树（AST）。`Grammar` 同时还能用于语法分析和高亮显示。
 
-## 从文本到 AST 的处理流程
+## 从文本到乐谱树
 
 ```mermaid
 flowchart TD
-    Source["源码与函数注册表"] -->|parseGrammar| Grammar["Grammar<br/>语法节点与索引"]
+    Source["源码与函数注册表"] -->|parseGrammar| Grammar["Grammar<br/>语法树与源码索引"]
     Grammar -->|analyzeScoreSyntax| Syntax["词元、调用区间<br/>与语法诊断"]
-    Grammar --> Eval["ParserContext.makeNodes"]
+    Grammar --> Eval["EvalContext.makeNodes"]
     Variables["变量与设置"] --> Eval
-    Eval --> AST["AST<br/>函数调用树"]
+    Eval --> AST["AST<br/>求值后的乐谱树"]
     AST --> Lowering["Lowering<br/>固化音乐时间"]
     Lowering --> Layout["Layout<br/>排版"]
 ```
 
-[`analyzeScoreSyntax`、`lowerScore` 和 `compileScore`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/pipeline.ts) 都接受源码或 `Grammar`。需要同时高亮和排版时，先用 `parseGrammar` 解析一次。
-
+[`analyzeScoreSyntax`、`lowerScore` 和 `compileScore`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/pipeline.ts) 都接受源码或 `Grammar`。需要同时高亮和排版时，先用 `parseGrammar` 解析一次：
 ```ts
 import { analyzeScoreSyntax, compileScore, parseGrammar } from "jpfun";
 
@@ -30,7 +29,116 @@ const { syntax } = analyzeScoreSyntax(grammar);
 const compiled = compileScore(grammar, { variables: { boxed: false } });
 ```
 
-两条分支都能高亮，`syntax.calls` 里有 `if` 和 `box`。编译时只对选中的分支求值，所以上例的音符没有外框。改变 `boxed` 可以复用这份 `Grammar`，修改源码或函数注册表后需要重新解析。
+### 两阶段解析
+第一阶段，`GrammarParser` 从文本生成语法树，保留源码的结构和调用关系。第二阶段，`EvalContext` 对语法树求值，生成乐谱节点树。下面用四个例子说明。
+
+#### 示例 1：完全函数调用
+```jpfun
+@box(@div(@note(1)))
+```
+
+第一阶段语法树：
+```
+Grammar
+└── call: box
+    └── args[0].content
+        └── call: div
+            └── args[0].content
+                └── call: note
+                    └── args[0].expr
+                        └── literal: "1"
+```
+
+第二阶段乐谱节点树：
+```
+ASTBraceNode
+└── BoxNode
+    ├── padding = 0
+    ├── stroke = 1
+    └── DivNode
+        ├── n = 1
+        └── NoteNode
+            ├── name = "1"
+            ├── octave = 0
+            ├── color = "#000"
+            └── size = 18
+```
+
+第二阶段其实只是比第一阶段多了默认值，而默认值是依赖上下文的（这个例子没有修改上下文）。在有 `set` 的情况下，才是第二阶段真正体现上下文变化的地方：
+
+#### 示例 2：乐谱变量与上下文变化
+```jpfun
+@set(m={@note(C)})
+@m()
+@set(note.octave=5)
+@m()
+```
+
+第一阶段：
+```text
+call: set
+└── m = brace
+    └── call: note(C)
+call: m()
+call: set
+└── note.octave = 5
+call: m()
+```
+
+第二阶段：
+```
+ASTBraceNode
+├── SetNode
+├── ASTBraceNode
+│   └── NoteNode(C4)
+├── SetNode
+└── ASTBraceNode
+    └── NoteNode(C5)
+```
+
+第二阶段把变量展开了。
+
+#### 示例 3：条件分支
+```jpfun
+@if(@boxed, {@box(1)}, {1})
+```
+
+第一阶段，`parseGrammar` 解析 `@if` 的三个参数，`syntax.calls` 里有 `if` 和 `box`。
+```text
+call: if
+├── args[0].expr → @boxed
+├── args[1].expr → {@box(1)}
+└── args[2].expr → {1}
+```
+
+第二阶段，`@if` 根据 `boxed` 的值选择分支。如果 `boxed` 为 `false`，只展开 `{1}`，音符没有外框。
+```text
+ASTBraceNode
+└── ASTBraceNode
+    └── NoteNode(1)
+```
+
+#### 示例 4：关系型语法糖
+```jpfun
+1 ^ 3/
+```
+
+第一阶段，`1` 和 `3` 已经解析为 `note` 调用，`^` 和 `/` 只记作语法糖标记。四个节点都在同一层。
+```text
+call: note(1)
+sugar: ^
+call: note(3)
+sugar: /
+```
+
+第二阶段，`^` 取出左侧的 `1`，等待右侧组合完成。`/` 先给 `3` 加上减时线，`^` 再把整个 `3/` 叠到 `1` 上方。乐谱节点树的结构与 `@up(1, @div(3))` 相同。
+```text
+ASTBraceNode
+└── UpNode
+    ├── NoteNode(1)
+    └── DivNode
+        └── NoteNode(3)
+```
 
 ### GrammarParser 内部结构
 
@@ -59,7 +167,7 @@ flowchart TD
 
 注释和续行也在读取时处理。例如 `@text("50%")` 中的百分号属于字符串，`H.title: "50%"` 中的引号是普通字符，百分号开始注释。
 
-### ParserContext 内部结构
+### EvalContext 内部结构
 
 `makeNodes` 按顺序处理一层语法节点。在乐谱中，节点函数直接构造 AST。值函数和用户函数返回的乐谱值在调用处展开，其他返回值会被忽略并给出警告。
 
@@ -86,7 +194,7 @@ flowchart TD
 
 `parseGrammar` 默认使用 `defaultFunctions`，可通过 `{ functions }` 替换注册表。节点函数（如 `@div`）和值函数（如 [`@if`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/if/index.ts)）都用 [`def`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 声明名称和参数，供解析器和编辑器共用。
 
-**第一轮根据声明决定实参怎么读。** `readCall` 按名称或位置查形参。`@box({123})` 里的 `{` 开启乐谱块，`@text({123)` 里的 `{` 是普通字符，显示为 `{123`。
+**解析时根据声明决定实参怎么读。** `readCall` 按名称或位置查形参。`@box({123})` 里的 `{` 开启乐谱块，`@text({123)` 里的 `{` 是普通字符，显示为 `{123`。
 
 | 参数类型 | 读法 |
 | --- | --- |
@@ -96,15 +204,15 @@ flowchart TD
 | `number`、`boolean`、`length`、`function`、`any` | 读取表达式，长度参数中的数字字面量按 px 处理 |
 | `raw` | 由 `rawArgSyntax` 指定读法，默认读表达式。函数自行处理 `GrammarArgument` |
 
-例如 `@set` 用 `rawArgSyntax` 按设置项的类型读取右值。通过变量调用函数时，第一轮还不知道目标函数，实参统一按表达式读取，如 `@set(f=@box) @f({1 2})`。
+例如 `@set` 用 `rawArgSyntax` 按设置项的类型读取右值。通过变量调用的目标函数要到求值时才能确定，实参统一按表达式读取，如 `@set(f=@box) @f({1 2})`。
 
-**第二轮只对生效的实参求值。** 节点函数默认用 `resolveArgs` 绑定显式实参。同一形参以最后一次赋值为准，例如 `@div(1, @bad(), n=2)` 中的 `@bad()` 不会执行。构造器用 `getArgValue` 取值，依次采用显式传参、`@set` 设置、声明的默认值。写 `n=` 可跳过设置，`default: null` 表示必填。
+**只对生效的实参求值。** 节点函数默认用 `resolveArgs` 绑定显式实参。同一形参以最后一次赋值为准，例如 `@div(1, @bad(), n=2)` 中的 `@bad()` 不会执行。构造器用 `getArgValue` 取值，依次采用显式传参、`@set` 设置、声明的默认值。写 `n=` 可跳过设置，`default: null` 表示必填。
 
 ## 语法糖解析
 
-第一轮按注册顺序尝试 `deSugarAtom(parser, start)`，采用第一个匹配结果，从 `node.span.end` 继续读取。可以直接返回参数已定的调用（`typed: true`），也可以返回带 `relation` 的标记，留到第二轮处理。
+解析时按注册顺序尝试 `deSugarAtom(parser, start)`，采用第一个匹配结果，从 `node.span.end` 继续读取。可以直接返回参数已定的调用（`typed: true`），也可以返回带 `relation` 的标记，留到求值时处理。
 
-| 简写 | 第一轮识别 | 第二轮构造 AST |
+| 简写 | 解析时识别 | 求值时构造 AST |
 | --- | --- | --- |
 | `1` | 读出音名、八度等参数 | 交给注册的 `note`，跳过显式实参绑定 |
 | `"进入"` | 解码文字，作为第一个参数 | 交给注册的 `text`，跳过显式实参绑定 |
@@ -137,7 +245,7 @@ compileScore('"进入" @text(进入) @mytext(进入)', { functions });
 [`analyzeScoreSyntax`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/syntax.ts) 遍历所有分支，返回 `{ syntax, diagnostics }`。即使只输入了 `@div(1, n=`，编辑器也能取得函数名、参数区间和未闭合诊断。
 
 - `syntax.tokens` 按原文顺序排列，区间互不重叠。语法糖通过 `syntaxKind` 指定着色，也可以给出多段词元。
-- `syntax.calls` 按源码顺序列出显式调用，`syntax.callsByStart` 可按 `@` 的位置查找。编译结果也保留这份索引。
+- `syntax.calls` 按源码顺序列出显式调用。只需按 `@` 的位置查找时，直接用 `grammar.source.callsByStart`。语法分析和编译结果都保留这份索引。
 - `syntax.contextAt(pos)` 返回光标所在的最内层实参或乐谱块，沿 `parent` 可逐层向外查找。顶层返回 `undefined`。
 
 例如在 `@up(1 2, {3})` 中，`1` 和 `2` 之间的光标位于第一个 `content` 实参。逗号前仍是第一个实参，逗号后进入第二个。`3` 位于乐谱块内，`type` 为 `"brace"`，它的 `parent` 是第二个实参。

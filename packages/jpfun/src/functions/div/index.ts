@@ -1,4 +1,4 @@
-import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, functionAddonKey } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type EvalContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, functionAddonKey } from "../ASTtypes.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import type { LayoutDecorationHandler, LayoutHost, LayoutPoint } from "../../layout/types.js";
@@ -122,7 +122,7 @@ export class DivNode extends ASTFunctionNode {
         };
     };
 
-    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+    private static deSugarRelation(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
         const cnt = n.data as number;
         const prevIndex = ctx.findLastOperandIndex();
@@ -228,7 +228,7 @@ export class DivNode extends ASTFunctionNode {
     autoBeamEnabled: boolean;
     override get children() { return [this.content]; }
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         [this.content, this.n, this.autoBeamEnabled] = this.getArgValue(args, ctx) as [ASTNodeBase, number, boolean];
         // div 允许修饰任意 都会加下划线

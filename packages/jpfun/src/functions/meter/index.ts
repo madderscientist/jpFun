@@ -14,7 +14,7 @@ import {
     type ASTNodeBase,
     type FunctionArgs,
     type LengthValue,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 
@@ -66,7 +66,7 @@ export class MeterNode extends ASTFunctionNode {
     readonly font: string;
     readonly weight: number;
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         let [num, den, size] = this.getArgValue(args, ctx) as [number, number, LengthValue];
         this.font = ctx.variables.numberfont;

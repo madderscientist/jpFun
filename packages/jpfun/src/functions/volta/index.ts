@@ -18,7 +18,7 @@ import {
     type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
@@ -93,7 +93,7 @@ export class VoltaNode extends ASTFunctionNode {
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [from, to, pass, open] = this.getArgValue(args, ctx) as [
             ASTFunctionNode, ASTFunctionNode, number, ASTFunctionNode | undefined,

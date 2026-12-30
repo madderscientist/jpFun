@@ -1,5 +1,5 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
-import type { ParserContext } from "../../parser/parserContext.js";
+import type { EvalContext } from "../../parser/evalContext.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
@@ -73,7 +73,7 @@ export class StackNode extends ASTFunctionNode {
         };
     }
 
-    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+    private static deSugarRelation(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
         const leftNode = ctx.takeLeftOperand();
         if (!leftNode) {
@@ -106,7 +106,7 @@ export class StackNode extends ASTFunctionNode {
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [gap] = this.getArgValue(args, ctx) as [LengthValue];
         this.gap = ctx.length2px(gap);

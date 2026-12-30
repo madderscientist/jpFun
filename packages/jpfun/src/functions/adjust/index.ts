@@ -1,4 +1,4 @@
-import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type EvalContext, type SourceSpan } from "../ASTtypes.js";
 import { WarningDiagnostic } from "../../diagnostic.js";
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { LoweringGroup } from "../../lowering/types.js";
@@ -99,7 +99,7 @@ export class AdjustNode extends ASTFunctionNode {
         return [];
     }
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [tgt, dx, dy, dl, dr, dt, db] = this.getArgValue(args, ctx) as [ASTNodeBase, ...LengthValue[]];
         tgt.parent = this;

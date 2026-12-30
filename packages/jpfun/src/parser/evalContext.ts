@@ -12,8 +12,8 @@ export const DEFAULT_FONT_SIZE = 18;
 export const DEFAULT_NUMBER_WEIGHT = 700;
 const MAX_STEPS = 100000;
 
-/** 第二轮解析上下文，负责在当前作用域中求值、处理关系语法糖并构造 AST */
-export class ParserContext {
+/** 求值上下文，按当前作用域执行调用、处理关系语法糖并构造 AST */
+export class EvalContext {
     /** 系统变量，供 `@set` 读取；只读常量，每个文档的取值在 variables 里 */
     static readonly systemVariables: Readonly<Record<string, Readonly<{ type: Exclude<paramType, "raw">; default: Value; description: string }>>> = Object.freeze({
         fontsize: Object.freeze({
@@ -50,11 +50,11 @@ export class ParserContext {
 
     /** 与原文等长的源码，注释和续行符已用空格遮盖，所有 span 仍指向原文 */
     readonly source: string;
-    /** 解析过程中产生的诊断信息，包含错误和警告 */
+    /** 求值时收集的错误和警告 */
     readonly diagnostics: Diagnostic[];
     /** 变量表，存储 `@set` 定义的变量和形参，具有局部作用域。内容变量存未展开的内容值 */
     variables: Record<string, any>;
-    /** 函数定义查找表，与第一轮语法解析共用 */
+    /** 与 Grammar 共用的函数定义查找表 */
     readonly functions: ReadonlyMap<string, BuiltinFunction>;
 
     /** .labelable() 返回的承载节点；null 是边界标记，标签绑定不能越过它 */
@@ -68,9 +68,9 @@ export class ParserContext {
     private readonly pendingRight: { left: ASTNodeBase[]; combine: (right?: ASTNodeBase) => ASTNodeBase; chain?: unknown }[] = [];
 
     /** 从 Grammar 创建根上下文，或从父上下文继承当前设置。传入的变量只在本层及其子作用域生效 */
-    constructor(ctx: Grammar | ParserContext, variables?: Record<string, any>, diagnostics?: Diagnostic[]) {
+    constructor(ctx: Grammar | EvalContext, variables?: Record<string, any>, diagnostics?: Diagnostic[]) {
         this.functions = ctx.functions;
-        if (ctx instanceof ParserContext) {
+        if (ctx instanceof EvalContext) {
             this.source = ctx.source;
             this.shared = ctx.shared;
             this.params = ctx.params;
@@ -81,7 +81,7 @@ export class ParserContext {
             this.source = ctx.source.maskedSource;
             this.shared = { steps: 0 };
             this.diagnostics = diagnostics ?? [];
-            this.variables = Object.fromEntries(Object.entries(ParserContext.systemVariables).map(([name, definition]) => [name, definition.default]));
+            this.variables = Object.fromEntries(Object.entries(EvalContext.systemVariables).map(([name, definition]) => [name, definition.default]));
             this.labelableNodes = [];
         }
         this.labelFloor = this.labelableNodes.length;
@@ -97,9 +97,9 @@ export class ParserContext {
 
     // 统一管理系统变量、函数默认参数与自定义变量；函数参数（含点号）传 undefined 时删除局部覆盖
     setVariable(name: string, value: Value | undefined) {
-        if (Object.hasOwn(ParserContext.systemVariables, name)) {
+        if (Object.hasOwn(EvalContext.systemVariables, name)) {
             if (name === "fontsize" && value) value = this.length2px(value as LengthValue);
-            if (value === undefined || value === "" || (typeof value === "number" && !(value > 0 && Number.isFinite(value)))) value = ParserContext.systemVariables[name].default;
+            if (value === undefined || value === "" || (typeof value === "number" && !(value > 0 && Number.isFinite(value)))) value = EvalContext.systemVariables[name].default;
         } else if (value === undefined && name.includes(".")) {
             delete this.variables[name];
             return;
@@ -228,7 +228,7 @@ export class ParserContext {
 
     /** 在子作用域构造节点，局部设置只影响这段乐谱 */
     makeChildren(nodes: readonly GrammarItem[]): ASTNodeBase[] {
-        return nodes.length ? new ParserContext(this).makeNodes(nodes) : [];
+        return nodes.length ? new EvalContext(this).makeNodes(nodes) : [];
     }
 
     /** 追加文本，与紧邻的上一个文本节点合并；新建区间对象，避免改写语法节点的 span */
@@ -259,9 +259,9 @@ export class ParserContext {
     }
 
     /** 进入一次调用或展开：新建子上下文，计入预算，按需写入形参（同时记下形参名供 quote 快照）；深度不设上限，只受调用栈限制 */
-    enter(span: SourceSpan, params?: Record<string, Value>): ParserContext {
+    enter(span: SourceSpan, params?: Record<string, Value>): EvalContext {
         if (++this.shared.steps > MAX_STEPS) throw Diagnostic.error.BudgetExceeded(MAX_STEPS, span);
-        const sub = new ParserContext(this, params);
+        const sub = new EvalContext(this, params);
         const names = params ? Object.keys(params) : [];
         if (names.length) {
             // 同名形参只需快照一次，值取当前作用域中最后的绑定

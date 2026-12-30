@@ -1,5 +1,5 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type LengthValue } from "../ASTtypes.js";
-import type { ParserContext } from "../../parser/parserContext.js";
+import type { EvalContext } from "../../parser/evalContext.js";
 import { MERGE_KEY_BREAK, TemporalNodeBase } from "../temporal.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
@@ -62,7 +62,7 @@ export class BrNode extends ASTFunctionNode {
         return [br];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [gap, minGap] = (this.getArgValue(args, ctx) as LengthValue[]).map(value => ctx.length2px(value));
         this.lineGap = { gap, minGap };

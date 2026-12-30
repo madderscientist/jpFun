@@ -1,6 +1,6 @@
 ﻿import type { SourceSpan, LengthValue, deSugarAtomFunction } from "../parser/types.js";
 import type { GrammarArgument, GrammarCallNode, GrammarCallNodeRaw } from "../parser/grammarType.js";
-import type { ParserContext } from "../parser/parserContext.js";
+import type { EvalContext } from "../parser/evalContext.js";
 import type { Callable, ContentValue, Value, ValueMap, ValueType } from "../parser/evalExpr.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../diagnostic.js";
 import type { Fraction } from "../fraction.js";
@@ -10,7 +10,7 @@ import type { LoweringContext } from "../lowering/loweringContext.js";
 import type { Track } from "../lowering/track.js";
 import type { LayoutDecorationHandler } from "../layout/types.js";
 
-export type { SourceSpan, ParserContext, LengthValue, Callable, ContentValue, Value, ValueMap, ValueType };
+export type { SourceSpan, EvalContext, LengthValue, Callable, ContentValue, Value, ValueMap, ValueType };
 
 /** 参数声明与求值结果的映射 */
 export interface ParamValueMap extends Omit<ValueMap, "content"> {
@@ -204,7 +204,7 @@ export function resolveSetting(functions: ReadonlyMap<string, BuiltinFunction>, 
  * 实参表里显式写入 `undefined`（如具名空值 `arg=`）时跳过 `@set`，直接取声明的默认值
  * 节点函数的 getArgValue 与用户函数的调用共用；fn 是设置的前缀，也用于报错
  */
-export function argValues(def: ArgsDef, args: FunctionArgs, ctx: ParserContext, fn: string, span: SourceSpan): (paramValue | undefined)[] {
+export function argValues(def: ArgsDef, args: FunctionArgs, ctx: EvalContext, fn: string, span: SourceSpan): (paramValue | undefined)[] {
     const out: (paramValue | undefined)[] = new Array(def.args.length);
     let prefix: string | undefined;
     for (let i = 0, position = 0, left = args.size; i < def.args.length; i++) {
@@ -249,13 +249,13 @@ export class ASTFunctionNode extends ASTNodeBase {
     // 原子去糖，默认没有，子类只需要定义 static deSugarAtom 即可；需要关系去糖时在产出的 sugar 节点上挂 relation
     declare static deSugarAtom?: deSugarAtomFunction;
 
-    getArgValue(args: FunctionArgs, ctx: ParserContext): (paramValue | undefined)[] {
+    getArgValue(args: FunctionArgs, ctx: EvalContext): (paramValue | undefined)[] {
         const def = this.def;
         return def ? argValues(def, args, ctx, primaryName(def), this.sourceSpan) : [];
     }
 
     /** 默认要求正长度，允许隐藏的记号可接受零值 */
-    positiveLength(ctx: ParserContext, value: LengthValue, name = "size", allowZero = false): number {
+    positiveLength(ctx: EvalContext, value: LengthValue, name = "size", allowZero = false): number {
         const px = ctx.length2px(value);
         if (Number.isFinite(px) && (allowZero ? px >= 0 : px > 0)) return px;
         const msg = allowZero ? '@{fn} 的参数 "{arg}" 必须是非负长度' : '@{fn} 的参数 "{arg}" 必须是正长度';
@@ -281,12 +281,12 @@ export class ASTFunctionNode extends ASTNodeBase {
     /**
      * 把调用保存为乐谱值，放置时才求值实参。动态调用只固定这次的目标，实参仍可引用同名变量
      */
-    static evaluate(ctx: ParserContext, call: GrammarCallNodeRaw): Value {
+    static evaluate(ctx: EvalContext, call: GrammarCallNodeRaw): Value {
         return ctx.quote(call.span, [call.target ? call : { ...call, target: this }]);
     }
 
     /** 乐谱语境调用：按声明解析参数并将 content 槽位展开为节点后再构造；已类型化的语法糖直接传入 args */
-    static parse(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase {
+    static parse(ctx: EvalContext, call: GrammarCallNode): ASTNodeBase {
         const Ctor = this as unknown as ASTFunctionClass;
         if (call.typed) return new Ctor(call.span, call.args, ctx, null);
         const args = ctx.resolveArgs(Ctor.def!, call);
@@ -323,7 +323,7 @@ export interface BuiltinFunction extends Callable {
     def?: FunctionDef;
     /** 指定 raw 参数的写法，默认按表达式读取。例如 @set(font=...) 的值按 string 读取 */
     rawArgSyntax?(key: string | number, functions: ReadonlyMap<string, BuiltinFunction>): paramType | "identifier";
-    parse?(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase;
+    parse?(ctx: EvalContext, call: GrammarCallNode): ASTNodeBase;
     deSugarAtom?: deSugarAtomFunction;
     layoutDecorationHandler?: LayoutDecorationHandler;
 }
@@ -335,10 +335,10 @@ export interface ASTFunctionClass extends BuiltinFunction {
     new (
         sourceSpan: Readonly<SourceSpan>,
         args: FunctionArgs,
-        ctx: ParserContext,
+        ctx: EvalContext,
         parent: ASTNodeBase | null,
         call?: GrammarCallNodeRaw,
     ): ASTFunctionNode;
     readonly prototype: ASTFunctionNode;
-    parse(ctx: ParserContext, call: GrammarCallNode): ASTNodeBase;
+    parse(ctx: EvalContext, call: GrammarCallNode): ASTNodeBase;
 }

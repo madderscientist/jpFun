@@ -7,7 +7,7 @@ import type { TrackArrangement } from "../../lowering/track.js";
 import { sizeOf, TemporalNodeBase } from "../temporal.js";
 import { findCallOpen, type GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped, GrammarItem, GrammarNode, GrammarSugarNode, SyntaxToken } from "../../parser/grammarType.js";
-import type { ParserContext } from "../../parser/parserContext.js";
+import type { EvalContext } from "../../parser/evalContext.js";
 import {
     ASTBraceNode,
     ASTFunctionNode,
@@ -351,7 +351,7 @@ H.tempo: 94
         };
     }
 
-    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+    private static deSugarRelation(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
         const first = nodes[at] as GrammarSugarNode;
         const span = { ...first.span };
         const rows: Record<SlotName, ASTBraceNode[]> = { left: [], center: [], right: [] };
@@ -431,7 +431,7 @@ H.tempo: 94
     constructor(
         span: SourceSpan,
         args: FunctionArgs,
-        ctx: ParserContext,
+        ctx: EvalContext,
         parent: ASTNodeBase | null = null,
     ) {
         super(span, parent);

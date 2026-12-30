@@ -7,7 +7,7 @@ import type { LoweringGroup } from "../../lowering/types.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
-    type ParserContext, type SourceSpan,
+    type EvalContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
@@ -33,7 +33,7 @@ export class SlideNode extends ASTFunctionNode {
     override get children() { return [this.content]; }
     override labelable() { return ASTFunctionNode.findLabelable(this.content); }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [content, side, direction] = this.getArgValue(args, ctx) as [ASTNodeBase, string, string];
         if (side !== "pre" && side !== "post") throw new ErrorDiagnostic(

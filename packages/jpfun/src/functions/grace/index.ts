@@ -8,7 +8,7 @@ import { Track } from "../../lowering/track.js";
 import { TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
-import type { ParserContext } from "../../parser/parserContext.js";
+import type { EvalContext } from "../../parser/evalContext.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import { paintVisual } from "../../render/paint.js";
 import type { PlaybackEmitter } from "../../playback/types.js";
@@ -93,7 +93,7 @@ export class GraceNode extends ASTFunctionNode {
     }
 
     // 取左右操作数的流程同 stack / up
-    private static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+    private static deSugarRelation(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
         const side = n.data as GraceSide;
         // 箭头指向宿主：`1>2>3` 是 `{1>2}>3`，所以 `>` 登记 chain 左结合；`1<2<3` 是 `1<{2<3}`，`<` 保持右结合
@@ -122,7 +122,7 @@ export class GraceNode extends ASTFunctionNode {
     }
     override timeFlowModel() { return null; }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
 

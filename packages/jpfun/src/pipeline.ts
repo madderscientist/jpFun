@@ -9,7 +9,7 @@ import {
 import { LoweringContext } from "./lowering/loweringContext.js";
 import type { LoweringResult } from "./lowering/types.js";
 import { CompilationError, type Diagnostic } from "./diagnostic.js";
-import { ParserContext } from "./parser/parserContext.js";
+import { EvalContext } from "./parser/evalContext.js";
 import { GrammarParser } from "./parser/grammar.js";
 import type { Grammar, ScoreSource } from "./parser/grammarType.js";
 import { collectSyntax } from "./parser/syntax.js";
@@ -26,7 +26,7 @@ export interface CompileScoreOptions extends LowerScoreOptions, DocumentLayoutOp
 
 export interface LowerScoreResult extends ScoreSource {
     diagnostics: Diagnostic[];  // 解析与时间固化的诊断；排版不写入，排版结果另持副本
-    ast: ASTBraceNode;          // 完整 AST 根节点
+    ast: ASTBraceNode;          // 求值后的乐谱树根节点
     lowering: LoweringResult;   // 时间流与关系对象
 }
 
@@ -45,7 +45,7 @@ export function lowerScore(input: string | Grammar, options: LowerScoreOptions =
     const span = { start: 0, end: typeof input === "string" ? input.length : input.source.rawSource.length };
     return CompilationError.capture(diagnostics, () => {
         const grammar = typeof input === "string" ? parseGrammar(input, options) : input;
-        const ctx = new ParserContext(grammar, options.variables, diagnostics);
+        const ctx = new EvalContext(grammar, options.variables, diagnostics);
         const ast = new ASTBraceNode(span, ctx.makeNodes(grammar.nodes));
         return {
             ...grammar.source,

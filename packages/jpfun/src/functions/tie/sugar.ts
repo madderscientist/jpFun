@@ -1,4 +1,4 @@
-import { ASTFunctionNode, ASTNodeBase, type ParserContext, type SourceSpan } from "../ASTtypes.js";
+import { ASTFunctionNode, ASTNodeBase, type EvalContext, type SourceSpan } from "../ASTtypes.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { Diagnostic, ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
@@ -60,7 +60,7 @@ export class TieMarkNode extends ASTNodeBase {
     constructor(
         sourceSpan: SourceSpan,
         readonly kind: "open" | "close",
-        ctx: ParserContext,
+        ctx: EvalContext,
         readonly height: number,
         readonly level: number,
     ) {
@@ -133,7 +133,7 @@ export class TieMarkNode extends ASTNodeBase {
     }
 }
 
-function deSugarTieRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+function deSugarTieRelation(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
     const sugar = nodes[at] as GrammarSugarNode;
     const kind = sugar.data as "open" | "close";
     const [height, level] = kind === "open" ? resolveTieOptions(new Map(), ctx, sugar.span) : [0, 0];

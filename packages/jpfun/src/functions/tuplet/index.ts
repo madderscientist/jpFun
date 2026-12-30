@@ -13,7 +13,7 @@ import {
     type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 
@@ -138,7 +138,7 @@ export class TupletNode extends ASTFunctionNode {
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [content, normal] = this.getArgValue(args, ctx) as [ASTNodeBase, number];
         this.font = ctx.variables.numberfont;

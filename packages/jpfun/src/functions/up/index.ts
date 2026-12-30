@@ -1,5 +1,5 @@
 import { type FunctionDef, type ASTNodeBase, type FunctionArgs, type SourceSpan, ASTFunctionNode, type ASTFunctionClass, type LengthValue } from "../ASTtypes.js";
-import type { ParserContext } from "../../parser/parserContext.js";
+import type { EvalContext } from "../../parser/evalContext.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
@@ -77,7 +77,7 @@ export class FoldNode extends ASTFunctionNode {
     }
     override timeFlowModel() { return null; }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
         const [gap] = this.getArgValue(args, ctx) as [LengthValue];
@@ -96,7 +96,7 @@ export class FoldNode extends ASTFunctionNode {
     }
 
     /** 遇到另一个折叠体就展平到自己身上；返回 this 只是为了链式写法 */
-    addContent(node: ASTNodeBase, side: FoldSide, ctx: ParserContext, gap: number = this.gap): FoldNode {
+    addContent(node: ASTNodeBase, side: FoldSide, ctx: EvalContext, gap: number = this.gap): FoldNode {
         if (this.contents.length === 0) side = "above"; // 还没有宿主，来者即宿主
         if (node instanceof FoldNode) return this.flatten(node, side, ctx, gap, true, false);
         if (side === "above") {
@@ -157,7 +157,7 @@ export class FoldNode extends ASTFunctionNode {
     private flatten(
         drop: FoldNode,
         side: FoldSide,
-        ctx: ParserContext,
+        ctx: EvalContext,
         gap: number = this.gap,
         registered = true,
         dropFirst = false,
@@ -184,7 +184,7 @@ export class FoldNode extends ASTFunctionNode {
     }
 
     /** `^` / `_` 共用的关系去糖；sugar 的 data 是发出它的子类，方向和构造都从它取 */
-    protected static deSugarRelation(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+    protected static deSugarRelation(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
         const n = nodes[at++] as GrammarSugarNode;
         const cls = n.data as typeof FoldNode;
         const label = cls.side === "above" ? "@up" : "@down";

@@ -1,5 +1,5 @@
 import {
-    ASTFunctionNode, DivNode, DotNode, FoldNode, GraceNode, IDENT_RE, NoteNode, ParserContext, SetNode, StackNode, VoiceNode, VoicesNode,
+    ASTFunctionNode, DivNode, DotNode, FoldNode, GraceNode, IDENT_RE, NoteNode, EvalContext, SetNode, StackNode, VoiceNode, VoicesNode,
     applySourceEdits, parseConnections, parseGrammar, parseNoteName, parseString, primaryName,
     quoteSourceString, resolveArgDef, serializeConnections,
     type BuiltinFunction, type CallInfo, type CompileScoreResult, type ConnectionSpec, type FunctionDef, type ScoreSource,
@@ -507,7 +507,7 @@ export class FunctionDraft {
             const id = this.definitionName.trim();
             const key = id.toLowerCase();
             if (!IDENT_RE.test(key) || (this.context.definitions ?? functionDefinitions).has(key)
-                || Object.hasOwn(ParserContext.systemVariables, key)) {
+                || Object.hasOwn(EvalContext.systemVariables, key)) {
                 throw new Error("请填写有效的自定义函数名");
             }
             text = `@set(${id} = ${text})`;

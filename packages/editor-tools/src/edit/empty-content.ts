@@ -1,5 +1,5 @@
 import {
-    ASTFunctionNode, JIANPU_NUMBER_FONT, MERGE_KEY_TEXT, ParserContext, TemporalNodeBase, TextNode, defaultFunctions, sizeOf,
+    ASTFunctionNode, JIANPU_NUMBER_FONT, MERGE_KEY_TEXT, EvalContext, TemporalNodeBase, TextNode, defaultFunctions, sizeOf,
     type GrammarCallNode, type SourceSpan, type TextMeasurer,
 } from "jpfun";
 
@@ -7,7 +7,7 @@ import {
 export const EMPTY_CONTENT = '""';
 
 export function digitMetrics(measurer: TextMeasurer, fontSize: number, fontFamily = JIANPU_NUMBER_FONT,
-    fontWeight = Number(ParserContext.systemVariables.numberweight.default)) {
+    fontWeight = Number(EvalContext.systemVariables.numberweight.default)) {
     return measurer.measureText("0", { fontSize, fontFamily, fontWeight });
 }
 
@@ -18,7 +18,7 @@ class EmptyContent extends ASTFunctionNode {
     readonly font: string;
     readonly weight: number;
 
-    constructor(span: SourceSpan, ctx: ParserContext) {
+    constructor(span: SourceSpan, ctx: EvalContext) {
         super(span);
         this.size = ctx.variables.fontsize;
         this.font = ctx.variables.numberfont;
@@ -43,7 +43,7 @@ class EmptyContent extends ASTFunctionNode {
 
 /** 仅接管编辑器写入的空字符串简写，其他文字继续使用内置画法 */
 class EditorTextNode extends TextNode {
-    static override parse(ctx: ParserContext, call: GrammarCallNode) {
+    static override parse(ctx: EvalContext, call: GrammarCallNode) {
         const { span } = call;
         if (call.typed && call.args.get(0) === "" && ctx.source.slice(span.start, span.end) === EMPTY_CONTENT) {
             return new EmptyContent(span, ctx);

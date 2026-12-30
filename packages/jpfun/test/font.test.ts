@@ -6,20 +6,20 @@ import { layoutDocument, type DocumentLayoutResult } from "../src/layout/engine.
 import { ASTBraceNode, ASTFunctionNode, type ASTNodeBase } from "../src/functions/ASTtypes.js";
 import type { TextStyle } from "../src/render/types.js";
 import { DEFAULT_TEXT_FONT, JIANPU_NUMBER_FONT, defaultTextMeasurer } from "../src/render/text.js";
-import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT, ParserContext } from "../src/parser/parserContext.js";
+import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_WEIGHT, EvalContext } from "../src/parser/evalContext.js";
 import {
     astNodes, commandsOfKind, compileValid, createLowering, parsedContext, expectCompileError, expectDiagnostics,
     firstRegion, layoutContext, notesOf, recordCommands, sameAs,
 } from "./helpers.js";
 
-test("ParserContext variables preserve defaults, resets and child scope", () => {
-    const parent = new ParserContext(parseGrammar(""));
+test("EvalContext variables preserve defaults, resets and child scope", () => {
+    const parent = new EvalContext(parseGrammar(""));
     const defaults = { font: DEFAULT_TEXT_FONT, numberfont: JIANPU_NUMBER_FONT, numberweight: DEFAULT_NUMBER_WEIGHT, fontsize: DEFAULT_FONT_SIZE, strict: false };
     deepStrictEqual(parent.variables, defaults);
     const overrides = { font: "Ordinary", numberfont: "Digits", numberweight: 400, fontsize: { px: 30, em: 0 }, strict: true };
     const resets = { font: "", numberfont: "", numberweight: 0, fontsize: undefined, strict: false };
     for (const [name, value] of Object.entries(overrides)) parent.setVariable(name, value);
-    const child = new ParserContext(parent);
+    const child = new EvalContext(parent);
     deepStrictEqual(child.variables, parent.variables);
     for (const [name, value] of Object.entries(resets)) child.setVariable(name, value);
     deepStrictEqual(child.variables, defaults);
@@ -29,14 +29,14 @@ test("ParserContext variables preserve defaults, resets and child scope", () => 
     deepStrictEqual(child.variables, defaults);
 });
 
-test("ParserContext preserves raw root overrides independently", () => {
+test("EvalContext preserves raw root overrides independently", () => {
     for (const variables of [
         { font: "Custom", numberfont: "Digits", numberweight: 400, fontsize: 30, strict: true, custom: "" },
         { font: "", numberfont: undefined, numberweight: 0, fontsize: 0, strict: false, custom: undefined },
     ]) {
         const original = { ...variables };
-        const root = new ParserContext(parseGrammar(""), variables);
-        const independent = new ParserContext(parseGrammar(""), variables);
+        const root = new EvalContext(parseGrammar(""), variables);
+        const independent = new EvalContext(parseGrammar(""), variables);
         deepStrictEqual(root.variables, original);
         root.setVariable("fontsize", { px: 0, em: 0 });
         deepStrictEqual(independent.variables, original);
@@ -45,14 +45,14 @@ test("ParserContext preserves raw root overrides independently", () => {
 });
 
 test("setVariable converts fontsize once and resets converted zero", () => {
-    const context = new ParserContext(parseGrammar(""));
+    const context = new EvalContext(parseGrammar(""));
     for (const [px, em, expected] of [
         [0, 2, DEFAULT_FONT_SIZE * 2], [0, 2, DEFAULT_FONT_SIZE * 4], [18, 0, 18], [0, 0, DEFAULT_FONT_SIZE],
     ]) {
         context.setVariable("fontsize", { px, em });
         strictEqual(context.variables.fontsize, expected);
     }
-    const zero = new ParserContext(parseGrammar(""), { fontsize: 0 });
+    const zero = new EvalContext(parseGrammar(""), { fontsize: 0 });
     zero.setVariable("fontsize", { px: 0, em: 2 });
     strictEqual(zero.variables.fontsize, DEFAULT_FONT_SIZE);
 });

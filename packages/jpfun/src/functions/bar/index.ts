@@ -1,4 +1,4 @@
-import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import { type LengthValue, type ASTNodeBase, type FunctionArgs, type SourceSpan, type EvalContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_ANCHOR, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
@@ -59,7 +59,7 @@ export class BarNode extends ASTFunctionNode {
     type: number;
     size: number;
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [type, size] = this.getArgValue(args, ctx) as [number, LengthValue];
         this.type = type;

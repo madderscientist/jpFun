@@ -1,7 +1,7 @@
 import { argValues, type BuiltinFunction, type Callable, type FunctionArgDef, type Value } from "../ASTtypes.js";
 import { Diagnostic } from "../../diagnostic.js";
 import { evalExpr, IDENT_RE } from "../../parser/evalExpr.js";
-import { ParserContext } from "../../parser/parserContext.js";
+import { EvalContext } from "../../parser/evalContext.js";
 
 export const FunFunction: BuiltinFunction = {
     def: {
@@ -33,7 +33,7 @@ C D E @oct({C D E}) @oct({C D E}, -1)
             const r = nameSpan ?? valueSpan;
             const id = keyword ?? (expr && evalExpr(ctx, expr));
             const name = typeof id === "string" ? id.toLowerCase() : "";
-            if (!IDENT_RE.test(name) || ctx.functions.has(name) || Object.hasOwn(ParserContext.systemVariables, name)
+            if (!IDENT_RE.test(name) || ctx.functions.has(name) || Object.hasOwn(EvalContext.systemVariables, name)
                 || args.some(arg => arg.name === name)) throw Diagnostic.error.FunParam(name, r);
             // 命名参数是带默认值的形参，默认值在定义时求值
             if (nameSpan && !expr) throw Diagnostic.error.ExprIncomplete(valueSpan);

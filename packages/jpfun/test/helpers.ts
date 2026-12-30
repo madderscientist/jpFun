@@ -12,7 +12,7 @@ import {
 } from "../src/layout/types.js";
 import { LoweringContext } from "../src/lowering/loweringContext.js";
 import type { LoweringResult } from "../src/lowering/types.js";
-import { ParserContext } from "../src/parser/parserContext.js";
+import { EvalContext } from "../src/parser/evalContext.js";
 import { compileScore, lowerScore, parseGrammar, type CompileScoreOptions } from "../src/pipeline.js";
 import { compilePlayback } from "../src/playback/compile.js";
 import { performanceTimeToBpm } from "../src/playback/time.js";
@@ -55,7 +55,7 @@ export function expectDiagnostics(source: string, ...codes: string[]) {
 
 export function parsedContext(source: string) {
     const grammar = parseGrammar(source);
-    const ctx = new ParserContext(grammar);
+    const ctx = new EvalContext(grammar);
     ctx.makeNodes(grammar.nodes);
     return ctx;
 }

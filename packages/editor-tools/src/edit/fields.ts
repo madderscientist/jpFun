@@ -1,5 +1,5 @@
 import {
-    ParserContext, formatLength, isQuotedString, isSettableArg, parseLength, parseString,
+    EvalContext, formatLength, isQuotedString, isSettableArg, parseLength, parseString,
     primaryName, quoteSourceString, resolveArgDef,
     type CallArgumentInfo, type CallInfo, type FunctionArgDef, type FunctionDef, type SourceEdit,
 } from "jpfun";
@@ -185,7 +185,7 @@ export function setFieldInput(field: FunctionField, input: string) {
 
 /** 设置面板的选项来自系统变量和可设置的具名参数 */
 export function settingFields(definitions = functionDefinitions) {
-    const options = new Map<string, FunctionArgDef>(Object.entries(ParserContext.systemVariables));
+    const options = new Map<string, FunctionArgDef>(Object.entries(EvalContext.systemVariables));
     for (const def of new Set(definitions.values())) {
         for (const arg of def.args) {
             if (isSettableArg(arg)) options.set(`${primaryName(def)}.${arg.name}`, arg);

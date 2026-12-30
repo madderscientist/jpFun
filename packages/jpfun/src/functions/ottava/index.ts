@@ -10,7 +10,7 @@ import type { Painter, TextStyle } from "../../render/types.js";
 import { nextIndex } from "../../playback/timeline.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
-    type ParserContext, type SourceSpan,
+    type EvalContext, type SourceSpan,
 } from "../ASTtypes.js";
 import type { TemporalNodeBase } from "../temporal.js";
 
@@ -50,7 +50,7 @@ export class OttavaNode extends ASTFunctionNode {
     readonly size: number;
     readonly font: string;
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         [this.from, this.to, this.shift] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode, number];
         if (!Number.isSafeInteger(this.shift) || this.shift === 0 || !Number.isSafeInteger(this.shift * 12)) {

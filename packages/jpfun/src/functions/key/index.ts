@@ -1,5 +1,5 @@
 import { DEFAULT_TONALITY, MERGE_KEY_TONALITY, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
-import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type EvalContext, type SourceSpan } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "../note/noteName.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
@@ -61,7 +61,7 @@ export class KeyNode extends ASTFunctionNode {
     readonly displayName: string;
     readonly displayAcc: string;
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [tonality, size] = this.getArgValue(args, ctx) as [string, LengthValue];
         this.font = ctx.variables.numberfont;

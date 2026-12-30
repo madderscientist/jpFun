@@ -2,7 +2,7 @@ import {
     ASTFunctionNode,
     ASTLabelNode,
     IDENT_RE,
-    ParserContext,
+    EvalContext,
     defaultFunctions,
     formatLength,
     isSettableArg,
@@ -36,7 +36,7 @@ export const functionDefinitions = definitionsFor(defaultFunctions);
 
 /** 把 core 的系统变量表包装成 `FunctionArgDef`，使 `@set` 的内置选项能直接复用 `argumentDoc` 和参数补全 */
 const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = new Map(
-    Object.entries(ParserContext.systemVariables).map(([name, variable]) => [name, {
+    Object.entries(EvalContext.systemVariables).map(([name, variable]) => [name, {
         name,
         namedOnly: true,
         ...variable,

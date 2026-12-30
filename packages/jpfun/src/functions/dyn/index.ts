@@ -15,7 +15,7 @@ import {
     type ASTNodeBase,
     type FunctionArgs,
     type LengthValue,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 
@@ -172,7 +172,7 @@ export class DynNode extends ASTFunctionNode {
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [from, to, dv, side, left, right] = this.getArgValue(args, ctx) as [
             ASTFunctionNode, ASTFunctionNode, number, string, LengthValue, LengthValue,

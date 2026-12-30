@@ -1,7 +1,7 @@
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { MERGE_KEY_TEMPO, sizeOf, TemporalNodeBase } from "../temporal.js";
 import type { PlaybackState } from "../../playback/types.js";
-import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type EvalContext, type SourceSpan } from "../ASTtypes.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
 import type { Painter, TextStyle } from "../../render/types.js";
 import { prepareQuarterNote, type PreparedQuarterNote } from "./glyph.js";
@@ -35,7 +35,7 @@ export class TempoNode extends ASTFunctionNode {
     size: number;
     readonly font: string;
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [bpm, size] = this.getArgValue(args, ctx) as [number, LengthValue];
         if (!Number.isFinite(bpm) || bpm <= 0) ctx.diagnostics.push(new WarningDiagnostic(

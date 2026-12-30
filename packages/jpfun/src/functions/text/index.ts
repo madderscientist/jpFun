@@ -1,4 +1,4 @@
-import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type ParserContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
+import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type EvalContext, type SourceSpan, type LengthValue } from "../ASTtypes.js";
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { GrammarParser } from "../../parser/grammar.js";
@@ -74,7 +74,7 @@ export class TextNode extends ASTFunctionNode {
     readonly lineHeight: number;
     align: TextAlign;
     readonly font: string;
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [text, size, lineHeight, align, font] = this.getArgValue(args, ctx) as [string, LengthValue, number, TextAlign, string | null];
         this.font = font || ctx.variables.font;

@@ -8,7 +8,7 @@ import type { PlaybackEmitter } from "../../playback/types.js";
 import type { GlyphMetrics, Painter, TextStyle } from "../../render/types.js";
 import {
     ASTFunctionNode, ASTNodeBase, type ASTFunctionClass, type FunctionDef, type FunctionArgs,
-    type LengthValue, type ParserContext, type SourceSpan,
+    type LengthValue, type EvalContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { MERGE_KEY_ANCHOR, MERGE_KEY_INSERTION, noteMembers, sizeOf, TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
 
@@ -49,7 +49,7 @@ export class RestNode extends ASTFunctionNode {
     readonly font: string;
     readonly weight: number;
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [count, width, size] = this.getArgValue(args, ctx) as [number, LengthValue, LengthValue];
         if (!Number.isSafeInteger(count) || count <= 0 || count > 0xffffffff) {

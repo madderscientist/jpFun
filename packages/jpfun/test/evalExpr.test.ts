@@ -2,7 +2,7 @@ import { test } from "node:test";
 import { deepStrictEqual, strictEqual, throws } from "node:assert/strict";
 
 import { parseGrammar } from "../src/pipeline.js";
-import { ParserContext } from "../src/parser/parserContext.js";
+import { EvalContext } from "../src/parser/evalContext.js";
 import { evalExpr, readExpr } from "../src/parser/evalExpr.js";
 import { GrammarParser } from "../src/parser/grammar.js";
 import type { BuiltinFunction } from "../src/functions/ASTtypes.js";
@@ -19,7 +19,7 @@ function read(source: string, start = 0, end = source.length) {
     return readExpr(new GrammarParser(source, [count]), start, end);
 }
 
-function ev(source: string, ctx = new ParserContext(grammar, variables)) {
+function ev(source: string, ctx = new EvalContext(grammar, variables)) {
     return evalExpr(ctx, read(source).expr);
 }
 
@@ -37,7 +37,7 @@ test("变量、符号别名和动态调用", () => {
     fails("@--1", "E_OPERAND_TYPE"); // @- 是函数，不能减 1
     throws(() => new GrammarParser("", [{ ...count, def: { ...count.def!, name: ["f", "--"] } }]), /Invalid function name/);
     // 同一棵语法树求值两次，目标随变量变化
-    const ctx = new ParserContext(grammar, { g: count });
+    const ctx = new EvalContext(grammar, { g: count });
     const { expr } = read("@g(1)");
     strictEqual(evalExpr(ctx, expr), 1);
     ctx.variables.g = { evaluate: () => 2 };
@@ -55,7 +55,7 @@ test("字面量与指数符号的边界", () => {
 
 test("字符串中非法的 \\u 记警告并保留原文", () => {
     const source = '"a\\u12" + 1';
-    const ctx = new ParserContext(grammar);
+    const ctx = new EvalContext(grammar);
     strictEqual(ev(source, ctx), "a\\u121");
     deepStrictEqual(ctx.diagnostics.map(d => [d.code, source.slice(d.span.start, d.span.end)]), [["W_STRING_INVALID_UNICODE_ESCAPE", "\\u12"]]);
 });
@@ -96,7 +96,7 @@ test("+ 的任一侧是文字时拼接", () => {
 });
 
 test("只读指定区间，停在实参末尾", () => {
-    const ctx = new ParserContext(grammar, variables);
+    const ctx = new EvalContext(grammar, variables);
     strictEqual(evalExpr(ctx, read("x@n(1)", 1, 3).expr), 2);
     expectDiagnostic(() => evalExpr(ctx, read("x@n(1)", 1, 5).expr), "E_UNTERMINATED_CALL");
     const partial = read("1==2", 0, 2).expr;

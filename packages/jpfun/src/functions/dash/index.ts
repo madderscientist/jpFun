@@ -1,4 +1,4 @@
-import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
+import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type EvalContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
 import { MERGE_KEY_DEFAULT, sizeOf, TemporalNodeBase, type NoteSource } from "../temporal.js";
@@ -42,7 +42,7 @@ export class DashNode extends ASTFunctionNode {
     readonly font: string;
     readonly weight: number;
 
-    constructor(span: SourceSpan, _args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, _args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         this.size = ctx.variables.fontsize;
         this.font = ctx.variables.numberfont;

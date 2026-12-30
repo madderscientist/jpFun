@@ -9,7 +9,7 @@ import { noteTarget, type NoteTarget } from "../../playback/event.js";
 import type { Painter, PathCommand } from "../../render/types.js";
 import {
     ASTFunctionNode, type ASTFunctionClass, type FunctionDef, type ASTNodeBase, type FunctionArgs,
-    type ParserContext, type SourceSpan,
+    type EvalContext, type SourceSpan,
 } from "../ASTtypes.js";
 import { sizeOf, type TemporalNodeBase } from "../temporal.js";
 
@@ -55,7 +55,7 @@ export class GlissNode extends ASTFunctionNode {
     readonly from: ASTFunctionNode;
     readonly to: ASTFunctionNode;
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         [this.from, this.to] = this.getArgValue(args, ctx) as [ASTFunctionNode, ASTFunctionNode];
     }

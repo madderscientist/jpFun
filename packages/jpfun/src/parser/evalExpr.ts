@@ -2,7 +2,7 @@
 import { Diagnostic, ErrorDiagnostic, isStackOverflow } from "../diagnostic.js";
 import type { CallInfo, GrammarBraceNode, GrammarCallNode, GrammarCallNodeRaw, GrammarItem, GrammarNodeBase } from "./grammarType.js";
 import type { LengthValue, SourceSpan } from "./types.js";
-import type { ParserContext } from "./parserContext.js";
+import type { EvalContext } from "./evalContext.js";
 import { ASTFunctionNode, resolveSetting, type ASTNodeBase, type paramType } from "../functions/ASTtypes.js";
 import type { GrammarParser } from "./grammar.js";
 import { formatLength, parseLength } from "./parse-utils/length-utils.js";
@@ -10,7 +10,7 @@ import { decodeString, findClosingQuote } from "./parse-utils/string-utils.js";
 
 /** 可调用值：内置函数（BuiltinFunction）与 `@fun` 定义的用户函数共用同一求值协议 */
 export interface Callable {
-    evaluate(ctx: ParserContext, call: GrammarCallNodeRaw): Value;
+    evaluate(ctx: EvalContext, call: GrammarCallNodeRaw): Value;
     /** `@fun(...)` 的原文区间，供 `@set` 序列化 */
     span?: SourceSpan;
 }
@@ -219,13 +219,13 @@ export function readExpr(parser: GrammarParser, start: number, end = parser.limi
 }
 
 /** 检查本表达式的结构和字面量，只有真正进入实参时才提交它的诊断 */
-export function evalExpr(ctx: ParserContext, expr: Expr): Value {
+export function evalExpr(ctx: EvalContext, expr: Expr): Value {
     if (expr.diagnostics) ctx.report(expr.diagnostics);
     return evaluate(ctx, expr);
 }
 
 /** 在当前作用域求值，短路分支不查名字、不调用函数、不做类型检查 */
-function evaluate(ctx: ParserContext, expr: Expr): Value {
+function evaluate(ctx: EvalContext, expr: Expr): Value {
     const { span } = expr;
     switch (expr.kind) {
         case "literal": return expr.value;
@@ -264,7 +264,7 @@ function evaluate(ctx: ParserContext, expr: Expr): Value {
 const TEXT_TYPES = ["string", "number", "boolean", "length"];
 
 /** 二元运算，每行一条类型规则；长度加减与数乘按 px/em 分量独立运算，比较与相除按当前字号换算 */
-function operate(op: string, a: any, b: any, span: SourceSpan, ctx: ParserContext): any {
+function operate(op: string, a: any, b: any, span: SourceSpan, ctx: EvalContext): any {
     const ta = typeOf(a), tb = typeOf(b), f = OPS[op].run;
     const logic = op === "&&" || op === "||", equal = op === "==" || op === "!=";
     // 数值结果须是有限数（排除除以零、溢出），布尔结果原样返回
@@ -293,7 +293,7 @@ function toText(value: any): string {
 }
 
 /** `@名字` 读到的值：自定义变量、系统选项，或 `函数.参数` 当前的默认值；读不到为 undefined */
-function getVariable(ctx: ParserContext, name: string): any {
+function getVariable(ctx: EvalContext, name: string): any {
     name = name.toLowerCase();
     const setting = resolveSetting(ctx.functions, name);
     if (setting) name = setting[0];
@@ -303,7 +303,7 @@ function getVariable(ctx: ParserContext, name: string): any {
 }
 
 /** 对实参求值并检查目标类型，any 接受所有表达式值 */
-export function evalArg(ctx: ParserContext, expr: Expr, type: paramType, required: boolean): Value | null {
+export function evalArg(ctx: EvalContext, expr: Expr, type: paramType, required: boolean): Value | null {
     const { span } = expr;
     let value: Value;
     try {
@@ -319,7 +319,7 @@ export function evalArg(ctx: ParserContext, expr: Expr, type: paramType, require
 }
 
 /** 未声明的命名参数逐个警告，多余的位置参数合并警告，返回最后一个已处理的下标 */
-export function warnExtraArg(ctx: ParserContext, { name, args }: CallInfo, index: number) {
+export function warnExtraArg(ctx: EvalContext, { name, args }: CallInfo, index: number) {
     const { nameSpan, span } = args[index];
     if (nameSpan) {
         const written = ctx.source.slice(nameSpan.start, nameSpan.end);
@@ -337,9 +337,9 @@ export function warnExtraArg(ctx: ParserContext, { name, args }: CallInfo, index
  * 统一调用分派：inScore 为 true 时在乐谱语境返回 AST 节点（命中节点函数直构造，其余求值后展开内容或忽略）；
  * 为 false 时在表达式语境返回 Value
  */
-export function invoke(ctx: ParserContext, call: GrammarCallNode, inScore: true): ASTNodeBase;
-export function invoke(ctx: ParserContext, call: GrammarCallNodeRaw, inScore: false): Value;
-export function invoke(ctx: ParserContext, node: GrammarCallNode, inScore: boolean): any {
+export function invoke(ctx: EvalContext, call: GrammarCallNode, inScore: true): ASTNodeBase;
+export function invoke(ctx: EvalContext, call: GrammarCallNodeRaw, inScore: false): Value;
+export function invoke(ctx: EvalContext, node: GrammarCallNode, inScore: boolean): any {
     // 语法糖已按节点函数的约定组好参数，缺少对应的 parse 属于注册错误
     if (node.typed) {
         const name = node.name.toLowerCase();

@@ -12,7 +12,7 @@ import {
     type ASTFunctionClass, type FunctionDef,
     type ASTNodeBase,
     type FunctionArgs,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 import { sizeOf, TemporalNodeBase, type NoteSource, type TimeState } from "../temporal.js";
@@ -58,7 +58,7 @@ export class ArpeggioNode extends ASTFunctionNode {
     override get children() { return [this.content]; }
     override timeFlowModel() { return null; }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         const [content, direction] = this.getArgValue(args, ctx) as [ASTNodeBase, string];
         let normalized: "" | "up" | "down" = "";

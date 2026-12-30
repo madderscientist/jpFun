@@ -2,7 +2,7 @@ import { type ASTNodeBase, type BuiltinFunction, type FunctionArgs, type SourceS
 import { WarningDiagnostic } from "../../diagnostic.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { formatLength } from "../../parser/parse-utils/length-utils.js";
-import { ParserContext } from "../../parser/parserContext.js";
+import { EvalContext } from "../../parser/evalContext.js";
 import { IDENT_RE, evalArg, isContentValue } from "../../parser/evalExpr.js";
 import type { GrammarArgument } from "../../parser/grammarType.js";
 
@@ -28,12 +28,12 @@ export class SetNode extends ASTFunctionNode {
     /** 静态设置按声明读取，自定义变量按表达式读取 */
     static rawArgSyntax(key: string | number, functions: ReadonlyMap<string, BuiltinFunction>): paramType {
         if (typeof key !== "string") return "any";
-        if (Object.hasOwn(ParserContext.systemVariables, key)) return ParserContext.systemVariables[key].type;
+        if (Object.hasOwn(EvalContext.systemVariables, key)) return EvalContext.systemVariables[key].type;
         return resolveSetting(functions, key)?.[1].type ?? "any";
     }
 
     /** 返回规范名和声明类型。自定义变量没有声明，不能用空右值恢复默认 */
-    private static resolveTarget(ctx: ParserContext, key: string, nameSpan: SourceSpan): [string, paramType?] | null {
+    private static resolveTarget(ctx: EvalContext, key: string, nameSpan: SourceSpan): [string, paramType?] | null {
         const dot = key.lastIndexOf(".");
         if (dot < 0 && ctx.functions.has(key)) {
             ctx.diagnostics.push(new WarningDiagnostic(
@@ -44,7 +44,7 @@ export class SetNode extends ASTFunctionNode {
             )); return null;
         }
         if (dot < 0) {
-            if (Object.hasOwn(ParserContext.systemVariables, key)) return [key, ParserContext.systemVariables[key].type];
+            if (Object.hasOwn(EvalContext.systemVariables, key)) return [key, EvalContext.systemVariables[key].type];
             if (IDENT_RE.test(key)) return [key];
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_SET_INVALID_NAME",
@@ -71,7 +71,7 @@ export class SetNode extends ASTFunctionNode {
     /** AST 只保留设置值与序列化所需的源码位置，函数闭包和乐谱子树留在求值环境中 */
     readonly args = new Map<string, ReturnType<typeof storedValue>>();
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         for (const [key, value] of args) {
             const { info: arg, expr } = value as GrammarArgument;

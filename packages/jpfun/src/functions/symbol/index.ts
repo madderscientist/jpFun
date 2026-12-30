@@ -15,7 +15,7 @@ import {
     type ASTNodeBase,
     type FunctionArgs,
     type LengthValue,
-    type ParserContext,
+    type EvalContext,
     type SourceSpan,
 } from "../ASTtypes.js";
 import { ornament } from "./ornament.js";
@@ -188,7 +188,7 @@ export class SymbolNode extends ASTFunctionNode {
     readonly size: number;
     readonly definition?: SymbolDefinition;
 
-    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(sourceSpan: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(sourceSpan, parent);
         const [name, size] = this.getArgValue(args, ctx) as [string, LengthValue];
         this.size = this.positiveLength(ctx, size);

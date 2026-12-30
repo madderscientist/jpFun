@@ -7,7 +7,7 @@ import type { MeasureFn, Track } from "../../lowering/track.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
-import { ParserContext } from "../../parser/parserContext.js";
+import { EvalContext } from "../../parser/evalContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, PathCommand, PathTransform } from "../../render/types.js";
 import {
@@ -174,7 +174,7 @@ N(女低): 1 2 3
     }
 
     /** `V|:`、`V{name}:`、`V[name]:` 的关系去糖；向后连续收集 V 声明及其 N/L 行 */
-    static deSugarGroup(ctx: ParserContext, nodes: readonly GrammarItem[], at: number) {
+    static deSugarGroup(ctx: EvalContext, nodes: readonly GrammarItem[], at: number) {
         const first = nodes[at] as GrammarSugarNode;
 
         let previousIndex = ctx.nodes.length - 1;
@@ -202,7 +202,7 @@ N(女低): 1 2 3
             if (typeof newline === "number" && ctx.source[newline] === "\n") cursor++;
 
             // 每段单独解析 N/L，防止歌词越过 V 声明附着到上一段
-            const section = new ParserContext(ctx);
+            const section = new EvalContext(ctx);
             const from = members.length + 1;
             while (cursor < nodes.length) {
                 const node = nodes[cursor];
@@ -290,7 +290,7 @@ N(女低): 1 2 3
         return [];
     }
 
-    constructor(span: SourceSpan, args: FunctionArgs, ctx: ParserContext, parent: ASTNodeBase | null = null) {
+    constructor(span: SourceSpan, args: FunctionArgs, ctx: EvalContext, parent: ASTNodeBase | null = null) {
         super(span, parent);
         this.voices = [];
         this.size = ctx.variables.fontsize;
