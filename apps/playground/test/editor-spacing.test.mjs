@@ -6,18 +6,22 @@ import { compileScore } from "jpfun";
 import { reflowLineBreaks } from "@jpfun/editor-tools/edit";
 import { checkReflow } from "../../../packages/editor-tools/test/reflow-helpers.mjs";
 import { PLAYGROUND_EXAMPLE } from "../example.ts";
-import { insertFormattedNewline, jpFunLanguage } from "../jpfun-language.ts";
-import { applySourceEdits } from "../editor.ts";
+import { insertFormattedNewline, jpFunLanguage, sourceField } from "../jpfun-language.ts";
+import { sourceEditTransaction } from "../editor.ts";
 
 test("source edits form one isolated undo step and map multiple selections", () => {
     const editor = editorFor("1 3", [1, 3]);
     editor.dispatch(editor.state.update({ changes: { from: 3, insert: " 7" }, userEvent: "input.type" }));
     const original = editor.state.doc.toString();
-    assert.equal(applySourceEdits(editor, original, [
+    const transaction = sourceEditTransaction(editor, original, [
         { span: { start: 0, end: 1 }, text: "C4" },
         { span: { start: 2, end: 3 }, text: "E4" },
         { span: { start: 4, end: 5 }, text: "B4" },
-    ]), true);
+    ]);
+    const { grammar, syntax } = transaction.state.field(sourceField);
+    assert.equal(compileScore(grammar).callsByStart, syntax.callsByStart);
+    assert.equal(editor.state.doc.toString(), original);
+    editor.dispatch(transaction);
     assert.equal(editor.state.doc.toString(), "C4 E4 B4");
     assert.deepEqual(editor.state.selection.ranges.map(range => range.head), [2, 5]);
     editor.dispatch(editor.state.update({ changes: { from: 8, insert: " " }, userEvent: "input.type" }));
@@ -29,11 +33,11 @@ test("source edits form one isolated undo step and map multiple selections", () 
 test("source edits refuse stale documents, composition and empty changes", () => {
     const editor = editorFor("1");
     const edits = [{ span: { start: 0, end: 1 }, text: "#1" }];
-    assert.equal(applySourceEdits(editor, "2", edits), false);
+    assert.equal(sourceEditTransaction(editor, "2", edits), undefined);
     editor.composing = true;
-    assert.equal(applySourceEdits(editor, "1", edits), false);
+    assert.equal(sourceEditTransaction(editor, "1", edits), undefined);
     editor.composing = false;
-    assert.equal(applySourceEdits(editor, "1", []), false);
+    assert.equal(sourceEditTransaction(editor, "1", []), undefined);
     assert.equal(editor.state.doc.toString(), "1");
     assert.equal(undo(editor), false);
 });
@@ -131,7 +135,7 @@ test("line-break reflow on PLAYGROUND_EXAMPLE preserves playback and forms one u
     const before = compileScore(original);
     const edits = reflowLineBreaks(original, before);
     assert.ok(edits.length > 0);
-    assert.equal(applySourceEdits(editor, original, edits), true);
+    editor.dispatch(sourceEditTransaction(editor, original, edits));
 
     const reflowed = editor.state.doc.toString();
     const after = checkReflow(before, reflowed);

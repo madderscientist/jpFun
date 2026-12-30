@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-    compilePlayback, compileScore, getLayoutBounds, NoteNode, paintLayout, RecordingPainter, VoiceNameTemporal,
+    CompilationError, compilePlayback, compileScore, getLayoutBounds, NoteNode, paintLayout, RecordingPainter, VoiceNameTemporal,
     type DocumentLayoutResult, type LayoutAttachment, type LayoutHost, type LayoutRegion, type LoweringResult,
 } from "jpfun";
 
@@ -554,7 +554,8 @@ test("同一谱表上不同声部的框与休止互相避让；零宽增时线�
         const mark = firstRegions(layout, "ottava")[0];
         ok(mark.x >= frame.x - 1e-6 && mark.x + mark.w <= frame.x + frame.w + 1e-6, `${shift}: ${mark.x} ${frame.x}`);
     }
-    throws(() => compile("1 @box({-@d @ottava(d,d,2)},width=13.5px,stroke=0px) 3"), { code: "E_BOX_WIDTH_TOO_SMALL" });
+    throws(() => compile("1 @box({-@d @ottava(d,d,2)},width=13.5px,stroke=0px) 3"),
+        error => error instanceof CompilationError && error.cause.code === "E_BOX_WIDTH_TOO_SMALL");
 });
 
 test("同一行的几个声部为跨列括线让位时写在对面余量最小的槽上，锚距只撑到括线所需", () => {

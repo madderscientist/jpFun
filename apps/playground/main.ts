@@ -1,5 +1,8 @@
+import { redo, undo } from "@codemirror/commands";
+import type { EditorState, Transaction } from "@codemirror/state";
 import {
     CanvasTextMeasurer,
+    CompilationError,
     Diagnostic,
     ErrorDiagnostic,
     compilePlayback,
@@ -16,8 +19,8 @@ import {
     loadDraftSource,
 } from "./document.js";
 import { PLAYGROUND_EXAMPLE } from "./example.js";
-import { applySourceEdits, createSourceEditor, redoSourceEdit, revealSourcePosition, undoSourceEdit } from "./editor.js";
-import { publishSemanticAst, sourceSyntax } from "./jpfun-language.js";
+import { createSourceEditor, revealSourcePosition, sourceEditTransaction } from "./editor.js";
+import { publishSemanticAst, sourceField } from "./jpfun-language.js";
 import { pitchChange, type PitchOperation } from "./pitch.js";
 import { createDropdown, readStoredValue, requiredElement, storeValue } from "./platform.js";
 import {
@@ -30,7 +33,7 @@ import { createWorkspaceController, type LeftTab } from "./workspace.js";
 import { createPlaybackController, type PlaybackController } from "./playback.js";
 import { createVisualEditController, type VisualEditController } from "./visual/controller.js";
 import {
-    applySourceEditsToText, createScoreEditor, editorFunctions, reflowLineBreaks,
+    createScoreEditor, editorFunctions, reflowLineBreaks,
     type ScoreChange, type ScoreEditResult, type ScoreEditor,
 } from "@jpfun/editor-tools/edit";
 
@@ -77,7 +80,7 @@ let playback: PlaybackController | undefined;
 let visualEdit: VisualEditController | undefined;
 let latest: ScoreEditor | null = null;
 let playbackSource: string | null = null;
-let playbackDiagnostics: Diagnostic[] = [];
+let playbackDiagnostics: readonly Diagnostic[] = [];
 // 排版必须按最终绘制的字体测量，否则字形宽度会与盒子对不上
 const textMeasurer = new CanvasTextMeasurer(document.createElement("canvas").getContext("2d")!);
 const equalMeasure = requiredElement<HTMLInputElement>("#equalMeasure");
@@ -276,8 +279,8 @@ visualEdit = createVisualEditController({
     ensureCompiled,
     compileOptions,
     applyEdits: commitCheckedEdits,
-    onUndo: () => writeAndRender(() => undoSourceEdit(editor)),
-    onRedo: () => writeAndRender(() => redoSourceEdit(editor)),
+    onUndo: () => !editor.composing && undo({ state: editor.state, dispatch: writeAndRender }),
+    onRedo: () => !editor.composing && redo({ state: editor.state, dispatch: writeAndRender }),
     onHighlightsChanged(highlights, reveal) {
         preview.showVisualHighlights(highlights, reveal);
     },
@@ -289,7 +292,7 @@ visualEdit = createVisualEditController({
 });
 
 function source(): string {
-    return editor.state.doc.toString();
+    return editor.state.field(sourceField).syntax.rawSource;
 }
 
 function currentFileName(): string {
@@ -308,7 +311,8 @@ function showStatusError(message: string, detail: unknown) {
 
 /** 带 span 的诊断走正常列表才能点击跳转，其余错误作为带标签的首行显示 */
 function renderFailure(base: readonly Diagnostic[], error: unknown, label: string) {
-    if (error instanceof Diagnostic) diagnostics.render(base.includes(error) ? base : [...base, error]);
+    const cause = error instanceof CompilationError ? error.cause : error;
+    if (cause instanceof Diagnostic) diagnostics.render(base.includes(cause) ? base : [...base, cause]);
     else diagnostics.render(base, { label, message: String(error) });
 }
 
@@ -321,7 +325,7 @@ function showError(error: unknown) {
     playback?.setError("请先修复排版错误");
     preview.showError(text);
     publishSemanticAst(editor, null);
-    renderFailure(error instanceof Diagnostic ? error.diagnostics : [], error, "排版中断");
+    renderFailure(error instanceof CompilationError ? error.diagnostics : [], error, "排版中断");
     showStatusError("排版失败", text);
     layoutStats.textContent = "布局 0 个对象";
     workspace.showResult("problems");
@@ -336,20 +340,18 @@ function updateDocumentStatus() {
     statusMessage.title = "";
 }
 
-type CompiledDocument = Pick<ScoreEditor, "source" | "compiled"> & { index?: ScoreEditor["index"] };
-
-function compilePlaybackPlan({ source, compiled }: CompiledDocument) {
+function compilePlaybackPlan({ source, compiled }: ScoreEditor) {
     playbackSource = source;
     playbackDiagnostics = [];
     try {
         const plan = compilePlayback(compiled.lowering);
-        playbackDiagnostics = [...plan.diagnostics];
+        playbackDiagnostics = plan.diagnostics;
         playback?.setPlan(plan);
         return true;
     } catch (error) {
-        const hasDiagnostic = error instanceof Diagnostic;
-        if (hasDiagnostic) playbackDiagnostics = [...error.diagnostics];
-        playback?.setError(`播放编译失败：${String(error)}`, hasDiagnostic);
+        if (error instanceof CompilationError) playbackDiagnostics = error.diagnostics;
+        else if (error instanceof Diagnostic) playbackDiagnostics = [error];
+        playback?.setError(`播放编译失败：${String(error)}`, playbackDiagnostics.length > 0);
         return false;
     } finally {
         updateDocumentStatus();
@@ -364,44 +366,45 @@ function ensurePlaybackPlan() {
 }
 
 function ensureCompiled() {
-    window.clearTimeout(renderTimer);
     if (!latest || latest.source !== source()) compileAndRender();
     return latest;
 }
 
-/** 先编译候选源码拦截错误，再写入编辑器，并直接复用这次编译结果渲染 */
-function commitCheckedEdits(original: string, change: readonly SourceEdit[] | ScoreChange, next?: ScoreEditResult["next"]): boolean {
-    const { edits, mapSpan } = "edits" in change ? change : { edits: change };
-    if (!edits.length) return false;
-    const candidate = applySourceEditsToText(original, edits);
-    const checked = next ?? { compiled: compileScore(candidate, compileOptions) };
-    const error = checked.compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
-    if (error) throw error;
-    return writeAndRender(() => applySourceEdits(editor, original, edits, mapSpan), { source: candidate, ...checked });
+function compileDocument(state: EditorState, next?: ScoreEditResult["next"]) {
+    const { syntax, grammar } = state.field(sourceField);
+    const source = syntax.rawSource;
+    const result = next?.compiled.rawSource === source ? next : { compiled: compileScore(grammar ?? source, compileOptions) };
+    return createScoreEditor(source, { ...compileOptions, syntax, ...result });
 }
 
-/** 同步写入编辑器后立即重编译；诊断与状态栏由 compileAndRender 统一刷新，无需先清空再排队防抖渲染 */
-function writeAndRender(write: () => boolean, checked?: CompiledDocument): boolean {
-    renderingImmediately = true;
-    let written: boolean;
-    try {
-        written = write();
-    } finally {
-        renderingImmediately = false;
-    }
-    if (!written) return false;
-    window.clearTimeout(renderTimer);
-    compileAndRender(checked);
+/** 用事务内已解析的新文档试编译，通过才提交同一笔修改 */
+function commitCheckedEdits(original: string, change: readonly SourceEdit[] | ScoreChange, next?: ScoreEditResult["next"]): boolean {
+    const transaction = sourceEditTransaction(editor, original, change);
+    if (!transaction) return false;
+    const checked = compileDocument(transaction.state, next);
+    const error = checked.compiled.diagnostics.find(item => item instanceof ErrorDiagnostic);
+    if (error) throw error;
+    writeAndRender(transaction, checked);
     return true;
 }
 
-function compileAndRender(checked?: CompiledDocument) {
-    const startedAt = performance.now();
-    const sourceText = source();
+/** 提交修改或撤销、重做后立即刷新，跳过防抖排版 */
+function writeAndRender(transaction: Transaction, checked?: ScoreEditor) {
+    renderingImmediately = true;
     try {
-        const options = { ...compileOptions, syntax: sourceSyntax(editor.state) };
-        const current = createScoreEditor(sourceText, checked?.source === sourceText ? { ...options, ...checked } : options);
-        const { compiled } = current;
+        editor.dispatch(transaction);
+    } finally {
+        renderingImmediately = false;
+    }
+    compileAndRender(checked);
+}
+
+function compileAndRender(checked?: ScoreEditor) {
+    window.clearTimeout(renderTimer);
+    const startedAt = performance.now();
+    try {
+        const current = checked ?? compileDocument(editor.state);
+        const { source: sourceText, compiled } = current;
         latest = current;
         if (playbackSource !== sourceText) {
             playbackDiagnostics = [];
@@ -438,7 +441,6 @@ async function relayout() {
         showError(error);
         return;
     }
-    window.clearTimeout(renderTimer);
     compileAndRender();
 }
 

@@ -1,5 +1,5 @@
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type Completion, completionKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
@@ -21,41 +21,31 @@ import {
 } from "@codemirror/view";
 import { type Diagnostic, ErrorDiagnostic, type SourceEdit } from "jpfun";
 import type { ScoreChange } from "@jpfun/editor-tools/edit";
-import { insertFormattedNewline, jpFunLanguage, labelJumped } from "./jpfun-language.js";
+import { insertFormattedNewline, jpFunLanguage, labelJumped, sourceField } from "./jpfun-language.js";
 
 export interface SourceRange {
     from: number;
     to: number;
 }
 
-/** 同一源码版本的局部修改一次提交，撤销与前后键入隔离 */
-export function applySourceEdits(
-    editor: EditorView, source: string, edits: readonly SourceEdit[], mapSpan?: ScoreChange["mapSpan"],
-): boolean {
-    if (editor.composing || editor.state.doc.toString() !== source || edits.length === 0) return false;
-    const changes = editor.state.changes(edits.map(({ span, text }) => ({ from: span.start, to: span.end, insert: text })));
-    const current = editor.state.selection;
+/** 构造一次可独立撤销的修改，供调用方在提交前检查新文档 */
+export function sourceEditTransaction({ state, composing }: EditorView, source: string, change: readonly SourceEdit[] | ScoreChange) {
+    const { edits, mapSpan } = "edits" in change ? change : { edits: change };
+    if (composing || !edits.length || state.field(sourceField).syntax.rawSource !== source) return;
+    const changes = state.changes(edits.map(({ span, text }) => ({ from: span.start, to: span.end, insert: text })));
+    const current = state.selection;
     // 保留原选区方向，局部选中的音名在改写后整枚选中，空光标沿用 CodeMirror 的映射
     const selection = mapSpan && EditorSelection.create(current.ranges.map(range => {
         if (range.empty) return range.map(changes);
         const { start, end } = mapSpan({ start: range.from, end: range.to });
         return range.anchor === range.from ? EditorSelection.range(start, end) : EditorSelection.range(end, start);
     }), current.mainIndex);
-    editor.dispatch(editor.state.update({
+    return state.update({
         changes,
         selection,
         annotations: isolateHistory.of("full"),
         userEvent: "input.transform",
-    }));
-    return true;
-}
-
-export function undoSourceEdit(editor: EditorView): boolean {
-    return !editor.composing && undo(editor);
-}
-
-export function redoSourceEdit(editor: EditorView): boolean {
-    return !editor.composing && redo(editor);
+    });
 }
 
 interface SourceEditorOptions {

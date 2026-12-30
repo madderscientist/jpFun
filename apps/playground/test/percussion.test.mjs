@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compileScore, compilePlayback, lowerScore, performanceTimeToSeconds } from "../../../packages/jpfun/src/index.ts";
+import { CompilationError, compileScore, compilePlayback, lowerScore, performanceTimeToSeconds } from "../../../packages/jpfun/src/index.ts";
 import { loadTinySynth, TinySynthPlayer } from "../tiny-synth.ts";
 import { createMidiBlob } from "../midi-export.ts";
 import { createPlaybackController } from "../playback.ts";
@@ -290,14 +290,15 @@ test("MIDI keeps sub-tick notes paired inside the exported duration", async () =
 
 test("MIDI export without a valid layout neither installs a playback plan nor clears its error", async context => {
     const source = "@page(height=36px,top=10px,bottom=10px) 1 2 3 4";
-    assert.throws(() => compileScore(source), error => error.code === "E_PAGE_OVERFLOW");
+    assert.throws(() => compileScore(source), error => error instanceof CompilationError && error.cause.code === "E_PAGE_OVERFLOW");
     const { controller, elements } = await controllerFor(context);
     controller.setError("请先修复排版错误");
     MidiTrackStub.exported.length = 0;
     await controller.downloadMidi(() => planOf(source));
     const events = MidiTrackStub.exported.flatMap(track => track.events);
     assert.deepEqual(noteOnPitches(events), [60, 62, 64, 65]);
-    await assert.rejects(controller.downloadMidi(() => planOf("@up({1 2},3)")), e => e.code === "E_UP_INVALID_CHILD");
+    await assert.rejects(controller.downloadMidi(() => planOf("@up({1 2},3)")),
+        error => error instanceof CompilationError && error.cause.code === "E_UP_INVALID_CHILD");
     assert.equal(controller.hasPlan, false);
     assert.equal(elements.get("#playbackToggle").disabled, true);
     assert.equal(elements.get("#playbackStatus").textContent, "请先修复排版错误");

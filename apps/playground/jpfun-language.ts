@@ -3,42 +3,49 @@ import MarkdownIt from "markdown-it";
 import { insertNewlineAndIndent } from "@codemirror/commands";
 import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type StateCommand } from "@codemirror/state";
 import { activateHover, closeHoverTooltips, Decoration, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type DecorationSet, type Tooltip } from "@codemirror/view";
-import { analyzeScoreSyntax, type ASTNodeBase, type SourceSpan, type SyntaxTokenKind } from "jpfun";
+import { analyzeScoreSyntax, parseGrammar, type ASTNodeBase, type Grammar, type SourceSpan, type SyntaxAnalysis, type SyntaxTokenKind } from "jpfun";
 import { editorFunctions, expandFunction } from "@jpfun/editor-tools/edit";
-import { argumentDoc, completionsAt, functionDefinitions as defByName, functionDoc, functionNodeAt, labelJumpAt as getLabelJump, labelSymbolAt, parameterCompletionEdit, parameterDocAt as getParameterDoc } from "@jpfun/editor-tools/language";
+import { argumentDoc, completionsAt, functionDefinitions as defByName, functionDoc, functionNodeAt, labelJumpAt as getLabelJump, labelSymbolAt, parameterCompletionEdit, parameterDocAt } from "@jpfun/editor-tools/language";
 
-const syntaxClasses: Record<SyntaxTokenKind, string> = {
-    comment: "cm-jpfun-comment",
-    string: "cm-jpfun-string",
-    function: "cm-jpfun-function",
-    variable: "cm-jpfun-label",
-    label: "cm-jpfun-label",
-    property: "cm-jpfun-property",
-    number: "cm-jpfun-number",
-    boolean: "cm-jpfun-boolean",
-    length: "cm-jpfun-number",
-    atom: "cm-jpfun-atom",
-    operator: "cm-jpfun-operator",
-    punctuation: "cm-jpfun-punctuation",
+const mark = (kind: SyntaxTokenKind) => Decoration.mark({ class: `cm-jpfun-${kind}` });
+const syntaxMarks: Partial<Record<SyntaxTokenKind, Decoration>> = {
+    variable: mark("label"),
+    length: mark("number"),
 };
 
 function analyze(state: EditorState) {
-    const analysis = analyzeScoreSyntax(state.doc.toString(), { functions: editorFunctions }).syntax;
+    const grammar = parseGrammar(state.doc.toString(), { functions: editorFunctions });
+    const { syntax } = analyzeScoreSyntax(grammar);
     const builder = new RangeSetBuilder<Decoration>();
-    for (const token of analysis.tokens) {
-        builder.add(token.span.start, token.span.end, Decoration.mark({ class: syntaxClasses[token.kind] }));
+    for (const { kind, span } of syntax.tokens) {
+        const decoration = syntaxMarks[kind] ??= mark(kind);
+        builder.add(span.start, span.end, decoration);
     }
-    return { analysis, decorations: builder.finish() };
+    return { syntax, grammar, ast: null, decorations: builder.finish() };
 }
 
-const syntaxField = StateField.define({
+const setSemanticAst = StateEffect.define<ASTNodeBase | null>();
+
+/** 高亮和防抖后的编译共用一次解析。收到 AST 后释放语法树，文档变化时两者一起失效 */
+export const sourceField = StateField.define<{
+    syntax: SyntaxAnalysis;
+    grammar?: Grammar;
+    ast: ASTNodeBase | null;
+    decorations: DecorationSet;
+}>({
     create: analyze,
-    update: (value, transaction) => transaction.docChanged ? analyze(transaction.state) : value,
+    update(value, transaction) {
+        if (transaction.docChanged) return analyze(transaction.state);
+        for (const effect of transaction.effects) {
+            if (effect.is(setSemanticAst)) return { ...value, grammar: undefined, ast: effect.value };
+        }
+        return value;
+    },
     provide: field => EditorView.decorations.from(field, value => value.decorations),
 });
 
-export function sourceSyntax(state: EditorState) {
-    return state.field(syntaxField).analysis;
+export function publishSemanticAst(view: EditorView, ast: ASTNodeBase | null) {
+    view.dispatch({ effects: setSemanticAst.of(ast) });
 }
 
 export const insertFormattedNewline: StateCommand = ({ state, dispatch }) => insertNewlineAndIndent({
@@ -46,7 +53,7 @@ export const insertFormattedNewline: StateCommand = ({ state, dispatch }) => ins
     dispatch(transaction) {
         const next = transaction.state;
         const lines = new Set(next.selection.ranges.map(range => next.doc.lineAt(range.head).number - 1));
-        const { tokens } = sourceSyntax(next);
+        const { tokens } = next.field(sourceField).syntax;
         const changes: ChangeSpec[] = [];
         for (let index = 0; index < tokens.length; index++) {
             const right = tokens[index];
@@ -70,23 +77,6 @@ export const insertFormattedNewline: StateCommand = ({ state, dispatch }) => ins
         dispatch(changes.length ? state.update(transaction, { changes, sequential: true }) : transaction);
     },
 });
-
-//====== 语义层（防抖产物） ======//
-
-const setSemanticAst = StateEffect.define<ASTNodeBase | null>();
-
-/** AST 来自防抖后的编译，文档一变就作废，否则会用过期 span 定位 */
-const semanticField = StateField.define<ASTNodeBase | null>({
-    create: () => null,
-    update(value, transaction) {
-        for (const effect of transaction.effects) if (effect.is(setSemanticAst)) return effect.value;
-        return transaction.docChanged ? null : value;
-    },
-});
-
-export function publishSemanticAst(view: EditorView, ast: ASTNodeBase | null) {
-    view.dispatch({ effects: setSemanticAst.of(ast) });
-}
 
 //====== 补全与文档 ======//
 
@@ -147,25 +137,20 @@ function hoverAt(view: EditorView, boundary: number, side: -1 | 1): Tooltip | nu
     const pos = side < 0 ? boundary - 1 : boundary;
     const line = view.state.doc.lineAt(boundary);
     if (pos < line.from || pos >= line.to) return null;
-    const syntax = sourceSyntax(view.state);
-    const calls = syntax.calls;
-    const call = calls.find(item => pos >= item.nameSpan.start && pos < item.nameSpan.end);
+    const { syntax, ast } = view.state.field(sourceField);
+    const call = syntax.calls.find(item => pos >= item.nameSpan.start && pos < item.nameSpan.end);
     const def = call && defByName.get(call.name.toLowerCase());
     if (call && def) return docTooltip(call.nameSpan.start, call.nameSpan.end, functionDoc(def));
 
     // 写出来的调用已经由上面那条路径服务；这里只管语法糖展开出来的节点
-    const ast = view.state.field(semanticField);
     const node = ast && functionNodeAt(ast, pos);
     if (!node?.def) return null;
     const span = node.sourceSpan;
     // span 与某个显式调用完全重合，说明是写出来的，去糖行等于原文
-    if (calls.some(item => item.span.start === span.start && item.span.end === span.end)) return null;
-    return docTooltip(
-        span.start,
-        span.end,
-        functionDoc(node.def),
-        expandFunction(view.state.doc.toString(), syntax, node),
-    );
+    if (syntax.callsByStart.get(span.start)?.span.end === span.end) return null;
+    const expanded = expandFunction(syntax.rawSource, syntax, node);
+    const original = syntax.rawSource.slice(span.start, span.end);
+    return docTooltip(span.start, span.end, functionDoc(node.def), expanded === original ? undefined : expanded);
 }
 
 let locking = false;
@@ -221,16 +206,13 @@ const hoverControl = ViewPlugin.define(view => {
     };
 });
 
-/** calls 按起点升序且同级不重叠，所以最后一个命中的必然是最内层 */
-export function parameterDocAt(state: EditorState): { pos: number; doc: string } | null {
-    if (!state.selection.main.empty) return null;
-    return getParameterDoc(state.doc.toString(), sourceSyntax(state), state.selection.main.head);
-}
-
 const dismissParameter = StateEffect.define<void>();
 
 function parameterTooltip(state: EditorState): Tooltip | null {
-    const info = parameterDocAt(state);
+    const { empty, head } = state.selection.main;
+    if (!empty) return null;
+    const { syntax } = state.field(sourceField);
+    const info = parameterDocAt(syntax.rawSource, syntax, head);
     if (!info) return null;
     return {
         pos: info.pos,
@@ -255,7 +237,7 @@ const parameterField = StateField.define<Tooltip | null>({
 /** 过滤仍按光标前缀，接受时用最新名称范围替换，保留已有等号和值 */
 function applyParameterCompletion(view: EditorView, completion: Completion, from: number, to: number): void {
     const state = view.state;
-    const edit = parameterCompletionEdit(sourceSyntax(state), { start: from, end: to }, completion.label);
+    const edit = parameterCompletionEdit(state.field(sourceField).syntax, { start: from, end: to }, completion.label);
     view.dispatch({
         ...insertCompletionText(state, edit.text, edit.span.start, edit.span.end),
         annotations: pickedCompletion.of(completion),
@@ -265,7 +247,8 @@ function applyParameterCompletion(view: EditorView, completion: Completion, from
 }
 
 function complete(context: CompletionContext): CompletionResult | null {
-    const result = completionsAt(context.state.doc.toString(), sourceSyntax(context.state), context.pos);
+    const { syntax } = context.state.field(sourceField);
+    const result = completionsAt(syntax.rawSource, syntax, context.pos);
     if (!result) return null;
     return {
         from: result.range.start,
@@ -310,7 +293,8 @@ function jumpModifier(event: MouseEvent | KeyboardEvent) {
 
 /** 光标落在标签引用上时，算出它指的谱面对象写在源码哪里 */
 function labelJumpAt(state: EditorState, pos: number) {
-    return getLabelJump(state.doc.toString(), sourceSyntax(state), pos, state.field(semanticField));
+    const { syntax, ast } = state.field(sourceField);
+    return getLabelJump(syntax.rawSource, syntax, pos, ast);
 }
 
 const setLabelLink = StateEffect.define<SourceSpan | null>();
@@ -385,7 +369,8 @@ const labelLinkClick = EditorView.domEventHandlers({
 /** 重命名不弹输入框：把这一组变成多光标，直接打字就同步改 */
 function renameLabel(view: EditorView) {
     const head = view.state.selection.main.head;
-    const symbol = labelSymbolAt(view.state.doc.toString(), sourceSyntax(view.state), head);
+    const { syntax } = view.state.field(sourceField);
+    const symbol = labelSymbolAt(syntax.rawSource, syntax, head);
     if (!symbol) return false;
     const ranges = [symbol.declaration, ...symbol.references];
     // 光标停在声明的 `@` 上时不落在任何名字区间内，退回第一个
@@ -405,8 +390,7 @@ export const jpFunLanguage = [
         closeBrackets: { brackets: ["(", "{", "[", "\""] },
         autocomplete: complete,
     }]),
-    syntaxField,
-    semanticField,
+    sourceField,
     parameterField,
     functionHover,
     hoverControl,

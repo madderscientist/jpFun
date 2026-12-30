@@ -1,5 +1,5 @@
 import {
-    GraceNode, isQuotedString, needsBraces, PageNode, primaryName, quoteSourceString, SymbolNode, TextNode, VoiceNode,
+    CompilationError, GraceNode, isQuotedString, PageNode, primaryName, quoteSourceString, SymbolNode, TextNode, VoiceNode,
     type CompileScoreOptions, type Rect, type SourceEdit, type SourceSpan,
 } from "jpfun";
 import {
@@ -83,15 +83,15 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     let command: FunctionDraft | undefined;
     let div = 0, dot = 0, octave = 0, accidental = "";
 
-    function showError(error: unknown) {
-        hint.textContent = error instanceof Error ? error.message : String(error);
-        host.onStatusError("编辑未生效", hint.textContent);
-    }
-
     function action<T>(run: () => T) {
         if (!active || !host.ensureCompiled()) return;
         hint.textContent = "";
-        try { return run(); } catch (error) { showError(error); }
+        try {
+            return run();
+        } catch (error) {
+            hint.textContent = error instanceof Error && !(error instanceof CompilationError) ? error.message : String(error);
+            host.onStatusError("编辑未生效", hint.textContent);
+        }
     }
 
     function button(label: string, run: () => void, title = label) {
@@ -166,7 +166,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
 
     function execute(change: ScoreEditAction) {
         const target = position === "on" ? focus?.target ?? null : null;
-        return applyResult(applyScoreEditAction(score.source, score.compiled, score.index, target, change), change.type);
+        return applyResult(applyScoreEditAction(score, target, change), change.type);
     }
 
     function applyResult(result: ScoreEditResult, type: ScoreEditAction["type"]) {
@@ -296,7 +296,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         if (value !== "|") accidental = "";
         if (focus && empty(focus)) {
             const text = value === "|" ? value : formatNoteWithRhythm(value, acc, octave, { div, dot });
-            const bare = text.includes(",") && focus.ast && needsBraces(score.compiled.maskedSource, focus.ast);
+            const bare = text.includes(",") && score.lowered.contextAt(focus.span.start)?.type === "content";
             write(bare ? `{${text}}` : text, "next");
         } else if (value === "|") execute({ type: "set-bar", barType: 0, slot: slot() });
         else execute({ type: "insert-note", pitch: value, acc, octave, rhythm: { div, dot }, slot: slot(),
@@ -522,11 +522,11 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     function refreshCalls() {
         if (!more.open || !score) return;
         existing.replaceChildren(new Option("编辑已有调用…", ""));
-        score.calls().forEach((call, i) => {
-            if (!call.closeParenSpan) return;
+        for (const call of score.compiled.callsByStart.values()) {
+            if (!call.closeParenSpan) continue;
             const snippet = raw(call.span).replace(/\s+/g, " ");
-            existing.add(new Option(snippet.length <= 48 ? snippet : snippet.slice(0, 47) + "…", String(i)));
-        });
+            existing.add(new Option(snippet.length <= 48 ? snippet : snippet.slice(0, 47) + "…", String(call.span.start)));
+        }
         existing.hidden = existing.options.length < 2;
     }
 
@@ -540,8 +540,9 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     }
     existing.onchange = () => {
         if (!existing.value) return;
-        const site = functionSite(score, score.calls()[Number(existing.value)]);
+        const call = score.compiled.callsByStart.get(Number(existing.value));
         existing.selectedIndex = 0;
+        const site = call && functionSite(score, call);
         if (site) action(() => start(site));
     };
 
@@ -575,7 +576,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
     function editNote(change: ScoreEditAction) {
         const target = selectedNote();
         if (!target) return false;
-        const result = applyScoreEditAction(score.source, score.compiled, score.index, target, change);
+        const result = applyScoreEditAction(score, target, change);
         if (!result.edits.length) return true;
         // 单音编辑可能拆开共享减时线，音符顺序仍与编辑前一致
         const index = score.index.streamTargets.indexOf(target);

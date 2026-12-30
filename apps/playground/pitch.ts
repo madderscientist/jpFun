@@ -24,7 +24,7 @@ export function pitchChange(score: ScoreEditor, operation: PitchOperation, selec
             ? selection.ranges
             : score.select(selection).notes().map(note => note.span));
         if (ranges && !ranges.some(r => r.start < r.end)) return;
-        edit.add(transformNotes(score.source, score.lowering, operation, ranges,
+        edit.add(transformNotes(score.lowered, operation, ranges,
             candidate => lowerScore(candidate, { functions: editorFunctions }).lowering));
     });
 }
