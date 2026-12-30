@@ -1,7 +1,6 @@
-import { ErrorDiagnostic, isQuotedString, parseNoteName, parseString, quoteSourceString, type SourceSpan, type SyntaxAnalysis } from "jpfun";
+import { ErrorDiagnostic, isQuotedString, parseNoteName, parseString, quoteSourceString, type ScoreSource, type SourceSpan } from "jpfun";
 import type { NoteSite } from "./editor.js";
 import { originalValue, type FunctionField } from "./fields.js";
-import { isInCallArg } from "./spans.js";
 import type { ScoreEdit } from "./transaction.js";
 
 function octaveInName(name: string, octave: number) {
@@ -14,13 +13,13 @@ function octaveInName(name: string, octave: number) {
 }
 
 /** 只动八度时原地改写简写。原来就是函数调用的音符走参数补丁 */
-export function writtenOctave(source: string, syntax: SyntaxAnalysis, span: SourceSpan, expanded: string, fields: FunctionField[]) {
+export function writtenOctave({ rawSource, contextAt }: ScoreSource, span: SourceSpan, expanded: string, fields: FunctionField[]) {
     const value = fields.find(f => f.arg.name === "octave")?.value;
     const octave = Number(value);
     if (!Number.isSafeInteger(octave) || value !== String(octave)) return;
     if (fields.some(f => f.arg.name !== "octave" && f.value !== originalValue(expanded, f))) return;
-    const text = octaveInName(source.slice(span.start, span.end), octave);
-    return text.includes(",") && isInCallArg(source, span.start, syntax) ? `{${text}}` : text;
+    const text = octaveInName(rawSource.slice(span.start, span.end), octave);
+    return text.includes(",") && contextAt(span.start)?.type === "content" ? `{${text}}` : text;
 }
 
 /** 按书写音高移动八度，保留相对/绝对音名和变音号。步进限制由宿主决定 */

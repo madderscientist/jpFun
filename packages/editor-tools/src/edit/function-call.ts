@@ -1,8 +1,9 @@
 import {
     ASTFunctionNode, DivNode, DotNode, FoldNode, GraceNode, NoteNode, ParserContext, SetNode, StackNode, VoiceNode, VoicesNode,
-    analyzeScoreSyntax, applySourceEdits, parseConnections, parseNoteName, parseString, preprocessSource, primaryName,
-    quoteSourceString, readBrace, readCall, resolveArgDef, serializeConnections,
-    type CallInfo, type CompileScoreResult, type ConnectionSpec, type FunctionDef, type SourceEdit, type SourceSpan, type SyntaxAnalysis,
+    applySourceEdits, isScoreBlock, parseConnections, parseGrammar, parseNoteName, parseString, primaryName,
+    quoteSourceString, resolveArgDef, serializeConnections,
+    type BuiltinFunction, type CallInfo, type CompileScoreResult, type ConnectionSpec, type FunctionDef, type ScoreSource,
+    type SourceEdit, type SourceSpan, type SyntaxAnalysis,
 } from "jpfun";
 import { functionDefinitions, functionDefinitionsAt, functionNodeAt, labelSymbolAt } from "../language.js";
 import { EMPTY_CONTENT } from "./empty-content.js";
@@ -11,7 +12,7 @@ import {
     type FunctionField,
 } from "./fields.js";
 import { foldSite, foldSource, isFold } from "./fold.js";
-import { endpointsOf } from "./index-targets.js";
+import { endpointsOf, isDescendantOrSelf } from "./index-targets.js";
 import { writtenOctave } from "./octave.js";
 import { contentSpan, editSlice, guardSymbolBoundaries, mapSpanThroughEdits, wrapInsertionText } from "./spans.js";
 import type { ScoreObject } from "./structure.js";
@@ -25,8 +26,8 @@ export interface FunctionEditContext {
     index: ScoreEditIndex;
     insertAt: number;
     selected: ScoreEditTarget | null;
+    functions?: readonly BuiltinFunction[];
     definitions?: ReadonlyMap<string, FunctionDef>;
-    callsByStart?: ReadonlyMap<number, CallInfo>;
 }
 
 export interface FunctionSite {
@@ -41,89 +42,100 @@ export interface FunctionSite {
     voiceGroup?: { node: VoicesNode; index: number };
 }
 
-function voiceSpan(voice: VoiceNode, source: string) {
-    const { start, end } = voice.sourceSpan;
-    const header = VoiceNode.deSugarAtom(source, start, end);
-    return header ? { start: header.next, end: voice.content.sourceSpan.end } : voice.sourceSpan;
-}
-
-/** 只展开正在编辑的简写，正文尽量沿用原谱 */
-function expandedSource(ast: ASTFunctionNode, source: string): string {
-    if (ast instanceof NoteNode) {
-        // 不带八度的字母音名继续继承 @set(note.octave)，升降号由简写自身决定
-        const token = parseNoteName(source, ast.sourceSpan.start, ast.sourceSpan.end, false);
-        const octave = token?.absOctave && token.octave === null ? "" : `, ${ast.octave}`;
-        const force = source[ast.sourceSpan.end - 1] === "!" ? ", force=true" : "";
-        return `@n(${ast.name}, ${ast.acc || '""'}${octave}${force})`;
-    }
-    const text = ast.toString(source);
-    if (!(ast instanceof VoiceNode || ast instanceof VoicesNode)) return text;
-    const call = readCall(text, 0, text.length);
-    if (!call) return text;
-    if (ast instanceof VoicesNode) {
-        return applySourceEdits(text, ast.voices.map((voice, index) => ({
-            span: call.args[index].valueSpan, text: expandedSource(voice, source),
-        })));
-    }
-    const span = voiceSpan(ast, source);
-    const melody = source.slice(span.start, span.end);
-    if (span.start === ast.sourceSpan.start) return melody;
-    return applySourceEdits(text, [{ span: call.args[0].valueSpan, text: `{${melody.trim()}}` }]);
+function hasDynamicContent(node: ASTFunctionNode, call?: CallInfo) {
+    return call?.dynamic || node.children?.some(child => !isDescendantOrSelf(child, node.sourceSpan));
 }
 
 export function functionSite(
-    context: FunctionEditContext | Pick<FunctionEditContext, "source" | "syntax" | "definitions" | "callsByStart">,
+    context: FunctionEditContext | Pick<FunctionEditContext, "source" | "syntax" | "functions" | "definitions">,
     target: ScoreObject | ScoreEditTarget | CallInfo | ASTFunctionNode,
 ): FunctionSite | undefined {
-    const { source, syntax } = context;
+    const { source, functions } = context;
     if ("container" in target) {
-        if (isFold(target.name)) return foldSite(source, target);
+        if (isFold(target.name) && target.slots.length) return foldSite(source, target, functions);
         const node = target.call ?? target.ast ?? target.target;
         return node && functionSite(context, node);
     }
     const ast = target instanceof ASTFunctionNode ? target : "ast" in target ? target.ast : undefined;
     const span = target instanceof ASTFunctionNode ? target.sourceSpan : ast?.sourceSpan ?? target.span;
     const call = "openParenSpan" in target ? target : source[span.start] !== "@" ? undefined
-        : context.callsByStart ? context.callsByStart.get(span.start) : syntax.calls.find(c => c.span.start === span.start);
+        : context.syntax.callsByStart.get(span.start);
     // @div(1, n=@q)/ 的 AST 已合并尾随简写，编辑实参仍只定位原调用
     const mixed = (ast instanceof DivNode || ast instanceof DotNode) && span.start < ast.content.sourceSpan.start;
     if (call && (call.span.end === span.end || mixed)) {
         const name = call.name.toLowerCase();
         const definitions = context.definitions ?? functionDefinitions;
-        const def = definitions.get(name) ?? functionDefinitionsAt(source, syntax, span.start, definitions).get(name);
-        if (def) return { def, call, replace: call.span };
+        const def = definitions.get(name) ?? functionDefinitionsAt(source, context.syntax, span.start, definitions).get(name);
+        return def && { def, call, replace: call.span };
     }
     if (!ast?.def || ("inHeader" in target && target.inHeader)) return;
+    if (hasDynamicContent(ast, call)) return;
     if (ast instanceof FoldNode) {
-        const calls = context.callsByStart ?? new Map(syntax.calls.map(c => [c.span.start, c]));
-        const fold = foldSource(ast, calls, preprocessSource(source).maskedSource);
-        if (fold) return foldSite(source, fold);
+        const fold = foldSource(ast, context.syntax);
+        if (fold) return foldSite(source, fold, functions);
     }
     const site: FunctionSite = { def: ast.def, replace: span };
-    if (ast instanceof DivNode || ast instanceof DotNode || ast instanceof GraceNode || ast instanceof StackNode) {
+    if (ast instanceof NoteNode) {
+        // 不带八度的字母音名继续继承 @set(note.octave)，升降号由简写自身决定
+        const token = parseNoteName(source, span.start, span.end, false);
+        const octave = token?.absOctave && token.octave === null ? "" : `, ${ast.octave}`;
+        const force = source[span.end - 1] === "!" ? ", force=true" : "";
+        site.expanded = `@n(${ast.name}, ${ast.acc || '""'}${octave}${force})`;
+    } else if (ast instanceof DivNode || ast instanceof DotNode || ast instanceof GraceNode || ast instanceof StackNode) {
         site.layerSpans = ast.children.map(child => contentSpan(source, child));
         const args = site.layerSpans.map(({ start, end }) => `{${source.slice(start, end)}}`);
         if (ast instanceof GraceNode) args.push(`side=${ast.side}`);
         else if (ast instanceof StackNode) args.push(`gap=${ast.gap}px`);
         else args.push(String(ast.n));
         site.expanded = `@${ast.callName}(${args.join(", ")})`;
-    } else {
-        site.expanded = expandedSource(ast, source);
-        if (ast instanceof VoicesNode) site.layerSpans = ast.voices.map(voice => voiceSpan(voice, source));
-        if (ast instanceof VoiceNode) {
-            site.layerSpans = [voiceSpan(ast, source)];
-            if (ast.parent instanceof VoicesNode) site.voiceGroup = { node: ast.parent, index: ast.parent.voices.indexOf(ast) };
+    } else if (ast instanceof VoiceNode || ast instanceof VoicesNode) {
+        // 一次定位整组展开后的 @voice，旋律和显式声部沿用原谱
+        const voices = ast instanceof VoicesNode ? ast.voices : [ast];
+        const text = ast.toString(source);
+        const { callsByStart } = parseGrammar(text, { functions }).source;
+        const outer = callsByStart.get(0);
+        if (!outer?.closeParenSpan || outer.span.end !== text.length) return;
+        const { maskedSource } = context.syntax;
+        const edits: SourceEdit[] = [];
+        site.layerSpans = [];
+        for (const [i, voice] of voices.entries()) {
+            const slot = ast instanceof VoicesNode ? outer.args[i]?.valueSpan : outer.span;
+            const inner = slot && callsByStart.get(slot.start);
+            if (!inner?.args[0] || inner.span.end !== slot.end) return;
+            // @voice 的旋律和声部名之后是歌词，L(Part A): 等行名无法写成参数名
+            const names = new Set<string>();
+            for (const [row, lyric] of voice.lyrics.entries()) {
+                const key = inner.args[row + 2]?.name;
+                if ((key ?? "") !== lyric.name.toLowerCase()) return;
+                if (key) {
+                    if (names.has(key) || resolveArgDef(VoiceNode.def, key, -1)) return;
+                    names.add(key);
+                } else if (names.size) return;
+            }
+            const { start, end } = voice.sourceSpan;
+            const header = VoiceNode.readHeader(maskedSource, start, end);
+            const body = header ? { start: header.end, end: voice.content.sourceSpan.end } : voice.sourceSpan;
+            site.layerSpans.push(body);
+            const melody = source.slice(body.start, body.end);
+            edits.push(header ? { span: inner.args[0].valueSpan, text: `{${melody.trim()}}` } : { span: slot, text: melody });
         }
-    }
+        site.expanded = applySourceEdits(text, edits);
+        if (ast instanceof VoiceNode && ast.parent instanceof VoicesNode) {
+            site.voiceGroup = { node: ast.parent, index: ast.parent.voices.indexOf(ast) };
+        }
+    } else site.expanded = ast.toString(source);
     const { expanded } = site;
-    const parsed = expanded.startsWith("@") && readCall(expanded, 0, expanded.length);
+    const parsed = expanded.startsWith("@") && parseGrammar(expanded, { functions }).source.callsByStart.get(0);
     if (parsed && parsed.closeParenSpan && parsed.span.end === expanded.length) return { ...site, call: parsed };
 }
 
 /** 用户显式要求去糖时，才把尾随的 / 和 . 折算进调用的 n 参数 */
 export function expandFunction(source: string, syntax: SyntaxAnalysis, node: ASTFunctionNode): string {
+    const { start, end } = node.sourceSpan;
+    if (hasDynamicContent(node, syntax.callsByStart.get(start))) return source.slice(start, end);
     const site = functionSite({ source, syntax }, node);
     if (site?.expanded) return site.expanded;
+    if (!site && (node instanceof VoiceNode || node instanceof VoicesNode)) return source.slice(start, end);
     if (site?.call && (node instanceof DivNode || node instanceof DotNode)) {
         const fields = functionFields(site.def, source, site.call);
         fields.find(f => f.arg.name === "n")!.value = String(node.n);
@@ -133,10 +145,10 @@ export function expandFunction(source: string, syntax: SyntaxAnalysis, node: AST
 }
 
 /** 空位可从源码重新定位，重新打开文件后仍能继续填写 */
-export function emptyContentSlots(source: string, syntax: SyntaxAnalysis, definitions = functionDefinitions) {
+export function emptyContentSlots(source: string, syntax: ScoreSource, definitions = functionDefinitions) {
     const slots: { call: CallInfo; index: number; voice?: string; insertAt?: number }[] = [];
     let voiceNumber = 0;
-    for (const call of syntax.calls) {
+    for (const call of syntax.callsByStart.values()) {
         const def = definitions.get(call.name.toLowerCase());
         if (!def || !call.closeParenSpan) continue;
         const name = primaryName(def);
@@ -317,34 +329,33 @@ export class FunctionDraft {
     private voiceBody(field: FunctionField) {
         const value = field.value ?? "@voice({})";
         const original = field.original?.valueSpan;
-        const masked = preprocessSource(value).maskedSource;
+        const { source: info } = parseGrammar(value, this.context);
         if (original && value.startsWith("N")) {
-            const header = VoiceNode.deSugarAtom(masked, 0, value.length);
+            const header = VoiceNode.readHeader(info.maskedSource, 0, value.length);
             const voice = functionNodeAt(this.context.compiled.ast, original.start);
             if (header && voice instanceof VoiceNode) {
                 // 歌词尾段的长度与本轮改过的声部名、旋律无关
                 const end = value.length - (original.end - voice.content.sourceSpan.end);
-                let start = header.next;
+                let start = header.end;
                 while (start < end && /\s/.test(value[start])) start++;
-                return { value, span: { start, end }, header: header.next };
+                return { value, info, span: { start, end }, header: header.end };
             }
         }
-        const call = readCall(masked, 0, value.length);
+        const call = info.callsByStart.get(0);
         const span = call?.args[0]?.valueSpan;
         if (!call || !span || !["voice", "v"].includes(call.name.toLowerCase())) throw new Error("请选择声部函数");
-        return { value, span, call };
+        return { value, info, span, call };
     }
 
     /** 返回可独立制谱的内容，剥去参数最外层的花括号 */
     content(field: FunctionField): string {
-        let value = field.value ?? "";
-        if (this.name === "voices" && value) {
-            const { span } = this.voiceBody(field);
-            value = value.slice(span.start, span.end);
-        }
+        const voice = this.name === "voices" && field.value ? this.voiceBody(field) : undefined;
+        const value = voice ? voice.value.slice(voice.span.start, voice.span.end) : field.value ?? "";
         if (value === EMPTY_CONTENT || value === `{${EMPTY_CONTENT}}`) return "";
-        return value.startsWith("{") && readBrace(preprocessSource(value).maskedSource, 0, value.length) === value.length - 1
-            ? value.slice(1, -1) : value;
+        if (!value.startsWith("{")) return value;
+        const braced = voice ? isScoreBlock(voice.info, voice.span.start, voice.span.end)
+            : isScoreBlock(parseGrammar(value, this.context).source, 0, value.length);
+        return braced ? value.slice(1, -1) : value;
     }
 
     /** 新建结构时将选区放入首个正文位置，其余必填位置留在谱面上 */
@@ -370,13 +381,13 @@ export class FunctionDraft {
     }
 
     voiceName(field: FunctionField, name?: string) {
-        const { value: voice, call, header } = this.voiceBody(field);
+        const { value: voice, info, call, header } = this.voiceBody(field);
         if (!call) {
             if (name !== undefined) {
                 field.value = (name ? `N(${quoteSourceString(name)}):` : "N:") + voice.slice(header);
                 return name;
             }
-            const title = parseString(voice.slice(2, header - 2).trim());
+            const title = parseString(info.maskedSource.slice(2, header - 2).trim());
             return typeof title === "string" ? title : "";
         }
         const def = functionDefinitions.get("voice")!;
@@ -395,7 +406,7 @@ export class FunctionDraft {
             const node = functionNodeAt(this.context.compiled.ast, this.site.call.span.start);
             if (node instanceof VoicesNode) return node.connectionSpecs;
             if (node instanceof SetNode) {
-                const setting = node.args.get("voices.connect")?.value;
+                const setting = node.args.get("voices.connect");
                 if (typeof setting === "string") value = setting;
             }
         }
@@ -459,12 +470,12 @@ export class FunctionDraft {
 
     /** 批量改参时可跳过单次编辑的选区定位 */
     build(locate = true): ScoreEditResult & { callText: string; callStart: number } {
-        const { source, syntax } = this.context;
+        const { source } = this.context;
         const { def, call, replace, expanded, voiceGroup } = this.site;
         // 已有调用仅修改参数时，未读取的端点沿用原标签
         const picked = !locate && call && replace ? this.pickedTargets : this.picked;
         if (picked && picked.length < this.minTargets) throw new Error(`至少选择 ${this.minTargets} 个端点`);
-        if (this.wrapTuplet) return wrapTuplet(source, this.picked, Number(this.fields[0].value ?? 2));
+        if (this.wrapTuplet) return wrapTuplet(source, this.picked, Number(this.fields[0].value ?? 2), this.context.syntax);
 
         const edits: SourceEdit[] = [];
         let at = replace?.start ?? this.context.insertAt;
@@ -474,7 +485,7 @@ export class FunctionDraft {
             const changed = picked && (picked.length !== this.initialTargets.length
                 || picked.some((ep, i) => ep !== this.initialTargets[i]));
             if (changed) {
-                const binding = relationLabels(source, this.name, picked, syntax, replace?.start);
+                const binding = relationLabels(source, this.name, picked, this.context.syntax, replace?.start);
                 at = binding.insertAt;
                 edits.push(...binding.edits);
                 labels = binding.labels.map((value, i) => ({
@@ -498,18 +509,22 @@ export class FunctionDraft {
             text = `@set(${id} = ${text})`;
             at = 0;
         }
-        const parsed = readCall(preprocessSource(text).maskedSource, 0, text.length);
+        const { source: written } = parseGrammar(text, this.context);
+        const parsed = written.callsByStart.get(0);
         if (!parsed?.closeParenSpan || parsed.span.end !== text.length) throw new Error("请检查参数的引号与括号");
         if (expanded && replace && def === NoteNode.def && changes?.length) {
-            text = writtenOctave(source, syntax, replace, expanded, args) ?? text;
+            text = writtenOctave(this.context.syntax, replace, expanded, args) ?? text;
         }
         if (voiceGroup) {
             const { node, index } = voiceGroup;
-            const outer = new FunctionDraft(this.context, functionSite(this.context, node)!);
-            outer.layers[index].value = text;
+            const group = functionSite(this.context, node);
+            if (!group) throw new Error("无法完整展开多声部，请在源码中修改");
+            const outer = new FunctionDraft(this.context, group);
+            const layer = outer.layers[index];
+            layer.value = text;
             const result = outer.build(locate);
-            const call = readCall(result.callText, 0, result.callText.length)!;
-            const callStart = result.callStart + call.args[index].valueSpan.start;
+            // 只替换这一声部，它在组内的起点不变
+            const callStart = result.callStart + layer.original!.valueSpan.start - outer.site.call!.span.start;
             return { ...result, callText: text, callStart };
         }
         // 同一位置先补端点标签，再插入关系调用
@@ -520,14 +535,14 @@ export class FunctionDraft {
             patches = [...guardSymbolBoundaries(source, edits), ...changes].sort((a, b) => a.span.start - b.span.start);
         } else {
             const edit = replace ? { span: replace, text } : this.maxTargets || this.defining ? relationLineEdit(source, at, text)
-                : { span: { start: at, end: at }, text: wrapInsertionText(source, at, text, syntax).fullText };
+                : { span: { start: at, end: at }, text: wrapInsertionText(source, at, text, this.context.syntax).fullText };
             start += edit.text.indexOf(text);
             patches = guardSymbolBoundaries(source, [...edits, edit]);
         }
         const result = { callText: text, callStart: start, edits: patches };
         if (!locate) return { ...result, nextMode: "select", nextSpan: null };
         if (this.name === "voice" || this.name === "voices") {
-            const slot = emptyContentSlots(text, analyzeScoreSyntax(text).syntax).find(s => s.voice);
+            const slot = emptyContentSlots(text, written).find(s => s.voice);
             if (slot?.insertAt !== undefined) {
                 const pos = start + slot.insertAt;
                 return { ...result, nextMode: "insert", nextSpan: { start: pos, end: pos } };

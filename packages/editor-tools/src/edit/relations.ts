@@ -1,12 +1,14 @@
 import {
     ASTFunctionNode, ASTTextNode, ErrorDiagnostic, GraceNode,
-    analyzeScoreSyntax, preprocessSource, quoteSourceString, readBrace, readCall, selects, skipSpaces, skipSpacesBack,
-    type ASTNodeBase, type CallInfo, type CompileScoreResult, type GraceTemporal, type SourceEdit, type SourceSpan,
+    analyzeScoreSyntax, isScoreBlock, quoteSourceString, selects, skipSpaces, skipSpacesBack,
+    type ASTNodeBase, type CompileScoreResult, type GraceTemporal, type SourceEdit, type SourceSpan,
     type SyntaxAnalysis, type TemporalNodeBase,
 } from "jpfun";
-import { argumentIndexAt, callAt, labelSymbolAt } from "../language.js";
+import { argumentAt, labelSymbolAt } from "../language.js";
+import { boundaryIndex } from "./collections.js";
+import type { FunctionEditContext } from "./function-call.js";
 import { collectDeletedLabels, collectParenTieAttachments, isDescendantOrSelf, type ParenTieEntry } from "./index-targets.js";
-import { allocateLabels, deleteRangeCleanly, guardSymbolBoundaries, isInCallArg, mapSpanThroughEdits, orderedEdits } from "./spans.js";
+import { allocateLabels, deleteRangeCleanly, formatUnwrappedContent, guardSymbolBoundaries, mapSpanThroughEdits, orderedEdits } from "./spans.js";
 import {
     isLabelTarget, isRelationKind, type LabelTarget, type RelationCommandSpec, type RelationEditTarget, type ScoreEditResult,
 } from "./types.js";
@@ -88,35 +90,28 @@ export function relationLabels(
 }
 
 /** 多连音包裹整段源码，连同选区末尾闭合的连音线括号一起移入正文 */
-export function wrapTuplet(source: string, picked: readonly LabelTarget[], normal = 2) {
+export function wrapTuplet(source: string, picked: readonly LabelTarget[], normal = 2, syntax = analyzeScoreSyntax(source).syntax) {
     if (!picked.length) throw new ErrorDiagnostic("E_EDIT_TUPLET_TARGETS", "@tuplet 至少需要选择一个音符", { start: 0, end: 0 });
     const ordered = [...picked].sort(bySource);
-    const { maskedSource } = preprocessSource(source);
+    const { tokens, maskedSource } = syntax;
     const start = ordered[0].unitSpan.start;
-    let end = ordered.at(-1)!.unitSpan.end, depth = 0, brace = 0;
-    for (let i = start; i < end; i++) {
-        const ch = maskedSource[i];
-        if (ch === "{") brace++;
-        else if (ch === "}" && brace) brace--;
-        else if (!brace && ch === "(") depth++;
-        else if (!brace && ch === ")") depth--;
-    }
-    for (let p = end; depth > 0;) {
-        while (p < maskedSource.length && /\s/.test(maskedSource[p])) p++;
-        if (maskedSource[p] !== ")") break;
-        end = ++p;
-        depth--;
+    let end = ordered.at(-1)!.unitSpan.end, depth = 0;
+    // 连音线括号是单字符 operator，实参括号和字符串内的括号不参与配对
+    for (let i = boundaryIndex(tokens, t => t.span.start < start); i < tokens.length; i++) {
+        const { kind, span } = tokens[i];
+        if (kind === "comment") continue;
+        const mark = kind === "operator" && span.end === span.start + 1 ? source[span.start] : undefined;
+        if (span.start >= end) {
+            if (depth <= 0 || mark !== ")" || maskedSource.slice(end, span.start).trim()) break;
+            end = span.end;
+        }
+        if (mark === "(") depth++;
+        if (mark === ")") depth--;
     }
     const callText = `@tuplet({${source.slice(start, end)}}, ${normal})`;
     const edits: SourceEdit[] = [{ span: { start, end }, text: callText }];
-    const arg = depth ? bareCallArgAt(source, maskedSource, start, analyzeScoreSyntax(source).syntax) : null;
-    if (arg) {
-        edits.unshift({ span: { start: arg.start, end: arg.start }, text: "{" });
-        edits.push({ span: { start: arg.end, end: arg.end }, text: "}" });
-    }
-    const callStart = start + (arg ? 1 : 0);
-    const nextSpan = { start: callStart, end: callStart + callText.length };
-    return { edits: guardSymbolBoundaries(source, edits), nextMode: "select" as const, nextSpan, callText, callStart };
+    const nextSpan = { start, end: start + callText.length };
+    return { edits: guardSymbolBoundaries(source, edits), nextMode: "select" as const, nextSpan, callText, callStart: start };
 }
 
 export function applyRelationCommand(source: string, spec: RelationCommandSpec): ScoreEditResult {
@@ -154,17 +149,14 @@ export function applyRelationCommand(source: string, spec: RelationCommandSpec):
  * - 对基于 `@label` 引用的关系函数，若某 `@label` 声明在排除本次待删调用后不再被引用，则级联清理该孤立标签声明
  */
 function deleteRelationCall(
-    source: string, maskedSource: string, syntax: SyntaxAnalysis, target: CallInfo | RelationEditTarget,
-    deletedCallSpans: readonly SourceSpan[] = [target.span],
+    syntax: SyntaxAnalysis, callSpan: SourceSpan, deletedCallSpans: readonly SourceSpan[] = [callSpan],
 ): SourceEdit[] {
-    const { span: callSpan } = target;
-    const call = "args" in target ? target : readCall(maskedSource, callSpan.start, callSpan.end);
-    const kind = "relationKind" in target ? target.relationKind : target.name.toLowerCase();
-    if (kind === "tuplet" && call?.args.length) {
+    const { rawSource: source, callsByStart } = syntax;
+    const call = callsByStart.get(callSpan.start);
+    if (call?.name.toLowerCase() === "tuplet" && call.args.length) {
         const { start, end } = call.args[0].valueSpan;
-        const braced = source[start] === "{" && readBrace(maskedSource, start, end) === end - 1;
-        const inner = braced ? source.slice(start + 1, end - 1) : source.slice(start, end);
-        return [{ span: callSpan, text: inner.trim() }];
+        const body = isScoreBlock(syntax, start, end) ? source.slice(start + 1, end - 1) : source.slice(start, end);
+        return [{ span: callSpan, text: formatUnwrappedContent(syntax, callSpan, body).trim() }];
     }
     const span = deleteRangeCleanly(source, callSpan);
     // 独占一行的关系连同行首换行一起删，避免留下触发 @br 的空行
@@ -185,14 +177,6 @@ function deleteRelationCall(
 }
 
 type DeleteEditItem = SourceEdit & { strictGap?: boolean };
-
-/** 若 `pos` 处于未加 `{...}` 保护的调用实参顶层，返回该实参的值区间 */
-function bareCallArgAt(source: string, maskedSource: string, pos: number, syntax: SyntaxAnalysis): SourceSpan | null {
-    if (!isInCallArg(source, pos, syntax)) return null;
-    const call = callAt(syntax.calls, pos);
-    const span = call?.args[argumentIndexAt(call, pos)]?.valueSpan;
-    return span && !(source[span.start] === "{" && readBrace(maskedSource, span.start, span.end) === span.end - 1) ? span : null;
-}
 
 /** 合并相邻/重叠的删除补丁，消除残留空白并保护词法空格 */
 function finalizeDeleteEdits(source: string, items: DeleteEditItem[]): SourceEdit[] {
@@ -221,19 +205,8 @@ function finalizeDeleteEdits(source: string, items: DeleteEditItem[]): SourceEdi
     }));
 }
 
-/** 构造删除一对 `()` 连音线的编辑项；裸调用实参内暴露逗号时对整个实参补 `{...}` 保护 */
-function deleteParenPair(
-    source: string, maskedSource: string, syntax: SyntaxAnalysis,
-    open: SourceSpan, close: SourceSpan, wrappedArgs = new Set<number>(),
-): DeleteEditItem[] {
-    const items = [open, close].map<DeleteEditItem>(span => ({ span: { ...span }, text: "", strictGap: true }));
-    const argSpan = source.slice(open.end, close.start).includes(",") ? bareCallArgAt(source, maskedSource, open.start, syntax) : null;
-    if (argSpan && !wrappedArgs.has(argSpan.start)) {
-        wrappedArgs.add(argSpan.start);
-        items.push({ span: { start: argSpan.start, end: argSpan.start }, text: "{" });
-        items.push({ span: { start: argSpan.end, end: argSpan.end }, text: "}" });
-    }
-    return items;
+function deleteParenPair(open: SourceSpan, close: SourceSpan): DeleteEditItem[] {
+    return [open, close].map(span => ({ span: { ...span }, text: "", strictGap: true }));
 }
 
 /** 收集删去 `deletedRoot` 后剩余端点不足 2 个或交叠支点清空的成对 `()` 连音线 */
@@ -275,43 +248,41 @@ function collectBrokenParenTies(compiled: CompileScoreResult, ties: ParenTieEntr
 
 /** 删除一个或多个子树时，合并失效关系、孤立标签和括号连音线的清理补丁 */
 export function deleteWithOrphanCleanup(
-    context: { source: string; compiled: CompileScoreResult; syntax: SyntaxAnalysis; maskedSource?: string },
+    context: FunctionEditContext,
     deletedRoot: ASTNodeBase | SourceSpan | SourceSpan[],
     baseEdits: readonly SourceEdit[] = [],
 ): SourceEdit[] {
-    const { source, compiled, syntax, maskedSource = compiled.maskedSource } = context;
+    const { source, compiled } = context;
     const items: DeleteEditItem[] = baseEdits.map(e => ({ span: { ...e.span }, text: e.text }));
     const roots = Array.isArray(deletedRoot) ? deletedRoot : [deletedRoot];
     const covered = (span: SourceSpan) => baseEdits.some(e => span.start >= e.span.start && span.end <= e.span.end);
-    const calls = new Set<CallInfo>();
+    const calls = new Set<SourceSpan>();
     for (const label of roots.flatMap(root => collectDeletedLabels(compiled.ast, root))) {
+        const { syntax } = context;
         if (!covered(label.sourceSpan)) items.push({ span: deleteRangeCleanly(source, label.sourceSpan), text: "" });
         const group = labelSymbolAt(source, syntax, label.sourceSpan.start);
         // 引用只归属最内层调用：外层 `@tuplet` 等只是容器，不随之解包
         for (const r of group?.references ?? []) {
-            const call = callAt(syntax.calls, r.start);
-            if (call && isRelationKind(call.name.toLowerCase())) calls.add(call);
+            const call = argumentAt(syntax, r.start)?.call;
+            if (call && isRelationKind(call.name.toLowerCase())) calls.add(call.span);
         }
     }
-    const deletedCallSpans = [...calls].map(c => c.span);
-    for (const call of calls) {
-        const edits = deleteRelationCall(source, maskedSource, syntax, call, deletedCallSpans);
+    const deletedCallSpans = [...calls];
+    for (const span of deletedCallSpans) {
+        const edits = deleteRelationCall(context.syntax, span, deletedCallSpans);
         items.push(...edits.filter(e => !covered(e.span)));
     }
     const ties = collectParenTieAttachments(compiled);
-    const wrappedArgs = new Set<number>();
     for (const { open, close } of roots.flatMap(root => collectBrokenParenTies(compiled, ties, root))) {
-        const edits = deleteParenPair(source, maskedSource, syntax, open, close, wrappedArgs);
+        const edits = deleteParenPair(open, close);
         items.push(...edits.filter(e => !covered(e.span)));
     }
     return finalizeDeleteEdits(source, items);
 }
 
-export function deleteRelation(
-    source: string, maskedSource: string, target: RelationEditTarget, syntax: SyntaxAnalysis,
-): SourceEdit[] {
+export function deleteRelation(context: FunctionEditContext, target: RelationEditTarget): SourceEdit[] {
     const items = target.sourceSpans?.length === 2
-        ? deleteParenPair(source, maskedSource, syntax, target.sourceSpans[0], target.sourceSpans[1])
-        : deleteRelationCall(source, maskedSource, syntax, target);
-    return finalizeDeleteEdits(source, items);
+        ? deleteParenPair(target.sourceSpans[0], target.sourceSpans[1])
+        : deleteRelationCall(context.syntax, target.span);
+    return finalizeDeleteEdits(context.source, items);
 }

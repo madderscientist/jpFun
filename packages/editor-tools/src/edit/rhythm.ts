@@ -1,12 +1,11 @@
 import {
-    ASTBraceNode, DivNode, DotNode, ErrorDiagnostic, GraceNode, SetNode, applySourceEdits, readBrace,
+    ASTBraceNode, DivNode, DotNode, ErrorDiagnostic, GraceNode, SetNode, applySourceEdits, isScoreBlock,
     type ASTFunctionNode, type ASTNodeBase, type SourceEdit,
 } from "jpfun";
 import { groupFor } from "./collections.js";
 import type { ScoreEditor } from "./editor.js";
 import { originalValue } from "./fields.js";
 import { isDescendantOrSelf, trailingSiblingLabel } from "./index-targets.js";
-import { isInCallArg } from "./spans.js";
 import type { ScoreEdit } from "./transaction.js";
 import {
     isRhythmTarget, type DashEditTarget, type NoteEditTarget, type RhythmSpec, type ScoreEditResult, type ScoreEditTarget,
@@ -65,8 +64,7 @@ function rewriteLayer(edit: ScoreEdit, layer: Layer, count: number, unwrap: bool
         patches.push({ span: { start: from, end: i + 1 }, text: expanded && written === layer.n ? mark.repeat(count) : "" });
         written -= i + 1 - from;
     }
-    const braced = !count && layer.content instanceof ASTBraceNode && source[content.start] === "{"
-        && readBrace(compiled.maskedSource, content.start, content.end) === content.end - 1;
+    const braced = !count && layer.content instanceof ASTBraceNode && isScoreBlock(compiled, content.start, content.end);
     if (!expanded) {
         if (count === written) return;
         // 单音面板清除简单包装时沿用原有拆包行为，组合编辑始终保留显式调用
@@ -77,7 +75,7 @@ function rewriteLayer(edit: ScoreEdit, layer: Layer, count: number, unwrap: bool
             patches.push({ span: { start, end: content.start }, text: "" }, { span: { start: content.end, end: suffix }, text: "" });
         } else n.value = String(count);
     } else if (braced && layer.parent instanceof ASTBraceNode
-        && !isInCallArg(source, content.start, edit.score.syntax)
+        && compiled.contextAt(content.start)?.type !== "content"
         && !trailingSiblingLabel(layer) && !layer.content.children?.some(child => child instanceof SetNode)) {
         patches.push({ span: { start: content.start, end: content.start + 1 }, text: "" },
             { span: { start: content.end - 1, end: content.end }, text: "" });

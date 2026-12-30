@@ -21,13 +21,14 @@ Keep your existing ECMAScript library target if different. This only supplies ty
 ## Language Utilities
 
 ```ts
-import { analyzeScoreSyntax, compileScore } from "jpfun";
+import { analyzeScoreSyntax, compileScore, parseGrammar } from "jpfun";
 import { functionDoc, functionNodeAt, parameterDocAt } from "@jpfun/editor-tools/language";
 
 const source = "@br(2em)";
-const { syntax } = analyzeScoreSyntax(source);
+const grammar = parseGrammar(source);
+const { syntax } = analyzeScoreSyntax(grammar);
 const parameter = parameterDocAt(source, syntax, 4);
-const compiled = compileScore(source);
+const compiled = compileScore(grammar);
 const node = functionNodeAt(compiled.ast, 1);
 const markdown = node?.def ? functionDoc(node.def) : undefined;
 ```
@@ -35,7 +36,7 @@ const markdown = node?.def ? functionDoc(node.def) : undefined;
 - `functionDefinitions`: built-in function definitions indexed by lowercase name, including aliases.
 - `functionDefinitionsAt(source, syntax, pos)` adds callable user functions and score variables visible at the given offset.
 - `functionDoc` / `argumentDoc`: Markdown documentation without HTML or editor objects.
-- `callAt` / `argumentIndexAt`: query the active call and argument from syntax analysis.
+- `argumentAt(syntax, pos)` finds the enclosing call, argument index and type, even inside a score block. Use `syntax.contextAt(pos)` for the innermost block or argument.
 - `parameterDocAt`: returns `{ pos, doc }` or `null`; optionally accepts a custom function-definition map.
 - `functionNodeAt`: finds the innermost documented function in a compiled AST.
 - `completionsAt`: returns a UTF-16 replacement range, function/symbol/parameter/label/variable candidates, and an optional prefix validation regex. Candidates include core metadata for lazy documentation rendering; the host handles filtering, snippets, and acceptance.
@@ -78,20 +79,18 @@ const mapped = change.mapSpan(range); // { start: 2, end: 8 }
 ## Visual Score Editing
 
 ```ts
-import { compileScore } from "jpfun";
 import {
 	applyRelationCommand,
 	applyScoreEditAction,
 	applySourceEditsToText,
-	createScoreEditIndex,
+	createScoreEditor,
 } from "@jpfun/editor-tools/edit";
 
 const source = "H.signature: 1=C 4/4\n1/ 2/";
-const compiled = compileScore(source);
-const index = createScoreEditIndex(source, compiled);
-const inserted = applyScoreEditAction(source, compiled, index, null, {
+const score = createScoreEditor(source);
+const inserted = applyScoreEditAction(score, null, {
 	type: "insert-note",
-	slot: index.defaultInsertSlot,
+	slot: score.index.defaultInsertSlot,
 	pitch: "3",
 	rhythm: { div: 1, dot: 0 },
 });
@@ -108,12 +107,12 @@ const nextSource = applySourceEditsToText(source, inserted.edits);
 - Use `draft.prepareContent(selection)` to wrap a selection or start with empty slots. Read and write individual slots with `draft.content(field)` and `draft.setContent(field, source)`. For variadic content, `draft.setContentCount(n)` resizes `draft.layers` and `draft.removeLayer(index)` removes a specific layer and adjusts voice connections.
 - Empty voices use `@voice({})` and empty layers use `""`. Pass `{ functions: editorFunctions }` to `compileScore` to give empty string placeholders the dimensions and alignment of the digit 0 without adding duration.
 - `createScoreStructure(context)` maps nested score objects and slots to source spans and layout regions. Use `scoreObjectAt` for hit testing, `objectPath` for parent navigation, `continuousSelection` for same-track ranges and `pageStartAt` for the explicit page settings shared by automatic continuation pages.
-- `deleteScoreSelection(context, items)` accepts a single object or the result of `continuousSelection`. Deleting a voice's last note leaves a slot. Deleting that slot removes the voice and adjusts its group's connections. Removing the last voice removes the group.
+- `deleteScoreSelection(score, items)` accepts a single object or the result of `continuousSelection`. Deleting a voice's last note leaves a slot. Deleting that slot removes the voice and adjusts its group's connections. Removing the last voice removes the group.
 
 ```ts
 const curve = applyRelationCommand(source, {
     kind: "tempoCurve",
-    targets: index.streamTargets.filter(t => t.kind === "note"),
+    targets: score.index.streamTargets.filter(t => t.kind === "note"),
     text: "rit.",
     deltas: [-5, -20],
 });

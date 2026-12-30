@@ -4,7 +4,7 @@ import { compileScore } from "jpfun";
 import {
     applyScoreEditAction,
     applySourceEditsToText,
-    createScoreEditIndex,
+    createScoreEditor,
     reflowLineBreaks,
 } from "../dist/index.js";
 import { checkReflow } from "./reflow-helpers.mjs";
@@ -57,7 +57,7 @@ test("分行保留显式声部调用的别名、参数、歌词和关系端点",
 
 test("声部拆合保留显式换行，歌词表达式和不同声部参数阻止合并", () => {
     for (const [source, expected] of [
-        ["@voice(1 (2 | 2) 3 |)", "@voice({1 (2 |})\n\n@voice({2) 3 |})"],
+        ["@voice({1 (2 | 2) 3 |})", "@voice({1 (2 |})\n\n@voice({2) 3 |})"],
         ["@voice(1) @voice(2)", "@voice({1 2})"],
         ['@voice({1 2 | @br() 3 4 |}, S, "do re mi fa")', '@voice({1 2 |}, S, "do re")\n@br()\n@voice({3 4 |}, S, "mi fa")'],
     ]) {
@@ -168,11 +168,10 @@ test("automatic breaks measure natural widths with the given notation", () => {
 
 test("ScoreEditAction reflow-lines maps active target selection cleanly", () => {
     const reflowAt = (source, pick, barsPerLine) => {
-        const compiled = compileScore(source);
-        const index = createScoreEditIndex(source, compiled);
-        const target = pick(index);
+        const score = createScoreEditor(source);
+        const target = pick(score.index);
         assert.ok(target);
-        const res = applyScoreEditAction(source, compiled, index, target, { type: "reflow-lines", barsPerLine });
+        const res = applyScoreEditAction(score, target, { type: "reflow-lines", barsPerLine });
         const next = applySourceEditsToText(source, res.edits);
         // 附带的编译结果与索引须对应新源码，宿主才能直接复用
         assert.equal(res.next.compiled.maskedSource.length, next.length);
@@ -297,6 +296,19 @@ test("重排保留函数调用，按展开的音符分配歌词", () => {
     assert.equal(runReflow(source, 1).next, source);
     const lyrics = "@set(m={1 2}) N: @m() | 3 4 |\nL: a b c d";
     assert.equal(runReflow(lyrics, 1).next, "@set(m={1 2}) N: @m() |\nL: a b\n\nN: 3 4 |\nL: c d");
+});
+
+test("重排跳过动态声部和声部组，仍可分行相邻的普通声部", () => {
+    for (const source of [
+        "@set(f=@voices,m=@voice(2)) @f(@voice(1),@m)",
+        "@set(f=@voice) @f({1})",
+        "@set(f=@voice) @voices(@f({1}),@voice(2))",
+    ]) {
+        assert.deepEqual(reflowCalls(source).edits, [], source);
+        assert.deepEqual(runReflow(source, 1).edits, [], source);
+    }
+    const source = "@set(f=@voice,m={1 2}) @f({1}) @voice({@m() | 3 4 |})";
+    assert.equal(reflowCalls(source).next, "@set(f=@voice,m={1 2}) @f({1}) @voice({@m() |})\n\n@voice({3 4 |})");
 });
 
 test("reflow splits and merges bracket ties across N: systems without losing pairing", () => {

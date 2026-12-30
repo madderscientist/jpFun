@@ -32,9 +32,8 @@ import {
     getLayoutBounds,
     isLayoutAttachment,
     isPageStart,
+    isScoreBlock,
     DEFAULT_PAGE_CONFIG,
-    readBrace,
-    readCall,
     type CompileScoreResult,
     type NoteSource,
     type NoteTemporalNode,
@@ -440,7 +439,7 @@ export function insertSlotAfter(
         if (!(node.parent instanceof GraceNode) || node.parent.grace !== node) continue;
         const graceSpan = node.sourceSpan;
         const { start, end } = graceSpan;
-        const braced = source[start] === "{" && readBrace(compiled.maskedSource, start, end) === end - 1;
+        const braced = isScoreBlock(compiled, start, end);
         const insertAt = node instanceof GraceNode ? end : Math.min(matched.postGroupInsertEnd, braced ? end - 1 : end);
         return {
             insertAt, afterSpan: matched.span, graceSpan,
@@ -534,7 +533,7 @@ export function createScoreEditIndex(source: string, compiled: CompileScoreResul
         const parenSpans = parenTieSpans(attachment, compiled.maskedSource);
         const rawName = parenSpans
             ? "tie"
-            : (readCall(compiled.maskedSource, attachment.sourceSpan.start, attachment.sourceSpan.end)?.name.toLowerCase() ?? "");
+            : (compiled.callsByStart.get(attachment.sourceSpan.start)?.name.toLowerCase() ?? "");
         if (!isRelationKind(rawName)) continue;
         const eps = endPointsBySpan.get(`${attachment.sourceSpan.start}:${attachment.sourceSpan.end}`);
         const lastEp = eps?.at(-1);

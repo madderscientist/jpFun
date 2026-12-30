@@ -2,7 +2,7 @@ import { ASTFunctionNode, ErrorDiagnostic, primaryName, type ASTNodeBase, type C
 import type { NoteSite, ScoreEditor } from "./editor.js";
 import { guardStreamEdits } from "./boundaries.js";
 import { groupFor } from "./collections.js";
-import { FunctionDraft, functionSite, type FunctionEditContext } from "./function-call.js";
+import { FunctionDraft, functionSite } from "./function-call.js";
 import { isDescendantOrSelf } from "./index-targets.js";
 import { writeRhythm } from "./rhythm.js";
 import { editSlice, mapSpanThroughEdits, orderedEdits } from "./spans.js";
@@ -26,8 +26,8 @@ export interface ScoreChange {
     mapSpan(span: SourceSpan): SourceSpan;
 }
 
-/** 纯源码调用按语法快照校验，谱面对象按生成它的 AST 或附件校验 */
-export function checkSnapshot(score: FunctionEditContext, target: CallTarget) {
+/** 调用按当前快照的索引校验，谱面对象按生成它的 AST 或附件校验 */
+export function checkSnapshot(score: ScoreEditor, target: CallTarget, ownsCall?: (call: CallInfo) => boolean) {
     const ast = target instanceof ASTFunctionNode ? target : "ast" in target ? target.ast : undefined;
     const span = target instanceof ASTFunctionNode ? target.sourceSpan : target.span;
     const object = "container" in target ? target : undefined;
@@ -37,8 +37,8 @@ export function checkSnapshot(score: FunctionEditContext, target: CallTarget) {
     const call = "openParenSpan" in target ? target : object?.call;
     const item = object?.target ?? target;
     const relation = "kind" in item && item.kind === "relation" ? item : undefined;
-    const stale = root ? root !== ("ast" in score ? score.ast : score.compiled.ast)
-        : call && (score.callsByStart ? score.callsByStart.get(call.span.start) !== call : !score.syntax.calls.includes(call));
+    const stale = root ? root !== score.ast
+        : call && (ownsCall ? !ownsCall(call) : score.compiled.callsByStart.get(call.span.start) !== call);
     if (stale || relation && !score.compiled.layout.attachments.some(a => a.regions === relation.regions)) {
         throw new ErrorDiagnostic("E_EDIT_SNAPSHOT", "编辑目标与当前乐谱版本不符", span);
     }
@@ -97,7 +97,7 @@ function mergeContent(score: ScoreEditor, draft: FunctionDraft, pending: Map<num
     return merged;
 }
 
-export function editScore(score: ScoreEditor, write: (edit: ScoreEdit) => void): ScoreChange {
+export function editScore(score: ScoreEditor, write: (edit: ScoreEdit) => void, ownsCall: (call: CallInfo) => boolean): ScoreChange {
     const supplied: SourceEdit[] = [];
     const drafts = new Map<string, FunctionDraft>();
     const voices = new Map<FunctionDraft, { owner: FunctionDraft; index: number }>();
@@ -108,7 +108,7 @@ export function editScore(score: ScoreEditor, write: (edit: ScoreEdit) => void):
         remove(span) { edit.replace(span, ""); },
         add(edits) { for (const item of edits) supplied.push(item); },
         call(target) {
-            const { ast, span } = checkSnapshot(score, target);
+            const { ast, span } = checkSnapshot(score, target, ownsCall);
             if (ast && !isDescendantOrSelf(ast, span)) {
                 throw new ErrorDiagnostic("E_EDIT_CALL", "请直接选择调用或定义，避免改写其它实例", span);
             }

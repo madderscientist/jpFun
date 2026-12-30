@@ -2,21 +2,21 @@ import {
     ASTFunctionNode,
     ASTLabelNode,
     ParserContext,
-    callArgName,
     defaultFunctions,
     formatLength,
+    isScoreBlock,
     isSettableArg,
     parseLength,
     parseString,
     primaryName,
     resolveArgDef,
-    resolveArgType,
     SymbolNode,
     type ASTNodeBase,
     type BuiltinFunction,
     type CallInfo,
     type FunctionArgDef,
     type FunctionDef,
+    type ScoreSource,
     type SourceSpan,
     type SourceEdit,
     type SyntaxAnalysis,
@@ -47,11 +47,8 @@ const systemVariables: ReadonlyMap<string, FunctionArgDef & { name: string }> = 
     }]),
 );
 
-const isSettable = isSettableArg;
-
 /** 解析 `@set` 的键名：无点号查系统变量，`函数名.参数名` 按末个 `.` 查目标函数声明，并将函数别名归一到 `主名.参数名` */
-function resolveSetTarget(definitions: ReadonlyMap<string, FunctionDef>, setDef: FunctionDef, rawKey: string) {
-    const key = rawKey.toLowerCase();
+function resolveSetTarget(definitions: ReadonlyMap<string, FunctionDef>, setDef: FunctionDef, key: string) {
     const dot = key.lastIndexOf(".");
     if (dot < 0) {
         const arg = systemVariables.get(key);
@@ -59,7 +56,7 @@ function resolveSetTarget(definitions: ReadonlyMap<string, FunctionDef>, setDef:
     }
     const def = definitions.get(key.slice(0, dot));
     const arg = def && resolveArgDef(def, key.slice(dot + 1), -1);
-    return def && arg && isSettable(arg)
+    return def && arg && isSettableArg(arg)
         ? { def, arg, key: `${primaryName(def)}.${arg.name}`.toLowerCase() }
         : null;
 }
@@ -122,17 +119,11 @@ export function functionDoc(def: FunctionDef): string {
     ].filter(Boolean).join("\n\n");
 }
 
-export function callAt(calls: readonly CallInfo[], pos: number): CallInfo | undefined {
-    let found: CallInfo | undefined;
-    for (const call of calls) {
-        if (call.span.start > pos) break;
-        if (pos >= call.openParenSpan.end && pos <= (call.closeParenSpan?.start ?? call.span.end)) found = call;
-    }
-    return found;
-}
-
-export function argumentIndexAt(call: CallInfo, pos: number): number {
-    return call.args.findIndex(argument => pos <= (argument.commaSpan?.start ?? call.closeParenSpan?.start ?? call.span.end));
+/** 从乐谱块内也能定位到外层实参，例如 @box({1 2}) 中的 2 */
+export function argumentAt(source: ScoreSource, pos: number) {
+    let context = source.contextAt(pos);
+    while (context?.type === "brace") context = context.parent;
+    return context;
 }
 
 const USER_IDENT_RE = /^(?!__proto__$)[A-Za-z_]\w*$/;
@@ -155,7 +146,7 @@ function funArgsOf(source: string, call: CallInfo, definitions: ReadonlyMap<stri
     const seen = new Set<string>();
     for (const param of call.args.slice(1)) {
         const r = param.nameSpan ?? param.valueSpan;
-        const name = source.slice(r.start, r.end), lower = name.toLowerCase();
+        const name = source.slice(r.start, r.end), lower = param.name ?? name.toLowerCase();
         if (!USER_IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower) || seen.has(lower)) continue;
         seen.add(lower);
         out.push({ name, type: "any", default: param.nameSpan ? parseSimpleDefault(source.slice(param.valueSpan.start, param.valueSpan.end)) : null });
@@ -170,50 +161,26 @@ interface UserBinding {
     def?: FunctionDef;
 }
 
-/** 从已着色的 `{` / `}` 标点还原大括号块范围（openStart → closeEnd，已排除字符串与注释），供作用域、内容字面量与语境判断共用 */
-function braceMapOf(source: string, tokens: readonly SyntaxToken[]): Map<number, number> {
-    const braces = new Map<number, number>();
-    const openStack: number[] = [];
-    for (const { kind, span } of tokens) {
-        if (kind !== "punctuation") continue;
-        if (source[span.start] === "{") openStack.push(span.start);
-        else if (source[span.start] === "}" && openStack.length) braces.set(openStack.pop()!, span.end);
-    }
-    while (openStack.length) braces.set(openStack.pop()!, source.length);
-    return braces;
-}
-
 /** 按块作用域静态收集光标处可见的用户绑定（含当前 `@fun` 形参与递归自身签名，内层自动遮蔽外层） */
 function collectUserBindings(
     source: string,
     analysis: SyntaxAnalysis,
     pos: number,
     definitions: ReadonlyMap<string, FunctionDef>,
-    braces = braceMapOf(source, analysis.tokens),
 ): Map<string, UserBinding> {
     const bindings = new Map<string, UserBinding>();
-    const callByStart = new Map(analysis.calls.map(c => [c.span.start, c] as const));
-
-    const visibleAtPos = (at: number) => {
-        for (const [s, e] of braces) if (s < at && at < e && !(s < pos && pos < e)) return false;
-        for (const c of analysis.calls) {
-            if (c.span.start >= at) break;
-            const cEnd = c.closeParenSpan?.start ?? c.span.end;
-            if (c.openParenSpan.end <= at && at < cEnd
-                && (!(pos >= c.openParenSpan.end && pos <= cEnd) || argumentIndexAt(c, at) !== argumentIndexAt(c, pos))) return false;
-        }
-        return true;
-    };
 
     for (const call of analysis.calls) {
         if (call.span.start > pos) break;
         const callName = call.name.toLowerCase();
-        if (callName === "set" && visibleAtPos(call.span.start)) {
+        if (callName === "set") {
+            // 声明在光标之前，只需确认还没有离开声明所在的实参或乐谱块
+            if ((analysis.contextAt(call.span.start)?.end ?? Infinity) < pos) continue;
             for (const arg of call.args) {
-                if (!arg.nameSpan) continue;
-                const rawName = source.slice(arg.nameSpan.start, arg.nameSpan.end), lower = rawName.toLowerCase();
-                if (!USER_IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower)) continue;
-                const rhs = callByStart.get(arg.valueSpan.start);
+                const lower = arg.name;
+                if (!lower || !arg.nameSpan || !USER_IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower)) continue;
+                const rawName = source.slice(arg.nameSpan.start, arg.nameSpan.end);
+                const rhs = analysis.callsByStart.get(arg.valueSpan.start);
                 const fullFun = rhs?.name.toLowerCase() === "fun" && rhs.span.end === arg.valueSpan.end ? rhs : undefined;
                 if (arg.span.end >= pos) {
                     const body = fullFun?.args[0]?.valueSpan;
@@ -222,7 +189,7 @@ function collectUserBindings(
                 if (fullFun) {
                     const def: FunctionDef = { name: rawName, description: "自定义函数", details: "", args: funArgsOf(source, fullFun, definitions) };
                     bindings.set(lower, { label: rawName, detail: def.description, kind: "function", def });
-                } else if (braces.get(arg.valueSpan.start) === arg.valueSpan.end) {
+                } else if (isScoreBlock(analysis, arg.valueSpan.start, arg.valueSpan.end)) {
                     const def: FunctionDef = { name: rawName, description: "自定义乐谱", details: "", args: [] };
                     bindings.set(lower, { label: rawName, detail: def.description, kind: "variable", def });
                 } else {
@@ -249,30 +216,13 @@ export function functionDefinitionsAt(source: string, analysis: SyntaxAnalysis, 
     return available;
 }
 
-/** 光标位于参数表达式（而非乐谱正文或 `{…}` 内容块）内时返回 true */
-function isExpressionContext(
-    source: string,
-    analysis: SyntaxAnalysis,
-    pos: number,
-    definitions: ReadonlyMap<string, FunctionDef>,
-    bindings: ReadonlyMap<string, UserBinding>,
-    braces: ReadonlyMap<number, number>,
-): boolean {
-    const call = callAt(analysis.calls, pos);
-    if (!call) return false;
-    const argIndex = argumentIndexAt(call, pos), arg = call.args[argIndex];
-    const inValue = arg?.equalsSpan !== undefined && pos > arg.equalsSpan.start;
-    const scanFrom = (inValue ? arg.equalsSpan!.end : arg?.span.start) ?? call.openParenSpan.end;
-    for (const [s, e] of braces) if (s >= scanFrom && s < pos && pos < e) return false;
-
-    const callName = call.name.toLowerCase();
-    const def = definitions.get(callName) ?? bindings.get(callName)?.def;
-    if (!def) return true;
-    const primary = primaryName(def);
-    if (primary === "set") return inValue;
-    if (primary === "fun") return (argIndex <= 0 && !arg?.nameSpan) || inValue;
-    const type = resolveArgType(def, inValue ? callArgName(source, arg) : undefined, argIndex < 0 ? call.args.length : argIndex);
-    return type !== "content" && type !== "label";
+/** 只在可写表达式的位置补全变量 */
+function isExpressionContext(analysis: SyntaxAnalysis, pos: number): boolean {
+    const context = analysis.contextAt(pos);
+    if (!context || context.type === "brace" || context.type === "content" || context.type === "label" || context.type === "identifier") return false;
+    const { call, index } = context;
+    const equals = call.args[index]?.equalsSpan;
+    return equals ? pos >= equals.end : call.name.toLowerCase() !== "set";
 }
 
 export function parameterDocAt(
@@ -281,14 +231,13 @@ export function parameterDocAt(
     pos: number,
     definitions: ReadonlyMap<string, FunctionDef> = functionDefinitions,
 ): { pos: number; doc: string } | null {
-    const call = callAt(analysis.calls, pos);
-    const callName = call?.name.toLowerCase();
-    const def = callName ? definitions.get(callName) ?? collectUserBindings(source, analysis, pos, definitions).get(callName)?.def : undefined;
-    if (!call || !def) return null;
-    const suppliedIndex = argumentIndexAt(call, pos);
-    const supplied = call.args[suppliedIndex];
-    const name = callArgName(source, supplied);
-    const position = suppliedIndex < 0 ? call.args.length : suppliedIndex;
+    const context = argumentAt(analysis, pos);
+    if (!context) return null;
+    const { call, index: position } = context;
+    const callName = call.name.toLowerCase();
+    const def = definitions.get(callName) ?? collectUserBindings(source, analysis, pos, definitions).get(callName)?.def;
+    if (!def) return null;
+    const name = call.args[position]?.name;
     if (primaryName(def) === "set") {
         // `@set` 无位置参数；未写出 `key=` 前由补全弹窗服务，不回退到“额外位置参数”提示
         const target = name ? resolveSetTarget(definitions, def, name) : null;
@@ -349,9 +298,8 @@ export function completionsAt(
         })), validFor: /^\$[\w./-]*$/ };
     }
     if (word.startsWith("@")) {
-        const braces = braceMapOf(source, analysis.tokens);
-        const bindings = collectUserBindings(source, analysis, pos, definitions, braces);
-        const inExpr = isExpressionContext(source, analysis, pos, definitions, bindings, braces);
+        const bindings = collectUserBindings(source, analysis, pos, definitions);
+        const inExpr = isExpressionContext(analysis, pos);
         const candidates: ScoreCompletion[] = [];
         for (const item of bindings.values()) {
             if (!inExpr && !item.def) continue;
@@ -366,34 +314,39 @@ export function completionsAt(
         }
         return { range, candidates, validFor: FUNCTION_PREFIX };
     }
-    const { tokens, calls } = analysis;
-    const call = callAt(calls, pos);
-    const callName = call?.name.toLowerCase();
-    const def = callName ? definitions.get(callName) ?? collectUserBindings(source, analysis, pos, definitions).get(callName)?.def : undefined;
-    if (!call || !def) return null;
-    const argIndex = argumentIndexAt(call, pos);
-    const arg = call.args[argIndex];
+    const context = argumentAt(analysis, pos);
+    if (!context) return null;
+    const { call, index: position, start: parameterStart, type } = context;
+    const callName = call.name.toLowerCase();
+    const def = definitions.get(callName) ?? collectUserBindings(source, analysis, pos, definitions).get(callName)?.def;
+    if (!def) return null;
+    const arg = call.args[position];
     const inValue = arg?.equalsSpan !== undefined && pos > arg.equalsSpan.start;
-    const position = argIndex < 0 ? call.args.length : argIndex;
-    const parameterStart = (position > 0 ? call.args[position - 1].commaSpan?.end : undefined) ?? call.openParenSpan.end;
-    if (primaryName(def) === "set") {
-        if (inValue || !/^\s*$/.test(source.slice(parameterStart, range.start))) return null;
-        // 已用参数统一归一到 `主名.参数名`，使 `n.color` 与 `note.color` 互相排斥
-        const used = new Set(call.args.flatMap(item => {
-            const key = item !== arg ? callArgName(source, item) : undefined;
-            return key ? [resolveSetTarget(definitions, def, key)?.key ?? key] : [];
-        }));
+    const isSet = primaryName(def) === "set";
+    if ((isSet || type === "content") && (inValue || !/^\s*$/.test(source.slice(parameterStart, start)))) return null;
+    if (!isSet && type === "content") {
+        if (arg && !arg.nameSpan && pos < arg.span.end) return null;
+        if (activeToken?.kind === "atom" && activeToken.span.start === start && activeToken.span.end === pos) return null;
+    }
+    // @set 的已用参数归一到 `主名.参数名`，使 `n.color` 与 `note.color` 互相排斥
+    const used = new Set<string>();
+    for (const item of call.args) {
+        if (item === arg || !item.name) continue;
+        const target = isSet && resolveSetTarget(definitions, def, item.name);
+        used.add(target ? target.key : item.name);
+    }
+    if (isSet) {
         const available = (targetDef: FunctionDef) => {
             const fn = primaryName(targetDef).toLowerCase();
-            return targetDef.args.filter((a): a is FunctionArgDef & { name: string } =>
-                isSettable(a) && !used.has(`${fn}.${a.name.toLowerCase()}`));
+            return (arg: FunctionArgDef): arg is FunctionArgDef & { name: string } =>
+                isSettableArg(arg) && !used.has(`${fn}.${arg.name.toLowerCase()}`);
         };
         const dot = word.lastIndexOf(".");
         // 第二阶段（点号后）：按末个 `.` 支持主名、别名或带点扩展函数名，替换起点挪到点号后以保留已写的函数前缀
         if (dot >= 0) {
             const targetDef = definitions.get(word.slice(0, dot).toLowerCase());
             const candidates = targetDef ? parameterCandidates(
-                available(targetDef).map(argument => ({ label: argument.name, definition: targetDef, argument })),
+                targetDef.args.filter(available(targetDef)).map(argument => ({ label: argument.name, definition: targetDef, argument })),
             ) : [];
             return candidates.length ? { range: { start: start + dot + 1, end: pos }, candidates, validFor: /^[\w-]*$/ } : null;
         }
@@ -403,20 +356,11 @@ export function completionsAt(
                 .filter(argument => !used.has(argument.name))
                 .map(argument => ({ label: argument.name, definition: def, argument })),
             ...[...new Set(definitions.values())]
-                .filter(targetDef => available(targetDef).length > 0)
+                .filter(targetDef => targetDef.args.some(available(targetDef)))
                 .map(definition => ({ label: primaryName(definition), definition })),
         ]);
         return candidates.length ? { range, candidates, validFor: /^[\w-]*$/ } : null;
     }
-    const type = resolveArgType(def, inValue ? callArgName(source, arg) : undefined, position);
-    if (type === "content") {
-        const atParameterName = !inValue
-            && /^\s*$/.test(source.slice(parameterStart, range.start))
-            && (!arg || arg.nameSpan !== undefined || pos >= arg.span.end)
-            && !tokens.some(token => token.kind === "atom" && token.span.start === range.start && token.span.end === pos);
-        if (!atParameterName) return null;
-    }
-    const used = new Set(call.args.filter(item => item !== arg).map(item => callArgName(source, item)));
     const candidates: ScoreCompletion[] = inValue ? [] : parameterCandidates(
         def.args.filter((argument): argument is FunctionArgDef & { name: string } =>
             Boolean(argument.name) && !used.has(argument.name!.toLowerCase())
@@ -424,7 +368,7 @@ export function completionsAt(
         ).map(argument => ({ label: argument.name, definition: def, argument })),
     );
     if (type === "label" && (inValue || !arg?.nameSpan)) {
-        const declared = tokens.filter(token => token.kind === "label" && isLabelDeclaration(source, token));
+        const declared = analysis.tokens.filter(token => token.kind === "label" && isLabelDeclaration(source, token));
         for (const name of new Set(declared.map(token => labelName(source, token)))) {
             if (name[0] !== "@") candidates.push({ label: name, kind: "label" });
         }
@@ -438,10 +382,10 @@ export function parameterCompletionEdit(
     name: string,
     definitions: ReadonlyMap<string, FunctionDef> = functionDefinitions,
 ): SourceEdit {
-    const call = callAt(analysis.calls, range.end);
-    const arg = call && call.args[argumentIndexAt(call, range.end)];
+    const context = argumentAt(analysis, range.end);
+    const arg = context?.call.args[context.index];
     const existing = arg?.nameSpan;
-    const def = call && definitions.get(call.name.toLowerCase());
+    const def = context && definitions.get(context.call.name.toLowerCase());
     if (def && primaryName(def) === "set") {
         // `range.start > arg.span.start` 表示当前替换的是点号后的第二阶段参数名，保留点号左侧前缀与已有 `=值`
         if (arg && range.start > arg.span.start) {
@@ -459,29 +403,23 @@ function isLabelDeclaration(source: string, token: SyntaxToken): boolean {
     return source[token.span.start] === "@";
 }
 
-function labelNameRange(source: string, token: SyntaxToken): SourceSpan {
-    return { start: token.span.start + (isLabelDeclaration(source, token) ? 1 : 0), end: token.span.end };
-}
-
 function labelName(source: string, token: SyntaxToken): string {
-    const range = labelNameRange(source, token);
-    return source.slice(range.start, range.end);
+    return source.slice(token.span.start + (isLabelDeclaration(source, token) ? 1 : 0), token.span.end);
 }
 
-function labelTokenAt(analysis: SyntaxAnalysis, pos: number): SyntaxToken | undefined {
-    return analysis.tokens.find(token => token.kind === "label" && pos >= token.span.start && pos <= token.span.end);
-}
-
-function declarationFor(source: string, analysis: SyntaxAnalysis, reference: SyntaxToken): SyntaxToken | null {
-    const call = callAt(analysis.calls, reference.span.start);
+function labelAt(source: string, analysis: SyntaxAnalysis, pos: number) {
+    const token = analysis.tokens.find(t => t.kind === "label" && pos >= t.span.start && pos <= t.span.end);
+    if (!token) return null;
+    const name = labelName(source, token);
+    if (isLabelDeclaration(source, token)) return { name, declaration: token.span };
+    const call = argumentAt(analysis, token.span.start)?.call;
     if (!call) return null;
-    const name = labelName(source, reference);
-    let found: SyntaxToken | null = null;
-    for (const token of analysis.tokens) {
-        if (token.span.start >= call.span.start) break;
-        if (token.kind === "label" && isLabelDeclaration(source, token) && labelName(source, token) === name) found = token;
+    let declaration: SourceSpan | null = null;
+    for (const other of analysis.tokens) {
+        if (other.span.start >= call.span.start) break;
+        if (other.kind === "label" && isLabelDeclaration(source, other) && labelName(source, other) === name) declaration = other.span;
     }
-    return found;
+    return declaration && { name, declaration, reference: token.span };
 }
 
 function labelTargetSpan(node: ASTNodeBase, declaration: SourceSpan): SourceSpan | null {
@@ -499,12 +437,10 @@ export function labelJumpAt(
     pos: number,
     ast: ASTNodeBase | null = null,
 ): { reference: SourceSpan; target: SourceSpan } | null {
-    const reference = labelTokenAt(analysis, pos);
-    if (!reference || isLabelDeclaration(source, reference)) return null;
-    const declaration = declarationFor(source, analysis, reference);
-    if (!declaration) return null;
-    const target = (ast && labelTargetSpan(ast, declaration.span)) ?? declaration.span;
-    return { reference: reference.span, target };
+    const label = labelAt(source, analysis, pos);
+    if (!label?.reference) return null;
+    const { reference, declaration } = label;
+    return { reference, target: (ast && labelTargetSpan(ast, declaration)) ?? declaration };
 }
 
 export interface LabelSymbol {
@@ -514,13 +450,19 @@ export interface LabelSymbol {
 }
 
 export function labelSymbolAt(source: string, analysis: SyntaxAnalysis, pos: number): LabelSymbol | null {
-    const token = labelTokenAt(analysis, pos);
-    if (!token) return null;
-    const declaration = isLabelDeclaration(source, token) ? token : declarationFor(source, analysis, token);
-    if (!declaration) return null;
-    const name = labelName(source, declaration);
-    const references = analysis.tokens.filter(other => other.kind === "label"
-        && !isLabelDeclaration(source, other) && labelName(source, other) === name
-        && declarationFor(source, analysis, other) === declaration).map(other => labelNameRange(source, other));
-    return { name, declaration: labelNameRange(source, declaration), references };
+    const label = labelAt(source, analysis, pos);
+    if (!label) return null;
+    const { name, declaration } = label;
+    const references: SourceSpan[] = [];
+    // 引用按调用起点绑定，同一次调用里新声明的同名标签只影响后续调用
+    let next = Infinity;
+    for (const token of analysis.tokens) {
+        if (token.kind !== "label" || token.span.start <= declaration.start || labelName(source, token) !== name) continue;
+        if (isLabelDeclaration(source, token)) next = Math.min(next, token.span.start);
+        else {
+            const call = argumentAt(analysis, token.span.start)?.call;
+            if (call && declaration.start < call.span.start && call.span.start <= next) references.push({ ...token.span });
+        }
+    }
+    return { name, declaration: { start: declaration.start + 1, end: declaration.end }, references };
 }

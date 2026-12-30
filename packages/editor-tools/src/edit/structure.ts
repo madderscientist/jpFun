@@ -1,6 +1,6 @@
 import {
     ASTBraceNode, ASTFunctionNode, DEFAULT_FONT_SIZE, FoldNode, NoteNode, PageNode, VoiceNode,
-    defaultTextMeasurer, getLayoutBounds, primaryName, readBrace, sizeOf,
+    defaultTextMeasurer, getLayoutBounds, isScoreBlock, primaryName, sizeOf,
     type ASTNodeBase, type CallInfo, type Rect, type SourceSpan, type TextMeasurer, type Track,
 } from "jpfun";
 import { collectVisibleTemporalNodes } from "../navigation.js";
@@ -8,8 +8,8 @@ import { groupFor } from "./collections.js";
 import { digitMetrics, EMPTY_CONTENT } from "./empty-content.js";
 import type { FunctionEditContext } from "./function-call.js";
 import { foldSource, type FoldSource } from "./fold.js";
-import { rectDistance } from "./index-targets.js";
-import { isInCallArg, unionRects } from "./spans.js";
+import { callNameOf, isDescendantOrSelf, rectDistance } from "./index-targets.js";
+import { formatUnwrappedContent, unionRects } from "./spans.js";
 import type { ScoreEditTarget } from "./types.js";
 
 /** span 指向可写入的正文，保留外围的参数分隔符和花括号 */
@@ -47,12 +47,11 @@ export function pageStartAt(compiled: FunctionEditContext["compiled"], pageIndex
 
 /** 简写的外层对象与首个音符可以共用起始位置 */
 export function createScoreStructure(
-    context: Pick<FunctionEditContext, "compiled" | "source" | "syntax" | "index" | "callsByStart">,
+    { source, compiled, index }: Pick<FunctionEditContext, "compiled" | "source" | "index">,
     textMeasurer: TextMeasurer = defaultTextMeasurer,
 ) {
-    const { source, compiled, syntax, index } = context;
     const root: ContentSlot = { span: { start: 0, end: source.length }, items: [] };
-    const calls = context.callsByStart ?? new Map(syntax.calls.map(call => [call.span.start, call]));
+    const calls = compiled.callsByStart;
     const targets = new Map<ASTNodeBase, ScoreEditTarget>(index.streamTargets.map(t => [t.ast, t]));
     const relations = new Map(index.targets.filter(t => t.kind === "relation").map(t => [t.span.start, t]));
     const regions = new Map<ASTNodeBase, Rect[]>();
@@ -80,7 +79,7 @@ export function createScoreStructure(
     }
 
     function addSlot(owner: ScoreObject, { start, end }: SourceSpan) {
-        if (source[start] === "{" && readBrace(compiled.maskedSource, start, end) === end - 1) {
+        if (isScoreBlock(compiled, start, end)) {
             start++;
             end--;
         }
@@ -111,9 +110,10 @@ export function createScoreStructure(
         const { sourceSpan: span, children } = node;
         const parsed = calls.get(span.start);
         const call = parsed?.span.end === span.end ? parsed : undefined;
-        if (call && node instanceof ASTBraceNode) {
-            // 自定义调用展开后的音符可能指向定义处，选中调用本身以免误写其他实例
-            const invocation = add(call.name, span, container);
+        // 动态调用可能被叠层或时值后缀合并，子项仍指向定义处，只能整体选择
+        if (call && node instanceof ASTBraceNode || children?.length &&
+            (parsed?.dynamic || children.some(child => !isDescendantOrSelf(child, span)))) {
+            const invocation = add(parsed?.name ?? callNameOf(node), span, container, node instanceof ASTFunctionNode ? node : undefined);
             invocation.call = call;
             const collect = (child: ASTNodeBase) => {
                 invocation.regions.push(...regions.get(child) ?? []);
@@ -128,7 +128,7 @@ export function createScoreStructure(
             for (const child of children ?? []) visit(child, container);
             return;
         }
-        const fold = node instanceof FoldNode ? foldSource(node, calls, compiled.maskedSource) : undefined;
+        const fold = node instanceof FoldNode ? foldSource(node, compiled) : undefined;
         const name = fold?.name ?? primaryName(node.def);
         const target = targets.get(node) ?? relations.get(span.start);
         const boxes = regions.get(node) ?? [];
@@ -155,7 +155,7 @@ export function createScoreStructure(
         } else if (content) for (const child of children ?? []) {
             let { start, end } = child.sourceSpan;
             if (node instanceof VoiceNode && !call && source[start] === "N") {
-                start = VoiceNode.deSugarAtom(source, start, end)?.next ?? start;
+                start = VoiceNode.readHeader(compiled.maskedSource, start, end)?.end ?? start;
             }
             const slot = addSlot(item, { start, end });
             visit(child, slot);
@@ -199,8 +199,7 @@ export function unwrappedContent(
     const text = slots.filter(slot => slot !== omit)
         .map(({ span }) => source.slice(span.start, span.end))
         .filter(body => body && (omit || body !== EMPTY_CONTENT)).join(" ");
-    // 低八度逗号不能变成外层调用的实参分隔符
-    return text.includes(",") && isInCallArg(source, item.span.start, syntax) ? `{${text}}` : text;
+    return formatUnwrappedContent(syntax, item.span, text);
 }
 
 /** 跨包装器时取共同容器中的完整对象，禁止跨声部或在不同叠层间拉选 */

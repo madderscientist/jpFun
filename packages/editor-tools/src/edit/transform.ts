@@ -8,14 +8,10 @@ import {
     ASTFunctionNode,
     type ASTNodeBase,
     Fraction,
-    analyzeScoreSyntax,
     compileScore,
     isQuotedString,
-    needsBraces,
     parseNoteName,
-    preprocessSource,
     quoteSourceString,
-    readCall,
     rewriteNoteCall,
     skipSpaces,
     skipSpacesBack,
@@ -25,11 +21,11 @@ import {
 } from "jpfun";
 import { guardStreamEdits } from "./boundaries.js";
 import { boundaryIndex } from "./collections.js";
-import { createScoreEditor } from "./editor.js";
+import type { ScoreEditor } from "./editor.js";
 import { EMPTY_CONTENT } from "./empty-content.js";
 import { isFold } from "./fold.js";
 import { callEdits, functionFields } from "./fields.js";
-import { FunctionDraft, functionSite, type FunctionEditContext } from "./function-call.js";
+import { FunctionDraft, functionSite } from "./function-call.js";
 import { shiftOctave } from "./octave.js";
 import { editSingleRhythm } from "./rhythm.js";
 import { checkSnapshot } from "./transaction.js";
@@ -65,7 +61,6 @@ import {
     type LabelTarget,
     type NoteEditTarget,
     type ScoreEditAction,
-    type ScoreEditIndex,
     type ScoreEditResult,
     type ScoreEditTarget,
     type ScoreInsertSlot,
@@ -77,21 +72,22 @@ import {
  * - 若原音符为显式 `@note(...)` 调用，按位置或命名参数精准重写 `name` / `acc` / `octave` 槽位
  */
 function rewriteNotePitchInPlace(
-    source: string, masked: string, target: NoteEditTarget, nextPitch: string, nextAcc = target.acc,
+    compiled: CompileScoreResult, target: NoteEditTarget, nextPitch: string, nextAcc = target.acc,
 ): SourceEdit[] {
+    const { rawSource: source, maskedSource: masked } = compiled;
     const span = target.ast.sourceSpan;
     if (nextPitch === "-") return [{ span, text: "-" }];
     const unpitched = nextPitch === "0" || nextPitch === "8" || nextPitch === "9";
     const acc = unpitched ? "" : nextAcc;
     const octave = unpitched ? 0 : target.octave;
-    const call = readCall(masked, span.start, span.end);
+    const call = compiled.callsByStart.get(span.start);
     if (call?.span.end === span.end && call.closeParenSpan) {
         return rewriteNoteCall(source, masked, call, { name: nextPitch, acc, octave, absolute: false }, target.ast.hasDefaultAcc);
     }
     // 音名末尾的 `!`（force）不属于音高，原样保留
     const pitchToken = formatPitchToken(nextPitch, acc, octave) + (source[span.end - 1] === "!" ? "!" : "");
     const afterChar = source[span.end] ?? "";
-    const bare = (pitchToken.includes(",") || afterChar === ",") && needsBraces(masked, target.ast);
+    const bare = (pitchToken.includes(",") || afterChar === ",") && compiled.contextAt(span.start)?.type === "content";
     if (bare) return [{ span, text: pitchToken.includes(",") ? `{${pitchToken}}` : pitchToken }];
     let replacement = pitchToken;
     if (afterChar && /[0-9A-Za-z#b',]/.test(afterChar)) {
@@ -117,11 +113,12 @@ function formatCallArgValue(value: string): string {
 
 /** 按声明顺序改写调用中的位置或具名参数，保留引号和排版，缺失参数在末尾追加 */
 function rewriteCallArgs(
-    source: string, masked: string, node: ASTFunctionNode, values: readonly string[],
+    compiled: CompileScoreResult, node: ASTFunctionNode, values: readonly string[],
 ): SourceEdit[] | null {
+    const { rawSource: source } = compiled;
     const { def, sourceSpan: span } = node;
     if (!def || source[span.start] !== "@") return null;
-    const call = readCall(masked, span.start, span.end);
+    const call = compiled.callsByStart.get(span.start);
     if (!call?.closeParenSpan || call.span.end !== span.end) return null;
     if (![def.name].flat().some(name => name.toLowerCase() === call.name.toLowerCase())) return null;
 
@@ -140,14 +137,15 @@ function rewriteCallArgs(
  * 全量清空显式 `@up(host, ...)`/`@down(host, ...)` 且无独立折叠标签时整层拆包还原为宿主。
  */
 function removeFoldMembers(
-    source: string, masked: string, foldAst: ASTFunctionNode, members: readonly ASTNodeBase[],
+    compiled: CompileScoreResult, foldAst: ASTFunctionNode, members: readonly ASTNodeBase[],
 ): SourceEdit[] | null {
+    const { rawSource: source, maskedSource: masked } = compiled;
     const hostNode = foldAst.children?.[0];
     if (members.length === 0 || !hostNode) return [];
     const { start: foldStart, end: foldEnd } = foldAst.sourceSpan;
 
     const allRemoved = members.length === (foldAst.children?.length ?? 0) - 1;
-    const call = source[foldStart] === "@" && allRemoved ? readCall(masked, foldStart, foldEnd) : null;
+    const call = allRemoved ? compiled.callsByStart.get(foldStart) : null;
     if (call?.closeParenSpan && call.span.end === foldEnd && /^(?:up|down)$/i.test(call.name)
         && !(foldAst.label && ASTFunctionNode.findLabelable(hostNode)?.label)) {
         const host = call.args.find(a => !a.nameSpan && a.span.start <= hostNode.sourceSpan.start && a.span.end >= hostNode.sourceSpan.end)?.span;
@@ -180,7 +178,8 @@ function removeFoldMembers(
  * - 力度族（`p+` / `f+` / `mp` / `mf`）互斥：切换时原位替换（保留 `^`/`_` 方向）并清理多余力度，再点同力度卸载全部力度
  * - `$symbol` 与 `@label` 词法器均吞到空白为止，追加时在其后补空格分隔。
  */
-function toggleSymbolOnNote(source: string, masked: string, target: NoteEditTarget, symbolName: string): SourceEdit[] {
+function toggleSymbolOnNote(compiled: CompileScoreResult, target: NoteEditTarget, symbolName: string): SourceEdit[] {
+    const { rawSource: source, maskedSource: masked } = compiled;
     const normalized = symbolName.replace(/^\$/, "");
     const lower = normalized.toLowerCase();
     const isDyn = DYNAMIC_SYMBOL_RE.test(lower);
@@ -197,14 +196,14 @@ function toggleSymbolOnNote(source: string, masked: string, target: NoteEditTarg
     if (foldAst && entries.length) {
         const remove = entries.some(e => e.name === lower);
         const members = entries.slice(remove ? 0 : 1).map(e => e.child);
-        const edits = removeFoldMembers(source, masked, foldAst, members);
+        const edits = removeFoldMembers(compiled, foldAst, members);
         if (!edits) return [];
         if (remove) return guardSymbolBoundaries(source, edits);
         const { sym } = entries[0];
         const symSpan = sym.sourceSpan;
         const replaceEdits = source[symSpan.start] === "$"
             ? [{ span: { start: symSpan.start + 1, end: symSpan.end }, text: normalized }]
-            : rewriteCallArgs(source, masked, sym, [normalized]);
+            : rewriteCallArgs(compiled, sym, [normalized]);
         return replaceEdits ? guardSymbolBoundaries(source, [...replaceEdits, ...edits]) : [];
     }
 
@@ -226,7 +225,8 @@ function toggleSymbolOnNote(source: string, masked: string, target: NoteEditTarg
  *
  * 以 `anchor`（选中目标起点或插入位置）之前最近的拍号为准；只重排拍号后首个音符所在的音轨（单声部即主轨，多声部为第一个声部），其余音轨的小节线保持不变。
  */
-function reflowBarsForCurrentMeter(source: string, index: ScoreEditIndex, anchor: number): SourceEdit[] {
+function reflowBarsForCurrentMeter(score: ScoreEditor, anchor: number): SourceEdit[] {
+    const { source, index } = score;
     const meters = index.streamTargets.filter(t => t.kind === "meter");
     const active = meters[boundaryIndex(meters, m => m.span.start <= anchor) - 1] ?? meters[0];
     if (!active || active.numerator <= 0 || active.denominator <= 0) return [];
@@ -269,7 +269,7 @@ function reflowBarsForCurrentMeter(source: string, index: ScoreEditIndex, anchor
         const insertPos = item.enclosingTupletSpan ? Math.max(item.postGroupInsertEnd, item.enclosingTupletSpan.end) : item.postGroupInsertEnd;
         edits.push({ span: { start: insertPos, end: insertPos }, text: " |" });
     }
-    return guardStreamEdits(source, analyzeScoreSyntax(source).syntax, edits);
+    return guardStreamEdits(source, score.syntax, edits);
 }
 
 /** 编辑后继续定位原谱中的目标，原位置被替换时选中新文本 */
@@ -279,21 +279,12 @@ function mappedSelection(
     return { edits, nextMode, nextSpan: span ? mapSpanThroughEdits(span, edits) : null };
 }
 
-export function applyScoreEditAction(
-    source: string,
-    compiled: CompileScoreResult,
-    index: ScoreEditIndex,
-    target: ScoreEditTarget | null,
-    action: ScoreEditAction,
-): ScoreEditResult {
-    const maskedSource = compiled.maskedSource.length === source.length
-        ? compiled.maskedSource
-        : preprocessSource(source).maskedSource;
-
+export function applyScoreEditAction(score: ScoreEditor, target: ScoreEditTarget | null, action: ScoreEditAction): ScoreEditResult {
+    const { source, compiled, index } = score;
     const keepSelection = (edits: SourceEdit[] = []) => mappedSelection(edits, target?.span, "select");
 
     function insert(at: number | ScoreInsertSlot, text: string, nextMode: ScoreEditResult["nextMode"] = "insert"): ScoreEditResult {
-        const { span, fullText, innerStart, innerEnd } = wrapInsertionText(source, at, text);
+        const { span, fullText, innerStart, innerEnd } = wrapInsertionText(source, at, text, compiled);
         return { edits: [{ span, text: fullText }], nextMode, nextSpan: { start: innerStart, end: innerEnd } };
     }
 
@@ -302,7 +293,7 @@ export function applyScoreEditAction(
     ) {
         if (target?.kind === kind) {
             if (source[target.span.start] !== "@") return keepSelection([{ span: target.span, text: sugar }]);
-            return keepSelection(rewriteCallArgs(source, maskedSource, target.ast, values) ?? []);
+            return keepSelection(rewriteCallArgs(compiled, target.ast, values) ?? []);
         }
         // 小节线接在整组之后，调拍与速度落在小节线后、其他元素前
         if (kind === "bar") return insert(target?.postGroupInsertEnd ?? slot, sugar);
@@ -316,7 +307,7 @@ export function applyScoreEditAction(
             if (target?.kind !== "note" && target?.kind !== "dash") return keepSelection();
             const edits = target.kind === "dash"
                 ? [{ span: target.ast.sourceSpan, text: action.pitch }]
-                : rewriteNotePitchInPlace(source, maskedSource, target, action.pitch);
+                : rewriteNotePitchInPlace(compiled, target, action.pitch);
             if (action.advance === false) return keepSelection(edits);
             const next = adjacentEditTarget(index, target.span, 1);
             return next && (next.kind === "note" || next.kind === "dash")
@@ -327,14 +318,13 @@ export function applyScoreEditAction(
         case "set-accidental": {
             if (target?.kind !== "note") return keepSelection();
             const acc = target.acc === action.acc ? "" : action.acc;
-            return keepSelection(rewriteNotePitchInPlace(source, maskedSource, target, target.pitch, acc));
+            return keepSelection(rewriteNotePitchInPlace(compiled, target, target.pitch, acc));
         }
 
         case "adjust-octave": {
             if (target?.kind !== "note") return keepSelection();
             const octave = stepOctave(target.octave, action.delta);
             if (octave === target.octave) return keepSelection();
-            const score = createScoreEditor(source, { compiled, index });
             const [note] = score.select({ targets: [target] }).notes();
             if (!note) return keepSelection();
             return keepSelection(score.edit(edit => shiftOctave(edit, note, octave - target.octave)).edits);
@@ -343,7 +333,7 @@ export function applyScoreEditAction(
         case "set-rhythm": {
             if (target?.kind !== "note" && target?.kind !== "dash") return keepSelection();
             const { div, dot } = action.rhythm;
-            return editSingleRhythm(createScoreEditor(source, { compiled, index }), target, {
+            return editSingleRhythm(score, target, {
                 div: div === undefined ? undefined : Math.max(0, Math.min(3, Math.trunc(div))),
                 dot: dot === undefined ? undefined : Math.max(0, Math.min(2, Math.trunc(dot))),
             });
@@ -351,20 +341,20 @@ export function applyScoreEditAction(
 
         case "toggle-symbol":
             if (target?.kind !== "note") return keepSelection();
-            return keepSelection(toggleSymbolOnNote(source, maskedSource, target, action.symbol));
+            return keepSelection(toggleSymbolOnNote(compiled, target, action.symbol));
 
         case "insert-grace": {
             if (target?.kind !== "note") return keepSelection();
             const pitch = action.pitch ?? "6";
             const span = target.unitSpan;
-            const group = target.chordParent && !isInCallArg(source, span.start);
+            const group = target.chordParent && compiled.contextAt(span.start)?.type !== "content";
             const pre = action.side === "pre";
             let host = source.slice(span.start, span.end);
             if (!pre && !group) {
                 // 后倚音要绑定整组叠层，并与末尾的标签或记号分隔
                 const fold = !target.chordParent && target.foldAst;
                 if (fold && !(host.startsWith("{") && host.endsWith("}")) && !hasOuterRhythm(fold)
-                    && readCall(maskedSource, fold.sourceSpan.start, fold.sourceSpan.end)?.span.end !== fold.sourceSpan.end) {
+                    && compiled.callsByStart.get(fold.sourceSpan.start)?.span.end !== fold.sourceSpan.end) {
                     host = `{${host}}`;
                 } else if (GREEDY_TOKEN_END_RE.test(host)) host += " ";
             }
@@ -376,13 +366,16 @@ export function applyScoreEditAction(
 
         case "insert-note": {
             const { slot, pitch, acc = "", octave = 0, rhythm, autoBar = true } = action;
-            const noteText = formatNoteWithRhythm(pitch, acc, octave, rhythm);
-            let withBar = noteText;
-            if (!slot.graceSpan && autoBar && slot.meter && slot.measureUsed.clone().add(rhythmDuration(rhythm)).equals(slot.meter.measureDuration)) {
-                const tail = maskedSource.slice(slot.insertAt).trimStart();
-                if (!/^(\||:\||@bar|@\|)/.test(tail)) withBar = `${noteText} |`;
+            const { insertAt, graceSpan } = slot;
+            let text = formatNoteWithRhythm(pitch, acc, octave, rhythm);
+            // 倚音两端续写时 wrapInsertionText 会给整组加花括号
+            const grouped = graceSpan && (insertAt === graceSpan.start || insertAt === graceSpan.end);
+            if (!grouped && text.includes(",") && isInCallArg(source, insertAt, compiled)) text = `{${text}}`;
+            if (!graceSpan && autoBar && slot.meter && slot.measureUsed.clone().add(rhythmDuration(rhythm)).equals(slot.meter.measureDuration)) {
+                const tail = compiled.maskedSource.slice(insertAt).trimStart();
+                if (!/^(\||:\||@bar|@\|)/.test(tail)) text += " |";
             }
-            return insert(slot, withBar);
+            return insert(slot, text);
         }
 
         case "set-bar":
@@ -390,7 +383,7 @@ export function applyScoreEditAction(
 
         case "insert-line-break": {
             const insertPos = target ? target.postGroupInsertEnd : (action.slot ?? index.defaultInsertSlot).insertAt;
-            if (isTopLevelLineBreakAllowed(source, insertPos)) {
+            if (isTopLevelLineBreakAllowed(source, insertPos, compiled)) {
                 const start = skipSpacesBack(source, insertPos - 1) + 1;
                 const end = skipSpaces(source, insertPos, source.length);
                 return {
@@ -419,11 +412,12 @@ export function applyScoreEditAction(
 
         case "reflow-bars": {
             const anchor = target?.span.start ?? (action.slot ?? index.defaultInsertSlot).insertAt;
-            return mappedSelection(reflowBarsForCurrentMeter(source, index, anchor), target?.span);
+            return mappedSelection(reflowBarsForCurrentMeter(score, anchor), target?.span);
         }
 
         case "reflow-lines": {
-            const { type, barsPerLine, ...compileOptions } = action;
+            const { type, barsPerLine, ...options } = action;
+            const compileOptions = { functions: score.functions, ...options };
             const edits = reflowLineBreaks(source, compiled, { ...compileOptions, barsPerLine });
             let nextSpan = target?.span ?? null;
             let next: ScoreEditResult["next"];
@@ -466,30 +460,28 @@ export function applyScoreEditAction(
                 return mappedSelection(edits, neighbor?.span);
             };
             if ((target.kind === "meter" || target.kind === "key") && target.inHeader) return keepSelection();
-            const syntax = analyzeScoreSyntax(source).syntax;
             if (target.kind === "relation") {
-                const edits = deleteRelation(source, maskedSource, target, syntax);
+                const edits = deleteRelation(score, target);
                 return selectNeighbor(Math.min(target.span.start, target.postGroupInsertEnd), 0, edits);
             }
-            const context = { source, compiled, maskedSource, syntax };
             const grace = target.kind === "note" && target.graceBranchParent;
             if (grace && countTemporalsInSubtree(grace.grace, compiled.lowering.astToTemporal, 2) <= 1) {
                 const host = grace.host.sourceSpan;
                 const edit = { span: grace.sourceSpan, text: source.slice(host.start, host.end) };
-                return mappedSelection(deleteWithOrphanCleanup(context, grace.grace, [edit]), host);
+                return mappedSelection(deleteWithOrphanCleanup(score, grace.grace, [edit]), host);
             }
             if (target.kind === "note" && target.chordParent) {
                 const { fold, child } = target.chordParent;
-                const foldEdits = removeFoldMembers(source, maskedSource, fold, [child]);
+                const foldEdits = removeFoldMembers(compiled, fold, [child]);
                 if (!foldEdits) return keepSelection();
-                const edits = deleteWithOrphanCleanup(context, child, foldEdits);
+                const edits = deleteWithOrphanCleanup(score, child, foldEdits);
                 return selectNeighbor(target.span.start, target.unitSpan.end, edits);
             }
             const deletedAst = target.kind === "note"
                 ? target.graceHostParent ?? climbSingleWrappers(target.foldAst ?? target.ast)
                 : climbSingleWrappers(target.ast);
             const edit = { span: deleteRangeCleanly(source, deletedAst.sourceSpan), text: "" };
-            const edits = deleteWithOrphanCleanup(context, deletedAst, [edit]);
+            const edits = deleteWithOrphanCleanup(score, deletedAst, [edit]);
             return selectNeighbor(deletedAst.sourceSpan.start, deletedAst.sourceSpan.end, edits);
         }
     }
@@ -504,16 +496,16 @@ function deletionTarget(item: ScoreObject) {
 }
 
 /** 删除同一容器内的连续对象，保留尚待填写的正文，清理失去端点的关系 */
-export function deleteScoreSelection(context: FunctionEditContext, items: readonly ScoreObject[]): ScoreEditResult {
+export function deleteScoreSelection(context: ScoreEditor, items: readonly ScoreObject[]): ScoreEditResult {
     if (!items.length) return { edits: [], nextMode: "insert", nextSpan: null };
     for (const item of items) checkSnapshot(context, item);
-    const { source, compiled, index } = context;
+    const { source } = context;
     const single = items.length === 1;
     const first = single ? deletionTarget(items[0]) : items[0];
     const { owner, items: siblings } = first.container;
     const whole = siblings.length === items.length;
     if (single && first.target && (!owner || first.target.kind === "relation" || !whole && !isFold(owner.name))) {
-        return applyScoreEditAction(source, compiled, index, first.target, { type: "delete" });
+        return applyScoreEditAction(context, first.target, { type: "delete" });
     }
 
     if (owner && single && whole) {
@@ -530,7 +522,7 @@ export function deleteScoreSelection(context: FunctionEditContext, items: readon
             if (site?.def.extraArgs === "content" && owner.slots.length > 1) {
                 const draft = new FunctionDraft(context, site);
                 draft.removeLayer(owner.slots.indexOf(first.container));
-                const { edits, callStart, callText } = draft.build();
+                const { edits, callStart, callText } = draft.build(false);
                 return { edits, nextMode: "select", nextSpan: { start: callStart, end: callStart + callText.length } };
             }
         }

@@ -8,9 +8,11 @@ import {
     ASTBraceNode,
     analyzeScoreSyntax,
     applySourceEdits,
+    parseGrammar,
     skipSpaces,
     skipSpacesBack,
     type Rect,
+    type ScoreSource,
     type SourceEdit,
     type SourceSpan,
     type SyntaxAnalysis,
@@ -76,30 +78,34 @@ export function unionRects(rects: readonly Rect[]): Rect {
     return left < Infinity ? { x: left, y: top, w: right - left, h: bottom - top } : { x: 0, y: 0, w: 0, h: 0 };
 }
 
-// 同一版词法结果只扫描一次，批量降八度时每个低八度逗号都要查询所在层
-const delimiters = new WeakMap<SyntaxAnalysis, { at: number; open?: string }[]>();
-
-function enclosingDelimiter(source: string, pos: number, syntax = analyzeScoreSyntax(source).syntax) {
-    let index = delimiters.get(syntax);
-    if (!index) {
-        const stack: string[] = [];
-        index = [];
-        for (const { kind, span } of syntax.tokens) {
-            if (kind !== "punctuation") continue;
-            const ch = source[span.start];
-            if (ch === "(" || ch === "{") stack.push(ch);
-            else if (ch === ")" && stack.at(-1) === "(" || ch === "}" && stack.at(-1) === "{") stack.pop();
-            else continue;
-            index.push({ at: span.start, open: stack.at(-1) });
-        }
-        delimiters.set(syntax, index);
-    }
-    return index[boundaryIndex(index, d => d.at < pos) - 1]?.open;
+/** 判断插入点是否直接处于 `@call(...)` 实参顶层 */
+export function isInCallArg(source: string, pos: number, syntax = parseGrammar(source).source): boolean {
+    const context = syntax.contextAt(pos);
+    return !!context && context.type !== "brace";
 }
 
-/** 基于 `analyzeScoreSyntax` 真实语法记号判断 `pos` 是否直接处于 `@call(...)` 实参顶层 */
-export function isInCallArg(source: string, pos: number, syntax?: SyntaxAnalysis): boolean {
-    return enclosingDelimiter(source, pos, syntax) === "(";
+/** 解包时保留实参边界和局部作用域，外面的运算符仍作用于整组 */
+export function formatUnwrappedContent(syntax: SyntaxAnalysis, { start, end }: SourceSpan, text: string) {
+    const { rawSource, tokens } = syntax;
+    const context = syntax.contextAt(start);
+    if (context && context.type !== "brace" && (context.type !== "content" || /[,)]/.test(text))) return `{${text}}`;
+    let right = boundaryIndex(tokens, t => t.span.start < start);
+    let left = right - 1;
+    // 保留局部设置（含变量转发）和注释后的换行
+    while (right < tokens.length && tokens[right].span.start < end) {
+        const token = tokens[right++];
+        if (token.kind === "comment") return `{${text}}`;
+        if (token.kind !== "function" || token.span.start === start) continue;
+        const call = syntax.callsByStart.get(token.span.start);
+        if (call?.dynamic || call?.name.toLowerCase() === "set") return `{${text}}`;
+    }
+    while (tokens[left]?.kind === "comment") left--;
+    while (tokens[right]?.kind === "comment" || tokens[right]?.kind === "label") right++;
+    const before = tokens[left], after = tokens[right];
+    // 连音线和换行不绑定操作数，减时与附点只绑定左侧
+    if (before?.kind === "operator" && !/[()\r\n/.]/.test(rawSource[before.span.start])
+        || after?.kind === "operator" && !/[()\r\n]/.test(rawSource[after.span.start])) return `{${text}}`;
+    return text;
 }
 
 /** 匹配词法末端未结束的 `$symbol` 词元（`$symbol` 吞到空白或 `}` 为止） */
@@ -141,7 +147,7 @@ export function guardSymbolBoundaries(source: string, edits: readonly SourceEdit
 }
 
 /** 判断在 `pos` 处插入/追加词元后是否需要补尾随空格（仅函数实参顶层免除逗号前空格） */
-export function trailingSpace(source: string, pos: number, syntax?: SyntaxAnalysis): string {
+export function trailingSpace(source: string, pos: number, syntax?: ScoreSource): string {
     const next = source[pos] ?? "";
     return next && !/[\s)}]/.test(next) && !(next === "," && isInCallArg(source, pos, syntax)) ? " " : "";
 }
@@ -156,7 +162,7 @@ export function wrapInsertionText(
     source: string,
     slot: number | Pick<ScoreInsertSlot, "insertAt" | "graceSpan">,
     text: string,
-    syntax?: SyntaxAnalysis,
+    syntax?: ScoreSource,
 ) {
     const pos = typeof slot === "number" ? slot : slot.insertAt;
     const grace = typeof slot === "number" ? undefined : slot.graceSpan;
@@ -204,8 +210,8 @@ export function formatNoteWithRhythm(pitch: string, acc: string, octave: number,
  * 判定指定位置是否可以使用顶层双回车 `\n\n` 换行语法糖：
  * `BrNode.deSugarAtom` 仅在括号深度为 0 且不处于 `N:` / `L:` 声部行内时才将 `\n\n` 解析为换行。
  */
-export function isTopLevelLineBreakAllowed(source: string, pos: number, syntax?: SyntaxAnalysis): boolean {
-    if (enclosingDelimiter(source, pos, syntax)) return false;
+export function isTopLevelLineBreakAllowed(source: string, pos: number, syntax = parseGrammar(source).source): boolean {
+    if (syntax.contextAt(pos)) return false;
     const lineStart = source.lastIndexOf("\n", pos - 1) + 1;
     return !/^\s*[NL](?:\([^)]*\))?:/.test(source.slice(lineStart, pos));
 }

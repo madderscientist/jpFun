@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyzeScoreSyntax, compileScore } from "jpfun";
-import { completionsAt, labelJumpAt, labelSymbolAt, parameterCompletionEdit, parameterDocAt } from "@jpfun/editor-tools/language";
+import { analyzeScoreSyntax, compileScore, defaultFunctions } from "jpfun";
+import { argumentAt, completionsAt, definitionsFor, labelJumpAt, labelSymbolAt, parameterCompletionEdit, parameterDocAt } from "@jpfun/editor-tools/language";
 
 const query = (source, pos = source.length) => completionsAt(source, analyzeScoreSyntax(source).syntax, pos);
 const helpAt = (source, pos = source.length) => parameterDocAt(source, analyzeScoreSyntax(source).syntax, pos);
@@ -22,6 +22,14 @@ test("parameter help handles incomplete, named and nested calls", () => {
     for (const source of ["1 2 3", "@unknown(1)", "@set()", "@set(note.)"]) {
         assert.equal(helpAt(source, source.length - 1), null, source);
     }
+});
+
+test("空实参沿用自定义读法，乐谱块内可查询外层参数", () => {
+    const functions = [...defaultFunctions, { def: { name: "pick", args: [{ type: "raw" }] }, rawArgSyntax: () => "label" }];
+    const source = "@up({1@a 2@b}, @pick(";
+    const { syntax } = analyzeScoreSyntax(source, { functions });
+    assert.equal(argumentAt(syntax, source.indexOf("1")).index, 0);
+    assert.deepEqual(labels(completionsAt(source, syntax, source.length, definitionsFor(functions)), "label"), ["a", "b"]);
 });
 
 test("label references bind to their own declaration, including repeated names", () => {
@@ -57,7 +65,7 @@ test("label jumps use AST targets or fall back to declarations without an AST", 
 test("shared completion candidates preserve function, symbol, parameter and label rules", () => {
     assert.ok(labels(query("@br"), "function").includes("@br"));
     assert.ok(labels(query("$tr"), "symbol").includes("$tr"));
-    const parameters = query("@page(width=100px, he");
+    const parameters = query("@page(Width=100px, he");
     assert.ok(labels(parameters, "parameter").includes("height"));
     assert.ok(!labels(parameters).includes("width"));
     for (const source of ["1@a 2@b 3@@c @tie(", "1@a 2@b @volta(a, b, 1, open="]) {
@@ -100,6 +108,8 @@ test("user variables, @fun parameters and custom function signatures appear in c
     assert.ok(help?.doc.includes("d") && help.doc.includes("1"));
     assert.ok(labels(query(callSrc), "parameter").includes("d"));
 
+    assert.ok(labels(query("{@set(local={1}) @"), "function").includes("@local"));
+    assert.ok(!labels(query("@set(m={@")).includes("@fontsize"));
     for (const source of ["@box({@set(local={1})}) @", "@box(@set(local={1}) 1) @"]) {
         assert.ok(!labels(query(source)).includes("@local"), source);
     }

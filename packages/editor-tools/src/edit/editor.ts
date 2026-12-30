@@ -1,6 +1,6 @@
 import {
-    Diagnostic, ErrorDiagnostic, NoteNode, analyzeScoreSyntax, createLayoutResources, defaultFunctions, layoutDocument, lowerScore, preprocessSource,
-    type CallInfo, type CompileScoreOptions, type CompileScoreResult, type LowerScoreResult, type NoteTemporalNode,
+    CompilationError, ErrorDiagnostic, NoteNode, analyzeScoreSyntax, createLayoutResources, defaultFunctions, layoutDocument, lowerScore, parseGrammar,
+    type CallInfo, type CompileScoreOptions, type CompileScoreResult, type Grammar, type LowerScoreResult, type NoteTemporalNode,
     type SourceSpan, type SyntaxAnalysis,
 } from "jpfun";
 import { definitionsFor, functionDefinitions } from "../language.js";
@@ -39,6 +39,7 @@ export type ScoreEditorOptions = CompileScoreOptions & {
 );
 
 export interface ScoreEditor extends Readonly<Required<FunctionEditContext>> {
+    readonly lowered: LowerScoreResult;
     readonly ast: LowerScoreResult["ast"];
     readonly lowering: LowerScoreResult["lowering"];
     readonly structure: ReturnType<typeof createScoreStructure>;
@@ -111,8 +112,8 @@ function select(score: ScoreEditor, input: ScoreSelectionInput): ScoreSelection 
 /** 一份源码快照。语法、语义、排版与交互索引按需计算，共享同一棵 AST */
 export function createScoreEditor(source: string, options: ScoreEditorOptions = {}): ScoreEditor {
     let { syntax, compiled, index } = options;
-    if (compiled && compiled.maskedSource !== source && compiled.maskedSource !== preprocessSource(source).maskedSource) {
-        throw new ErrorDiagnostic("E_EDIT_SNAPSHOT", "编译结果与源码不符", { start: 0, end: 0 });
+    if (compiled && compiled.rawSource !== source || syntax && syntax.rawSource !== source) {
+        throw new ErrorDiagnostic("E_EDIT_SNAPSHOT", "分析结果与源码不符", { start: 0, end: 0 });
     }
     if (index) {
         const events = compiled?.lowering.astToTemporal;
@@ -122,26 +123,36 @@ export function createScoreEditor(source: string, options: ScoreEditorOptions = 
         // 空索引没有可核对的 AST 引用，按需重建
         if (!index.streamTargets.length) index = undefined;
     }
+    let grammar: Grammar | undefined;
     let lowered: LowerScoreResult | undefined = compiled;
+    // 只在语法分析与求值之间保留语法树，先读任一结果都能复用
+    function parse() {
+        const result = grammar ?? parseGrammar(source, options);
+        grammar = syntax || lowered ? undefined : result;
+        return result;
+    }
+    // 复用的语法和编译结果可能来自两次解析，校验时只查已有的索引
+    const ownsCall = (call: CallInfo) => syntax?.callsByStart.get(call.span.start) === call
+        || lowered?.callsByStart.get(call.span.start) === call;
     let structure: ScoreEditor["structure"] | undefined;
     let notes: NoteSite[] | undefined;
-    let callsByStart: Map<number, CallInfo> | undefined;
-    const lower = () => lowered ??= lowerScore(source, options);
     const score: ScoreEditor = {
         source,
+        functions: options.functions ?? defaultFunctions,
         definitions: options.functions ? definitionsFor(options.functions) : functionDefinitions,
         selected: null,
         get insertAt() { return score.structure.insertAt; },
-        get syntax() { return syntax ??= analyzeScoreSyntax(source, options).syntax; },
-        get callsByStart() { return callsByStart ??= new Map(score.calls().map(c => [c.span.start, c])); },
-        get ast() { return lower().ast; },
-        get lowering() { return lower().lowering; },
+        get syntax() { return syntax ??= analyzeScoreSyntax(parse()).syntax; },
+        get lowered() { return lowered ??= lowerScore(parse(), options); },
+        get ast() { return score.lowered.ast; },
+        get lowering() { return score.lowered.lowering; },
         get compiled() {
             if (compiled) return compiled;
-            const result = lower();
-            const resources = createLayoutResources(options.functions ?? defaultFunctions, options);
-            const layout = Diagnostic.capture(result.diagnostics,
-                () => layoutDocument(result.lowering, resources, options), result.ast.sourceSpan);
+            const result = score.lowered;
+            const layout = CompilationError.capture(result.diagnostics, () => {
+                const resources = createLayoutResources(score.functions, options);
+                return layoutDocument(result.lowering, resources, options);
+            }, result.ast.sourceSpan);
             return compiled = { ...result, layout };
         },
         get index() { return index ??= createScoreEditIndex(source, score.compiled); },
@@ -149,7 +160,7 @@ export function createScoreEditor(source: string, options: ScoreEditorOptions = 
         notes: () => notes ??= noteSites(score.lowering),
         calls: () => score.syntax.calls,
         select: input => select(score, input),
-        edit: write => editScore(score, write),
+        edit: write => editScore(score, write, ownsCall),
     };
     return score;
 }

@@ -23,7 +23,6 @@ import {
     VoiceNode,
     VoiceNameTemporal,
     VoicesNode,
-    callArgName,
     chooseLineBreaks,
     compileScore,
     findClosingQuote,
@@ -31,11 +30,10 @@ import {
     DEFAULT_PAGE_CONFIG,
     isLayoutAttachment,
     isQuotedString,
-    preprocessSource,
     quoteSourceString,
-    readCall,
     resolveArgDef,
     resolveConnections,
+    type CallInfo,
     type CompileScoreOptions,
     type CompileScoreResult,
     type ConnectionSpec,
@@ -75,7 +73,6 @@ interface VoiceSys {
     lyricTimes: Fraction[];
     lyrics: VoiceNode["lyrics"];
     end: Fraction;
-    blocked: boolean;
 }
 interface SystemInfo {
     span: SourceSpan;
@@ -247,32 +244,32 @@ function buildRelationPlan(src: string, labels: ReadonlyMap<ASTFunctionNode, AST
     return { epLabels, patches };
 }
 
-/** 省略的端点由解析器从前文补在显式标签之前。 */
-function implicitEnds(masked: string, rel: ASTFunctionNode, call = readCall(masked, rel.sourceSpan.start, rel.sourceSpan.end)) {
+/** 省略的端点由解析器从前文补在显式标签之前 */
+function implicitEnds(rel: ASTFunctionNode, call: CallInfo | undefined) {
     if (!(rel instanceof TieNode || rel instanceof BeamNode)) return [];
-    const written = call?.args.filter(a => a.valueSpan.start < a.valueSpan.end && !callArgName(masked, a)).length ?? 0;
+    const written = call?.args.filter(a => a.valueSpan.start < a.valueSpan.end && !a.name).length ?? 0;
     return rel.endPoints.slice(0, rel.endPoints.length - written);
 }
 
-function formatRelation(src: string, masked: string, rel: ASTFunctionNode, epLabels: ReadonlyMap<ASTFunctionNode, string>): string {
-    const eps = endpointsOf(rel), call = readCall(masked, rel.sourceSpan.start, rel.sourceSpan.end);
+function formatRelation(compiled: CompileScoreResult, rel: ASTFunctionNode, epLabels: ReadonlyMap<ASTFunctionNode, string>): string {
+    const src = compiled.rawSource;
+    const eps = endpointsOf(rel), call = compiled.callsByStart.get(rel.sourceSpan.start);
     const raw = () => src.slice(rel.sourceSpan.start, rel.sourceSpan.end).trim();
     if (!call?.closeParenSpan || eps.length < 2) return raw();
-    if (!eps.some(ep => epLabels.has(ep)) && !implicitEnds(masked, rel, call).length) return raw();
+    if (!eps.some(ep => epLabels.has(ep)) && !implicitEnds(rel, call).length) return raw();
     const names = eps.map(ep => epLabels.get(ep) ?? ep.label);
     if (names.some(n => !n)) return raw();
     if (rel instanceof TieNode || rel instanceof BeamNode) {
-        const named = call.args.filter(a => Boolean(callArgName(masked, a)))
+        const named = call.args.filter(a => a.name)
             .map(a => src.slice(a.span.start, a.span.end).trim());
         return `@${rel.callName}(${[...names, ...named].join(", ")})`;
     }
     const labelDefs = rel.def!.args.filter(arg => arg.type === "label");
     const winners = new Map<number, SourceSpan | undefined>();
     call.args.forEach((a, i) => {
-        const name = callArgName(masked, a);
         const empty = a.valueSpan.start >= a.valueSpan.end;
-        if (empty && !name) return;
-        const def = resolveArgDef(rel.def!, name, i);
+        if (empty && !a.name) return;
+        const def = resolveArgDef(rel.def!, a.name, i);
         const idx = def ? labelDefs.indexOf(def) : -1;
         if (idx >= 0 && idx < names.length) winners.set(idx, empty ? undefined : a.valueSpan);
     });
@@ -283,12 +280,11 @@ function formatRelation(src: string, masked: string, rel: ASTFunctionNode, epLab
 }
 
 /** 显式传参（自定义行距）或紧跟上一次换行（空行）的 br 不能被重排改写 */
-const isFixedBreak = (masked: string, node: ASTNodeBase, repeated: boolean) => repeated
-    || masked[node.sourceSpan.start] === "@" && Boolean(readCall(masked, node.sourceSpan.start, node.sourceSpan.end)?.args.length);
+const isFixedBreak = (compiled: CompileScoreResult, node: ASTNodeBase, repeated: boolean) => repeated
+    || Boolean(compiled.callsByStart.get(node.sourceSpan.start)?.args.length);
 
 function extractStream(
-    src: string,
-    masked: string,
+    compiled: CompileScoreResult,
     items: readonly ASTNodeBase[],
     temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[],
     startT: Fraction,
@@ -298,12 +294,12 @@ function extractStream(
 
     for (const item of items) {
         const name = callNameOf(item);
-        if (name === "br") { if (isFixedBreak(masked, item, lastBr === pieces.length)) blocked = true; lastBr = pieces.length; continue; }
+        if (name === "br") { if (isFixedBreak(compiled, item, lastBr === pieces.length)) blocked = true; lastBr = pieces.length; continue; }
         if (name === "page") { blocked = true; continue; }
         if (item instanceof ASTFunctionNode && endpointsOf(item).length) { rels.push(item); continue; }
         if (item instanceof ASTLabelNode) { pieces.at(-1)?.labels.push(item); continue; }
 
-        if (item instanceof ASTTextNode && !src.slice(item.sourceSpan.start, item.sourceSpan.end).trim()) continue;
+        if (item instanceof ASTTextNode && !compiled.rawSource.slice(item.sourceSpan.start, item.sourceSpan.end).trim()) continue;
         if (name === "set") blocked = true;
         let t0 = cur.clone(), t1 = cur.clone();
         for (const [k, t] of temporalsOf(item).entries()) {
@@ -322,14 +318,15 @@ function extractStream(
 }
 
 /** 仅给正文和歌词值留空，分行时沿用外层调用、别名、参数名和间距等原文 */
-function voiceCallParts(src: string, masked: string, span: SourceSpan, voices: readonly VoiceNode[]) {
+function voiceCallParts(compiled: CompileScoreResult, span: SourceSpan, voices: readonly VoiceNode[]) {
+    const { rawSource: src, maskedSource: masked } = compiled;
     const parts: string[] = [];
     let cursor = span.start;
     for (const voice of voices) {
         const { start, end } = voice.sourceSpan;
-        const call = masked[start] === "@" && readCall(masked, start, end);
-        if (!call || call.span.end !== end) return;
-        const fields = call.args.filter((arg, i) => i === 0 || !resolveArgDef(VoiceNode.def, callArgName(masked, arg), i));
+        const call = compiled.callsByStart.get(start);
+        if (!call || call.dynamic || call.span.end !== end) return;
+        const fields = call.args.filter((arg, i) => i === 0 || !resolveArgDef(VoiceNode.def, arg.name, i));
         if (fields.length !== voice.lyrics.length + 1) return;
         for (const [i, arg] of fields.entries()) {
             const { start, end } = arg.valueSpan;
@@ -344,10 +341,10 @@ function voiceCallParts(src: string, masked: string, span: SourceSpan, voices: r
 }
 
 function extractSystems(
-    src: string, compiled: CompileScoreResult, comments: readonly SourceSpan[],
-    temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[], preserveCalls: boolean,
+    compiled: CompileScoreResult, temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[], preserveCalls: boolean,
 ) {
-    const { maskedSource: masked } = compiled, top = compiled.ast.content;
+    const { rawSource: src, maskedSource: masked, commentSpans: comments, callsByStart } = compiled;
+    const top = compiled.ast.content;
     // 宏展开的音符可能共用定义处的源码位置，按本次展开的事件身份归属歌词槽。
     const lyricNodes = new Set(compiled.layout.hosts.filter(h => h.ports["lyric"]).map(h => h.node));
     const lyricTimesIn = (events: TemporalNodeBase[], track: Track | undefined) => events
@@ -368,48 +365,49 @@ function extractSystems(
     for (let i = 0; i < top.length;) {
         const node = top[i], name = callNameOf(node);
         if (node instanceof ASTTextNode && !src.slice(node.sourceSpan.start, node.sourceSpan.end).trim()) { i++; continue; }
-        if (name === "br") { if (isFixedBreak(masked, node, lastBr === systems.length)) barrier = true; lastBr = systems.length; i++; continue; }
+        if (name === "br") { if (isFixedBreak(compiled, node, lastBr === systems.length)) barrier = true; lastBr = systems.length; i++; continue; }
         if (BARRIER_CALLS.has(name)) { barrier = true; i++; continue; }
 
         if (node instanceof VoiceNode || node instanceof VoicesNode) {
             const multi = node instanceof VoicesNode, vNodes = multi ? node.voices : [node];
-            const preserve = preserveCalls && masked[node.sourceSpan.start] === "@";
-            const callParts = preserve ? voiceCallParts(src, masked, node.sourceSpan, vNodes) : undefined;
+            const call = callsByStart.get(node.sourceSpan.start);
+            const preserve = preserveCalls && !!call;
+            // 动态调用的实参是表达式，展开后的声部或正文还可能指向变量定义处
+            let blocked = !!call?.dynamic;
+            const callParts = preserve && !blocked ? voiceCallParts(compiled, node.sourceSpan, vNodes) : undefined;
             const specs = multi ? node.connectionSpecs : [], conns = multi ? resolveConnections(specs, vNodes.length, node.sourceSpan) : [];
-            let explicitConn = false, customGap = false;
+            let explicitConn = false;
             if (multi && !preserve) {
-                if (masked[node.sourceSpan.start] === "@") {
-                    for (const a of readCall(masked, node.sourceSpan.start, node.sourceSpan.end)?.args ?? []) {
-                        const k = callArgName(masked, a)?.toLowerCase();
-                        if (k === "connect") explicitConn = true; else if (k === "gap" || k === "mingap") customGap = true;
+                if (call) {
+                    for (const { name } of call.args) {
+                        if (name === "connect") explicitConn = true;
+                        else if (name === "gap" || name === "mingap") blocked = true;
                     }
                 } else {
                     explicitConn = node.sourceSpan.start < vNodes[0].sourceSpan.start
                         || vNodes.some((v, k) => k > 0 && Boolean(masked.slice(vNodes[k - 1].sourceSpan.end, v.sourceSpan.start).trim()));
                 }
             }
-            // N:/L: 写不出显式歌词间距，带这些参数的 @voice 不参与重排
-            if (!preserve) for (const v of vNodes) {
-                if (masked[v.sourceSpan.start] !== "@") continue;
-                for (const a of readCall(masked, v.sourceSpan.start, v.sourceSpan.end)?.args ?? []) {
-                    const k = callArgName(masked, a)?.toLowerCase();
-                    if (k === "lyricgap" || k === "lyricrowgap") customGap = true;
-                }
-            }
             const rels: ASTFunctionNode[] = [];
             let explicitBreak = false;
             const voices: VoiceSys[] = vNodes.map(v => {
+                // N:/L: 写不出动态调用或显式歌词间距
+                if (!preserve) {
+                    const voiceCall = multi ? callsByStart.get(v.sourceSpan.start) : call;
+                    if (voiceCall?.dynamic || voiceCall?.args.some(a => a.name === "lyricgap" || a.name === "lyricrowgap")) blocked = true;
+                }
                 const nameHost = temporalsOf(v)[0], raw = v.content as ASTNodeBase;
                 const { start, end } = raw.sourceSpan;
                 // 展开调用也会生成 ASTBraceNode，重排只能搬动调用本身。
-                const expanded = masked[start] === "@" && readCall(masked, start, end)?.span.end === end;
+                const expanded = callsByStart.get(start)?.span.end === end;
                 const braced = raw instanceof ASTBraceNode && !expanded;
                 const items = braced ? raw.content : [raw];
-                const s = extractStream(src, masked, items, temporalsOf, nameHost?.t ?? new Fraction());
+                const s = extractStream(compiled, items, temporalsOf, nameHost?.t ?? new Fraction());
+                blocked ||= s.blocked || !s.pieces.length;
                 explicitBreak ||= s.hasBreak;
                 rels.push(...s.rels);
                 return {
-                    name: v.name, braced, pieces: s.pieces, end: s.end, blocked: s.blocked,
+                    name: v.name, braced, pieces: s.pieces, end: s.end,
                     lyricTimes: lyricTimesIn(temporalsOf(raw), nameHost?.track),
                     lyrics: v.lyrics,
                 };
@@ -429,8 +427,7 @@ function extractSystems(
                 span: { start: node.sourceSpan.start, end: endOff }, sugar: true, callParts, explicitBreak, explicitConn, specs, conns,
                 braceSpace: multi && vNodes.length > 1 ? node.braceSpace : 0, fontSize: node.size, voices, rels,
                 finalBar: voices.every(v => v.pieces.at(-1)?.barType === 2),
-                ok: (preserve ? !!callParts : !customGap && connOk) && !hasComment(comments, node.sourceSpan.start, endOff)
-                    && voices.every(v => v.pieces.length > 0 && !v.blocked),
+                ok: !blocked && (preserve ? !!callParts : connOk) && !hasComment(comments, node.sourceSpan.start, endOff),
             });
             i = idx;
             continue;
@@ -446,13 +443,13 @@ function extractSystems(
             bare.push(cur); b1 = cur.sourceSpan.end; j++;
         }
         const events = bare.flatMap(temporalsOf);
-        const s = extractStream(src, masked, bare, temporalsOf, events[0]?.t ?? new Fraction());
+        const s = extractStream(compiled, bare, temporalsOf, events[0]?.t ?? new Fraction());
         const hasBar = s.pieces.some(p => p.barType >= 0), lastP = s.pieces.at(-1);
         if (!hasBar) barrier = true;
         push({
             span: { start: b0, end: b1 }, sugar: false, explicitConn: false, specs: [], conns: [], braceSpace: 0, fontSize: 18,
             voices: [{
-                name: "", pieces: s.pieces, end: s.end, blocked: s.blocked, lyrics: [],
+                name: "", pieces: s.pieces, end: s.end, lyrics: [],
                 lyricTimes: lyricTimesIn(events, compiled.lowering.rootTrack),
             }],
             rels: s.rels, finalBar: lastP?.barType === 2,
@@ -498,14 +495,14 @@ function groupSystems(systems: readonly SystemInfo[], gapsOk: readonly boolean[]
 }
 
 function buildBlock(
-    src: string,
-    masked: string,
+    compiled: CompileScoreResult,
     systems: readonly SystemInfo[],
     plan: ReturnType<typeof buildRelationPlan>,
     temporalsOf: (n: ASTNodeBase) => TemporalNodeBase[],
     isBlocked: (at: Fraction) => boolean,
     preserveCalls: boolean,
 ) {
+    const { rawSource: src, maskedSource: masked } = compiled;
     const first = systems[0], vc = first.voices.length, sugar = systems.some(s => s.sugar);
     const baseSpecs = (systems.find(s => s.specs.length > 0) ?? first).specs;
     const mergedSpecs = baseSpecs.map((sp, k) => {
@@ -522,7 +519,7 @@ function buildBlock(
         return max ?? new Fraction();
     };
     const rels = systems.flatMap(s => s.rels)
-        .map(r => ({ text: formatRelation(src, masked, r, plan.epLabels), latest: latestOf(r) }));
+        .map(r => ({ text: formatRelation(compiled, r, plan.epLabels), latest: latestOf(r) }));
 
     const voices = Array.from({ length: vc }, (_, v) => {
         const name = systems.map(s => s.voices[v].name).find(Boolean) ?? "";
@@ -681,7 +678,7 @@ export function reflowLineBreaks(
     if (err) throw err;
     if (!source.trim()) return [];
 
-    const { maskedSource: masked } = compiled, { commentSpans } = preprocessSource(source);
+    const { maskedSource: masked, callsByStart } = compiled;
     const { astToTemporal, columns, attachments } = compiled.lowering;
     const temporalsOf = createTemporalLookup(astToTemporal);
     const blocked: { start: Fraction; end: Fraction }[] = [];
@@ -726,7 +723,7 @@ export function reflowLineBreaks(
         return k > 0 && merged[k - 1].end.compare(at) > 0;
     };
 
-    const { systems, gapsOk } = extractSystems(source, compiled, commentSpans, temporalsOf, preserveCalls);
+    const { systems, gapsOk } = extractSystems(compiled, temporalsOf, preserveCalls);
     const rename = new Set<ASTFunctionNode>();
     const position = (ep: ASTFunctionNode) => sourceSite(labels.get(ep) ?? ep).start;
     const targets = [...new Set([...labels.keys(), ...references.keys()])].sort((a, b) => position(a) - position(b));
@@ -751,7 +748,7 @@ export function reflowLineBreaks(
             // 跨声部分段会改变端点的源码顺序，组外的隐式连线无法同步补标签。
             const uses = references.get(ep);
             if (group[0].voices.length > 1 && uses?.some(rel => sourceSite(rel).start >= end
-                && implicitEnds(masked, rel).includes(ep))) continue groupLoop;
+                && implicitEnds(rel, callsByStart.get(rel.sourceSpan.start)).includes(ep))) continue groupLoop;
             if (!label) continue;
             if (span !== label.sourceSpan) {
                 if (referencedNames.has(label.label)) fixed.add(ep);
@@ -772,7 +769,7 @@ export function reflowLineBreaks(
 
     const sugarSpans = systems.filter(s => s.sugar && !s.callParts).map(s => s.span);
     const plan = buildRelationPlan(source, labels, rename);
-    const blocks = groups.map(g => buildBlock(source, masked, g, plan, temporalsOf, isBlocked, preserveCalls));
+    const blocks = groups.map(g => buildBlock(compiled, g, plan, temporalsOf, isBlocked, preserveCalls));
     const eol = source.includes("\r\n") ? "\r\n" : "\n";
     const fixedBars = barsPerLine && barsPerLine > 0 ? Math.trunc(barsPerLine) : 0;
     const chosen: number[][] = blocks.map(() => []);

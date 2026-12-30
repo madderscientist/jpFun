@@ -1,5 +1,5 @@
 import {
-    ParserContext, callArgName, formatLength, isQuotedString, isSettableArg, parseLength, parseString,
+    ParserContext, formatLength, isQuotedString, isSettableArg, parseLength, parseString,
     primaryName, quoteSourceString, resolveArgDef,
     type CallArgumentInfo, type CallInfo, type FunctionArgDef, type FunctionDef, type SourceEdit,
 } from "jpfun";
@@ -29,10 +29,10 @@ export function originalValue(source: string, { original, arg, extra }: Function
 export function functionFields(def: FunctionDef, source = "", call?: CallInfo): FunctionField[] {
     const fields: FunctionField[] = def.args.map(arg => ({ arg }));
     call?.args.forEach((original, index) => {
-        const name = original.nameSpan && source.slice(original.nameSpan.start, original.nameSpan.end);
-        const arg = resolveArgDef(def, name, index);
+        const arg = resolveArgDef(def, original.name, index);
+        const key = original.nameSpan;
         const field: FunctionField = arg ? { arg, original }
-            : { arg: { type: def.extraArgs ?? "raw" }, original, extra: true, name };
+            : { arg: { type: def.extraArgs ?? "raw" }, original, extra: true, name: key && source.slice(key.start, key.end) };
         field.value = originalValue(source, field);
         if (arg) fields[def.args.indexOf(arg)] = field;
         else fields.push(field);
@@ -103,7 +103,7 @@ export function callEdits(def: FunctionDef, fields: readonly FunctionField[], so
         let next: CallArgumentInfo | undefined;
         for (let i = call.args.length - 1; i >= 0; i--) {
             const item = call.args[i];
-            const slot = resolveArgDef(def, callArgName(source, item), i);
+            const slot = resolveArgDef(def, item.name, i);
             if (!slot || !removed.has(slot)) { next = item; continue; }
             let { start, end } = item.span;
             let gap = "";

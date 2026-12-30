@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_PAGE_CONFIG, ParserContext, TextNode, analyzeScoreSyntax, compilePlayback, compileScore } from "jpfun";
+import { DEFAULT_PAGE_CONFIG, ParserContext, TextNode, analyzeScoreSyntax, compilePlayback, compileScore, parseGrammar } from "jpfun";
 import { functionDefinitionsAt } from "@jpfun/editor-tools/language";
 import {
     FunctionDraft,
@@ -31,26 +31,21 @@ import {
 } from "@jpfun/editor-tools/edit";
 import { createPreviewNavigationMap } from "@jpfun/editor-tools/navigation";
 
-function editState(source) {
-    const compiled = compileScore(source);
-    return { source, compiled, index: createScoreEditIndex(source, compiled) };
-}
-
 // target 可以是 streamTargets 下标、index => target 或 null，action 也可由编辑状态生成。
 function runEdit(source, target, action) {
-    const state = editState(source);
-    const { compiled, index } = state;
+    const state = createScoreEditor(source);
+    const { index } = state;
     const resolved = typeof target === "number" ? index.streamTargets[target]
         : typeof target === "function" ? target(index) : null;
     if (target !== null) assert.ok(resolved);
     const command = typeof action === "function" ? action(state) : action;
-    const result = applyScoreEditAction(source, compiled, index, resolved, command);
+    const result = applyScoreEditAction(state, resolved, command);
     const ordered = [...result.edits].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end);
     for (let i = 1; i < ordered.length; i++) {
         assert.ok(ordered[i - 1].span.end <= ordered[i].span.start, `overlapping edits for ${source}`);
     }
     const nextSource = applySourceEditsToText(source, result.edits);
-    const { compiled: nextCompiled, index: nextIndex } = editState(nextSource);
+    const { compiled: nextCompiled, index: nextIndex } = createScoreEditor(nextSource);
     return { nextSource, nextCompiled, nextIndex, result };
 }
 
@@ -79,13 +74,13 @@ function applyRelation(source, command) {
 
 test("melody insertion with rhythm preset and auto-barline on full measure", () => {
     let source = "H.signature: 1=C 4/4";
-    let { compiled, index } = editState(source);
-    let slot = index.defaultInsertSlot;
+    let score = createScoreEditor(source);
+    let slot = score.index.defaultInsertSlot;
     const insert = (pitch, div) => {
-        const res = applyScoreEditAction(source, compiled, index, null, insertNote(slot, pitch, div));
+        const res = applyScoreEditAction(score, null, insertNote(slot, pitch, div));
         source = applySourceEditsToText(source, res.edits);
-        ({ compiled, index } = editState(source));
-        slot = insertSlotAfter(source, compiled, index, res.nextSpan);
+        score = createScoreEditor(source);
+        slot = insertSlotAfter(source, score.compiled, score.index, res.nextSpan);
     };
 
     for (const pitch of ["1", "2", "3", "5"]) insert(pitch, 1);
@@ -94,14 +89,27 @@ test("melody insertion with rhythm preset and auto-barline on full measure", () 
     assert.equal(slot.measureRemaining?.toNumber(), 2);
 
     for (const pitch of ["6", "-"]) insert(pitch, 0);
-    assert.deepEqual(compiled.diagnostics, []);
+    assert.deepEqual(score.compiled.diagnostics, []);
     assert.equal(source.trim(), "H.signature: 1=C 4/4\n1/ 2/ 3/ 5/ 6 - |");
     assert.equal(slot.measureUsed.toNumber(), 0);
 });
 
+test("在裸实参中插入低八度音符时保护逗号", () => {
+    for (const [source, expected] of [
+        ["@box(1 2)", "@box(1 {3,} 2)"],
+        ["@box({1 2})", "@box({1 3, 2})"],
+        ["@grace(5,1 2)", "@grace(5,1 {3,} 2)"],
+        ["@grace(5,1)", "@grace(5,{1 3,})"],
+    ]) {
+        const { compiled, index } = createScoreEditor(source);
+        const slot = insertSlotAfter(source, compiled, index, index.streamTargets.find(t => t.pitch === "1").span);
+        assertEdits([[source, null, { ...insertNote(slot, "3"), octave: -1 }, expected]]);
+    }
+});
+
 test("insertion slot meter progress only counts the preceding element's voice", () => {
     const source = "H.signature: 1=C 4/4\n@voices(@voice({1 2 3}, A), @voice({4}, B))";
-    const { compiled, index } = editState(source);
+    const { compiled, index } = createScoreEditor(source);
     const [a3, b4] = index.streamTargets.slice(-2);
     assert.equal(insertSlotAfter(source, compiled, index, a3.span).measureUsed.toNumber(), 3);
     assert.equal(insertSlotAfter(source, compiled, index, b4.span).measureUsed.toNumber(), 1);
@@ -119,7 +127,7 @@ test("倚音续写留在原分支，连续输入保留本音、主轨时长和�
         ["2>6>1 5", "{2 3 4}>6>1 5"],
         ["1<2 @br() 5", "1<{2 3 4} @br() 5"],
     ]) {
-        let state = editState(source);
+        let state = createScoreEditor(source);
         const duration = state.compiled.lowering.duration;
         let cursor = state.index.streamTargets.find(t => t.pitch === "2").span;
         for (const pitch of ["3", "4"]) {
@@ -138,13 +146,13 @@ test("倚音续写留在原分支，连续输入保留本音、主轨时长和�
 
 test("insertion slot after a line break follows the next line onto the next page", () => {
     const source = "@page(height=230px) 1 @br() 2 @br() 3 @br() 4 @br() 5";
-    const { compiled, index } = editState(source);
+    const { compiled, index } = createScoreEditor(source);
     const [four, five] = index.streamTargets.slice(-2);
     assert.ok(five.region.y > 230, "the last line should be laid out on the second page");
     const { region } = insertSlotAfter(source, compiled, index, four.span);
     assert.equal(region.y + region.h / 2, five.region.y + five.region.h / 2);
 
-    const { index: trailingIndex } = editState("1 @br()");
+    const { index: trailingIndex } = createScoreEditor("1 @br()");
     const first = trailingIndex.streamTargets[0];
     assert.equal(trailingIndex.defaultInsertSlot.region.x, DEFAULT_PAGE_CONFIG.marginLeft);
     assert.equal(trailingIndex.defaultInsertSlot.region.y, first.region.y + first.region.h + 18);
@@ -152,7 +160,7 @@ test("insertion slot after a line break follows the next line onto the next page
 
 test("an explicit page moves both the insertion offset and its visible slot, even on an empty tail page", () => {
     const source = "1 @page() @page(left=70px,top=55px)";
-    const { compiled, index } = editState(source);
+    const { compiled, index } = createScoreEditor(source);
     const page = compiled.layout.pages.at(-1);
     for (const slot of [index.defaultInsertSlot, insertSlotAfter(source, compiled, index, index.streamTargets[0].span)]) {
         assert.equal(slot.insertAt, source.length);
@@ -297,7 +305,7 @@ test("toggling symbols and grace notes on a note", () => {
 
 test("multi-note relation commands (@tie, @gliss, @tuplet) and orphan label cleanup on delete", () => {
     const source = "1/ 2/ 3/ 5/";
-    const { streamTargets } = editState(source).index;
+    const { streamTargets } = createScoreEditor(source).index;
     const targets = [streamTargets[0], streamTargets[2]];
     const relation = kind => index => index.targets.find(t => t.kind === "relation" && t.relationKind === kind);
 
@@ -325,15 +333,25 @@ test("multi-note relation commands (@tie, @gliss, @tuplet) and orphan label clea
     // 关系调用嵌在 @tuplet 内时，只删除该关系，外层连音保持不动
     assert.equal(runEdit("@tuplet({1@a 2@b @tie(a,b) 3 4}, 2) 5", 0, remove).nextSource, "@tuplet({2 3 4}, 2) 5");
 
+    const quoted = '@div(1 @text("(") 2)';
+    const notes = createScoreEditor(quoted).index.streamTargets.filter(t => t.kind === "note");
+    assert.equal(applyRelation(quoted, { kind: "tuplet", targets: notes }), '@div(@tuplet({1 @text("(") 2}, 2))');
+
     const tupletSource = applyRelation(source, { kind: "tuplet", targets, normal: 2 });
     assert.equal(tupletSource, "@tuplet({1/ 2/ 3/}, 2) 5/");
     assert.equal(runEdit(tupletSource, relation("tuplet"), remove).nextSource, source);
     assert.equal(runEdit("@tuplet({1/} {2/ 3/}, 2) 5/", relation("tuplet"), remove).nextSource, "{1/} {2/ 3/} 5/");
+    assert.equal(runEdit("@div(@tuplet({(1 2) 3}, 2) 4)", relation("tuplet"), remove).nextSource, "@div({(1 2) 3} 4)");
+    assert.equal(runEdit("@div(@tuplet(1 2 3,2)/)", relation("tuplet"), remove).nextSource, "@div({1 2 3}/)");
+    assert.equal(runEdit("@tuplet({1 2 3},2)@t /", relation("tuplet"), remove).nextSource, "{1 2 3}@t /");
+    for (const body of ["1 2 3", "{1 2 3}"]) {
+        assert.equal(runEdit(`@if(true,@tuplet(${body},2),{1})`, relation("tuplet"), remove).nextSource, "@if(true,{1 2 3},{1})");
+    }
 });
 
 test("关系独占源码行，保留歌词、换行风格和重名标签的原有引用", () => {
     const source = "N: 1 2 3 4 |\r\nL: a b c d\r\n\r\nN: 5 6";
-    const targets = editState(source).index.streamTargets.slice(0, 3);
+    const targets = createScoreEditor(source).index.streamTargets.slice(0, 3);
     const curve = applyRelation(source, { kind: "tempoCurve", targets, text: "rit.", deltas: [-5, -20] });
     assert.equal(curve, 'N: 1@t1 2 3@t2 4 |\r\nL: a b c d\r\n@tempoCurve(t1, t2, "rit.", -5, -20)\r\n\r\nN: 5 6');
     const compiled = compileScore(curve);
@@ -342,7 +360,7 @@ test("关系独占源码行，保留歌词、换行风格和重名标签的原�
     assert.equal(runEdit(curve, i => i.targets.find(t => t.kind === "relation"), remove).nextSource, source);
 
     const shadowed = "1@a 2@b @tie(a,b) | 3@a 4@b |";
-    const notes = editState(shadowed).index.streamTargets.filter(t => t.kind === "note");
+    const notes = createScoreEditor(shadowed).index.streamTargets.filter(t => t.kind === "note");
     const hidden = applyRelation(shadowed, { kind: "tempoCurve", targets: notes, deltas: [15] });
     assert.equal(hidden, '1@t1 2@b @tie(t1,b) | 3@a 4@b |\n@tempoCurve(t1, b, "", 15)');
     assert.deepEqual(compilePlayback(compileScore(hidden).lowering).tempoMap.map(p => p.performance), [0, 3]);
@@ -369,7 +387,7 @@ test("按函数签名回填、增删变长参数和改写自定义函数调用",
 });
 
 function draftContext(source) {
-    return { ...editState(source), syntax: analyzeScoreSyntax(source).syntax, insertAt: source.length, selected: null };
+    return { ...createScoreEditor(source), insertAt: source.length };
 }
 
 test("改写内外调用各自的参数，保留被覆盖的实参与原始格式", () => {
@@ -472,7 +490,7 @@ test("空叠层与倚音按同位置的 0 预留数字盒，保留空位的零�
     function structure(source) {
         const compiled = compileScore(source, { functions: editorFunctions });
         const index = createScoreEditIndex(source, compiled);
-        return createScoreStructure({ source, compiled, index, syntax: analyzeScoreSyntax(source).syntax });
+        return createScoreStructure({ source, compiled, index });
     }
     for (const source of ['@up(2, "")', '@down({#3}, "")', '@grace({1}, {""})', '@set(fontsize=28px) @grace(3, @up(1, ""))']) {
         const [hole] = structure(source).holes;
@@ -484,8 +502,7 @@ test("空叠层与倚音按同位置的 0 预留数字盒，保留空位的零�
 });
 
 test("其他语法糖生成的空文字保留样式", () => {
-    const ctx = new ParserContext({ source: "~~" });
-    ctx.registerFunctions(editorFunctions);
+    const ctx = new ParserContext(parseGrammar("~~", { functions: editorFunctions }));
     const text = ctx.parseCallNode({
         kind: "call", typed: true, name: "text", span: { start: 0, end: 2 },
         args: new Map([[0, ""], ["align", "right"]]),
@@ -707,7 +724,7 @@ test("barline reflow uses the nearest preceding meter of the selection or insert
 
 test("rest target reports the measure count of @rest", () => {
     const source = "@meter(4,4) 1 2 3 4 | @rest(3) |";
-    const rest = editState(source).index.streamTargets.find(t => t.kind === "rest");
+    const rest = createScoreEditor(source).index.streamTargets.find(t => t.kind === "rest");
     assert.equal(rest?.measures, 3);
 });
 
@@ -726,7 +743,7 @@ test("span mapping absorbs the replacement text of partially overlapping edits",
 
 test("preview hit detection resolves both existing targets and the insertion slot", () => {
     const source = "1 2 3";
-    const { compiled, index } = editState(source);
+    const { compiled, index } = createScoreEditor(source);
     const navigation = createPreviewNavigationMap(compiled);
     const slot = index.defaultInsertSlot;
     const hitCenter = ({ region }, activeSlot) =>
@@ -750,7 +767,7 @@ test("paren tie relations: indexing, direct deletion, and endpoint deletion clea
     const tieAt = pos => index => editTargetAt(index, pos);
 
     // 连续连音 (1 (2) 3) 通过各括号精确区分两条关系，空白不误中，且预览点击返回配对关系
-    const { compiled, index } = editState("(1 (2) 3)");
+    const { compiled, index } = createScoreEditor("(1 (2) 3)");
     const navigation = createPreviewNavigationMap(compiled);
     for (const [open, close] of [[0, 5], [3, 8]]) {
         const tie = editTargetAt(index, open);
@@ -800,7 +817,7 @@ test("paren tie relations: indexing, direct deletion, and endpoint deletion clea
         ["@set(m={1}) (@m() 2)", 1, remove, "@set(m={1}) @m()"],
         // $symbol 词法器吞到空白或 }，在 ) 前追加/卸载符号、删后继/关系、解包 @tuplet、重排小节线或拆嵌套节奏时始终补空格
         ["(1 2)", 1, toggle("tr"), "(1 2^$tr )"],
-        ["@div((1 2))", 1, toggle("tr"), "@div((1 2^$tr ))"],
+        ["@div({(1 2)})", 1, toggle("tr"), "@div({(1 2^$tr )})"],
         ["(1 2^$tr ^{$p})", 1, toggle("p"), "(1 2^$tr )"],
         ["(1 2^$tr 3)", 2, remove, "(1 2^$tr )"],
         ["(1 2^$tr @tie())", tieAt(9), remove, "(1 2^$tr )"],
@@ -809,12 +826,13 @@ test("paren tie relations: indexing, direct deletion, and endpoint deletion clea
         ["({1 2^$tr}/)", 0, rhythm(2), "(1// 2/^$tr )"],
         ["{(1 {2 3^$tr}/) 4}/", 0, rhythm(2), "(1// 2// 3//^$tr ) 4/"],
         ["@meter(4,4) (1 2^$tr |) 3 4", 0, reflowBars, "@meter(4,4) (1 2^$tr ) 3 4 |"],
-        // 调用实参顶层拆掉 () 且内部含低八度逗号时对整个实参补 {} 保护；无逗号直接删除
-        ["@div((1, 2))", tieAt(5), remove, "@div({1, 2})"],
-        ["@div((1, 2))", 1, remove, "@div({1,})"],
-        ["@div((1 2))", tieAt(5), remove, "@div(1 2)"],
-        ["@div((1 (2) 3,))", tieAt(8), remove, "@div({(1 2) 3,})"],
-        ["@div((1 (2) 3,))", 1, remove, "@div({1 3,})"],
+        // 调用实参内拆掉连音线时保留保护低八度逗号的花括号
+        ["@div({(1, 2)})", tieAt(6), remove, "@div({1, 2})"],
+        ["@div({(1, 2)})", 1, remove, "@div({1,})"],
+        ["@div({(1 2)})", tieAt(6), remove, "@div({1 2})"],
+        ["@div({(1 (2) 3,)})", tieAt(9), remove, "@div({(1 2) 3,})"],
+        ["@div({(1 (2) 3,)})", 1, remove, "@div({1 3,})"],
+        ["@div((1, n=2) 2)", tieAt(5), remove, "@div(1, n=2) 2"],
         // 含 $symbol 与显式关系的组合删除不产生重叠补丁
         ["(1 2@a 3@b ^$tr @tie(a,b)) 4", 2, remove, "(1 2) 4"],
         // 尾随插入槽与小节线重排自动跨过配对右括号 )（含跨行/注释/嵌套花括号/尾随标签与括号内关系调用），同时不越出 N: { ... }
@@ -850,12 +868,12 @@ test("paren tie relations: indexing, direct deletion, and endpoint deletion clea
     assert.equal(reflowedSelected?.kind, "note");
     assert.equal(reflowedSelected?.pitch, "3");
 
-    // 裸调用实参内对跨/含括号区间建 @tuplet，自动包入完整闭合 ) 或以 {} 保护外层实参，不静默改变后续音符时值
-    const div = "@div(1 (2 3) 4)";
-    const { streamTargets } = editState(div).index;
+    // 对跨/含括号区间建 @tuplet，选区末尾的连音线右括号随最后一个音符移入正文
+    const div = "@div({1 (2 3) 4})";
+    const { streamTargets } = createScoreEditor(div).index;
     const wrap = count => applyRelation(div, { kind: "tuplet", targets: streamTargets.slice(0, count), normal: 2 });
     const wrapped = wrap(3);
-    assert.equal(wrapped, "@div(@tuplet({1 (2 3)}, 2) 4)");
+    assert.equal(wrapped, "@div({@tuplet({1 (2 3)}, 2) 4})");
     assert.deepEqual(compileScore(wrapped).diagnostics, []);
     assert.equal(wrap(2), "@div({@tuplet({1 (2}, 2) 3) 4})");
 
@@ -864,7 +882,7 @@ test("paren tie relations: indexing, direct deletion, and endpoint deletion clea
         ["(1 2)", "(1@o1 2@o2)\n@ottava(o1, o2, 1)"],
         ["(1 2)@a", "(1@o1 2)@a\n@ottava(o1, a, 1)"],
     ]) {
-        const targets = editState(relSrc).index.streamTargets.slice(0, 2);
+        const targets = createScoreEditor(relSrc).index.streamTargets.slice(0, 2);
         const next = applyRelation(relSrc, { kind: "ottava", targets, shift: 1 });
         assert.equal(next, expected, relSrc);
         assert.deepEqual(compileScore(next).diagnostics, [], relSrc);

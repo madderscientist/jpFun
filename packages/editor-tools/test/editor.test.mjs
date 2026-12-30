@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyzeScoreSyntax, compileScore } from "jpfun";
+import { CompilationError, analyzeScoreSyntax, compileScore } from "jpfun";
 import {
     applyRelationCommand, applySourceEditsToText, createScoreEditor, createScoreEditIndex,
-    deleteScoreSelection, setRhythm, shiftOctave,
+    deleteScoreSelection, expandFunction, functionSite, setRhythm, shiftOctave, unwrappedContent,
 } from "@jpfun/editor-tools/edit";
 
 function rewrite(source, ...steps) {
@@ -28,7 +28,38 @@ test("语法快照可直接改参，未写完的乐谱也能保留固定与变�
         edit.call(tie).setArg("height", "2em");
     });
     assert.equal(applySourceEditsToText(source, edits), "@tempo( 84 ) 1@a 2@b @dyn(a,b,dv=2) @tie(a,b,height=2em) @n(");
-    assert.throws(() => score.ast, { code: "E_UNTERMINATED_CALL" });
+    const [stale] = createScoreEditor(source).calls();
+    assert.throws(() => score.edit(edit => edit.call(stale)), { code: "E_EDIT_SNAPSHOT" });
+    assert.throws(() => score.ast, error => error instanceof CompilationError && error.cause.code === "E_UNTERMINATED_CALL");
+});
+
+test("独立复用语法和编译结果时，两处的调用共用同一份草稿", () => {
+    const source = "@n(1)";
+    const { syntax } = analyzeScoreSyntax(source);
+    const compiled = compileScore(source);
+    for (const options of [{ compiled }, { syntax }, { syntax, compiled }]) {
+        const score = createScoreEditor(source, options);
+        const { edits } = score.edit(edit => {
+            const draft = edit.call(score.compiled.callsByStart.get(0));
+            assert.equal(edit.call(score.calls()[0]), draft);
+            draft.setArg("octave", "1");
+        });
+        assert.equal(score.structure.items[0].call, score.compiled.callsByStart.get(0));
+        assert.equal(applySourceEditsToText(source, edits), "@n(1, octave=1)");
+    }
+});
+
+test("解开组合时保护裸实参边界、整组时值和局部设置", () => {
+    for (const [source, expected] of [
+        ["@div(@box({(1 2) 3}) 4)", "{(1 2) 3}"],
+        ["@box(1 2)/", "{1 2}"],
+        ["@box({@set(note.octave=5) C}) C", "{@set(note.octave=5) C}"],
+        ["@set(f=@set) @box({@f(note.octave=5) C}) C", "{@f(note.octave=5) C}"],
+    ]) {
+        const score = createScoreEditor(source);
+        const box = score.structure.items.find(item => item.name === "box");
+        assert.equal(unwrappedContent(score, box), expected);
+    }
 });
 
 test("同版选区共用 AST，按完整音符或相交范围去重，改写后映射选区", () => {
@@ -37,6 +68,7 @@ test("同版选区共用 AST，按完整音符或相交范围去重，改写后�
     const [first] = score.notes();
     assert.equal(score.structure.items[0].ast, first.ast);
     assert.equal(score.compiled.lowering, score.lowering);
+    assert.equal(score.compiled.callsByStart, score.syntax.callsByStart);
     assert.equal(score.index.streamTargets[0].ast, first.ast);
     const ranges = [{ start: 1, end: source.indexOf("0 X") }, { start: 2, end: 5 }];
     assert.equal(score.select({ ranges, match: "contained" }).notes().length, 2);
@@ -58,6 +90,17 @@ test("谱面沿正文取音，选中连音线或函数调用时保护端点和�
         const item = score.structure.items.find(i => i.name === name);
         const notes = score.select({ items: [item] }).notes();
         assert.deepEqual(notes.map(n => n.ast.name), name === "div" ? ["3", "4"] : []);
+    }
+
+    for (const body of ["@f(@m,{2})", "@f(@m,{2})^4", "4^@f(@m,{2})"]) {
+        const alias = createScoreEditor(`@set(f=@up,m={1}) 3 ${body} @m()`);
+        const item = alias.structure.items[1];
+        assert.equal(alias.structure.items.length, 3);
+        assert.equal(functionSite(alias, item), undefined);
+        assert.equal(expandFunction(alias.source, alias.syntax, alias.ast.content[2]), body);
+        assert.throws(() => deleteScoreSelection(score, [item]), { code: "E_EDIT_SNAPSHOT" });
+        const { edits } = deleteScoreSelection(alias, [item]);
+        assert.equal(applySourceEditsToText(alias.source, edits), "@set(f=@up,m={1}) 3 @m()");
     }
 });
 
@@ -90,6 +133,7 @@ test("复用编译结果和索引只接受同一源码、同一编译轮次", ()
     const index = createScoreEditIndex(source, compiled);
     const stale = { code: "E_EDIT_SNAPSHOT" };
     assert.throws(() => createScoreEditor(source, { index }), stale);
+    assert.throws(() => createScoreEditor(source, { syntax: analyzeScoreSyntax("1").syntax }), stale);
     assert.throws(() => createScoreEditor(source, { compiled: compileScore(source), index }), stale);
     assert.throws(() => createScoreEditor(source.replace("1@a", "3@a"), { compiled, index }), stale);
     const score = createScoreEditor(source, { compiled, index });
@@ -199,6 +243,15 @@ test("多声部简写合并内部修改，保留声部归属和歌词", () => {
         edit.call(group.slots[1].items[0]).setArg("name", "lead");
     });
     assert.deepEqual(createScoreEditor(moved).ast.content[0].voices.map(v => v.name), ["lead", ""]);
+});
+
+test("歌词行名无法写成参数名时保留声部简写", () => {
+    for (const name of ["Part A", '"bad)"', "a,b", "lyricGap"]) {
+        const score = createScoreEditor(`N: 1\nL(${name}): hi\nN: 2`);
+        const group = score.ast.content[0];
+        assert.equal(expandFunction(score.source, score.syntax, group), score.source);
+        assert.throws(() => score.edit(edit => edit.call(group.voices[1]).setArg("name", "B")), { code: "E_EDIT_CALL" });
+    }
 });
 
 test("同一调用的参数、减时与附点合并一次，两种提交顺序等价", () => {
