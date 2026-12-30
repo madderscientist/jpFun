@@ -1,4 +1,4 @@
-import { scoreTimeToSeconds, secondsToScoreTime, type PlaybackPlan } from "jpfun";
+import { compilePlayback, scoreTimeToSeconds, secondsToScoreTime, type LoweringResult, type PlaybackPlan } from "jpfun";
 import { createMidiBlob } from "./midi-export.js";
 import { constrain, downloadBlob, fileBaseName, requiredElement } from "./platform.js";
 import {
@@ -21,10 +21,10 @@ export interface PlaybackController {
     readonly active: boolean;
     readonly hasPlan: boolean;
     setActive(active: boolean): void;
-    setPlan(plan: PlaybackPlan): void;
+    setScore(lowering: LoweringResult): PlaybackPlan["diagnostics"];
     setError(message: string, hasDiagnostic?: boolean): void;
     seekScoreTime(scoreTime: number): void;
-    downloadMidi(planForExport: () => PlaybackPlan): Promise<void>;
+    downloadMidi(scoreForExport: () => LoweringResult): Promise<void>;
     pause(): void;
     invalidate(): void;
     destroy(): void;
@@ -299,11 +299,11 @@ export function createPlaybackController(options: PlaybackControllerOptions): Pl
     status.addEventListener("click", () => {
         if (statusHasDiagnostics) options.showDiagnostics();
     });
-    async function downloadMidi(planForExport: () => PlaybackPlan) {
+    async function downloadMidi(scoreForExport: () => LoweringResult) {
         try {
             const fileName = `${fileBaseName(options.getFileName())}.mid`;
             // 导出专用计划不装入播放器；没有可用谱面时仍保持走带禁用。
-            const blob = await createMidiBlob(plan ?? planForExport(), savedSettings);
+            const blob = await createMidiBlob(plan ?? compilePlayback(scoreForExport()), savedSettings);
             downloadBlob(blob, fileName);
             if (plan) showPlanStatus("MIDI 已生成");
         } catch (error) {
@@ -323,18 +323,20 @@ export function createPlaybackController(options: PlaybackControllerOptions): Pl
             isActive = active;
             if (active) void activate();
         },
-        setPlan(nextPlan) {
+        setScore(lowering) {
+            plan = compilePlayback(lowering);
             showProgress = false;
-            plan = nextPlan;
             while (savedSettings.length < plan.tracks.length) {
                 savedSettings.push({ program: 0, overrideProgram: false, volume: 100, muted: false, solo: false });
             }
             settings = savedSettings.slice(0, plan.tracks.length);
             player.setPlan(plan, settings);
-            if (audioAvailable === true) renderMixer();
-            if (audioAvailable === true) showPlanStatus();
-            else if (audioAvailable === false) setStatus("error", audioError);
+            if (audioAvailable) {
+                renderMixer();
+                showPlanStatus();
+            } else if (audioAvailable === false) setStatus("error", audioError);
             else if (isActive) void prepareAudio();
+            return plan.diagnostics;
         },
         setError(message, hasDiagnostic = false) {
             showProgress = false;

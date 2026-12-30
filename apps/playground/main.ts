@@ -5,7 +5,6 @@ import {
     CompilationError,
     Diagnostic,
     ErrorDiagnostic,
-    compilePlayback,
     compileScore,
     lowerScore,
     type NotationFactory,
@@ -30,8 +29,8 @@ import {
 } from "./preview.js";
 import { initializeTheme } from "./theme.js";
 import { createWorkspaceController, type LeftTab } from "./workspace.js";
-import { createPlaybackController, type PlaybackController } from "./playback.js";
-import { createVisualEditController, type VisualEditController } from "./visual/controller.js";
+import type { PlaybackController } from "./playback.js";
+import type { VisualEditController } from "./visual/controller.js";
 import {
     createScoreEditor, editorFunctions, reflowLineBreaks,
     type ScoreChange, type ScoreEditResult, type ScoreEditor,
@@ -231,15 +230,52 @@ document.addEventListener("drop", event => {
     }, 1500);
     showStatusError("文件已拒绝", reason);
 }, { capture: true });
-function activateTab(tab: LeftTab) {
-    playback?.setActive(tab === "playback");
-    visualEdit?.setActive(tab === "visual");
+
+async function activateTab(tab: LeftTab) {
+    if (tab !== "playback") playback?.setActive(false);
+    if (tab !== "visual") visualEdit?.setActive(false);
+    try {
+        let controller;
+        if (tab === "playback") controller = playback ?? await loadPlayback();
+        else if (tab === "visual") controller = visualEdit ?? await loadVisualEdit();
+        if (workspace.getSourceTab() === tab) controller?.setActive(true);
+    } catch (error) {
+        if (workspace.getSourceTab() !== tab) return;
+        workspace.revealSource();
+        showStatusError(tab === "playback" ? "播放加载失败" : "交互编辑加载失败", error);
+    }
+}
+
+async function loadVisualEdit() {
+    const { createVisualEditController } = await import("./visual/controller.js");
+    if (workspace.getSourceTab() !== "visual") return;
+    return visualEdit ??= createVisualEditController({
+        ensureCompiled,
+        compileOptions,
+        applyEdits: commitCheckedEdits,
+        onUndo: () => !editor.composing && undo({ state: editor.state, dispatch: writeAndRender }),
+        onRedo: () => !editor.composing && redo({ state: editor.state, dispatch: writeAndRender }),
+        onHighlightsChanged: preview.showVisualHighlights,
+        onRevealInSource(span) {
+            workspace.revealSource();
+            revealSourcePosition(editor, { from: span.start, to: span.end }, true);
+        },
+        onStatusError: showStatusError,
+    });
+}
+
+async function loadPlayback() {
+    const { createPlaybackController } = await import("./playback.js");
+    return playback ??= createPlaybackController({
+        requestPlan: ensurePlaybackPlan,
+        showDiagnostics: () => workspace.showResult("problems"),
+        getFileName: currentFileName,
+        onScorePosition: preview.showPlaybackPosition,
+    });
 }
 
 const workspace = createWorkspaceController(editor, {
-    onSourceTabReselect() {
-        void documents.open();
-    },
+    onSourceTabReselect: () => void documents.open(),
     onSourceTabChanged: activateTab,
 });
 preview = createPreviewController({
@@ -248,47 +284,14 @@ preview = createPreviewController({
         if (workspace.getSourceTab() !== "source") return;
         revealSourcePosition(editor, range, select);
     },
-    onSeekPlayback(scoreTime) {
-        playback?.seekScoreTime(scoreTime);
-    },
-    isPlaybackActive() {
-        return workspace.getSourceTab() === "playback";
-    },
-    isVisualEditActive() {
-        return workspace.getSourceTab() === "visual";
-    },
-    onVisualClick(x, y, tolerance, page, extend) {
-        visualEdit?.handlePreviewClick(x, y, tolerance, page, extend);
-    },
+    onSeekPlayback: scoreTime => playback?.seekScoreTime(scoreTime),
+    isPlaybackActive: () => playback?.active ?? false,
+    isVisualEditActive: () => visualEdit?.active ?? false,
+    onVisualClick: (x, y, tolerance, page, extend) => visualEdit?.handlePreviewClick(x, y, tolerance, page, extend),
 });
 const diagnostics = createDiagnosticsController({
     editor,
     showSource: workspace.revealSource,
-});
-playback = createPlaybackController({
-    requestPlan: ensurePlaybackPlan,
-    showDiagnostics() {
-        workspace.showResult("problems");
-    },
-    getFileName: currentFileName,
-    onScorePosition(scoreTime) {
-        preview.showPlaybackPosition(scoreTime);
-    },
-});
-visualEdit = createVisualEditController({
-    ensureCompiled,
-    compileOptions,
-    applyEdits: commitCheckedEdits,
-    onUndo: () => !editor.composing && undo({ state: editor.state, dispatch: writeAndRender }),
-    onRedo: () => !editor.composing && redo({ state: editor.state, dispatch: writeAndRender }),
-    onHighlightsChanged(highlights, reveal) {
-        preview.showVisualHighlights(highlights, reveal);
-    },
-    onRevealInSource(span) {
-        workspace.revealSource();
-        revealSourcePosition(editor, { from: span.start, to: span.end }, true);
-    },
-    onStatusError: showStatusError,
 });
 
 function source(): string {
@@ -340,29 +343,22 @@ function updateDocumentStatus() {
     statusMessage.title = "";
 }
 
-function compilePlaybackPlan({ source, compiled }: ScoreEditor) {
-    playbackSource = source;
+function ensurePlaybackPlan(current = ensureCompiled()) {
+    if (!current || !playback) return false;
+    if (playbackSource === current.source) return playback.hasPlan;
+    playbackSource = current.source;
     playbackDiagnostics = [];
     try {
-        const plan = compilePlayback(compiled.lowering);
-        playbackDiagnostics = plan.diagnostics;
-        playback?.setPlan(plan);
+        playbackDiagnostics = playback.setScore(current.compiled.lowering);
         return true;
     } catch (error) {
         if (error instanceof CompilationError) playbackDiagnostics = error.diagnostics;
         else if (error instanceof Diagnostic) playbackDiagnostics = [error];
-        playback?.setError(`播放编译失败：${String(error)}`, playbackDiagnostics.length > 0);
+        playback.setError(`播放编译失败：${String(error)}`, playbackDiagnostics.length > 0);
         return false;
     } finally {
         updateDocumentStatus();
     }
-}
-
-function ensurePlaybackPlan() {
-    const current = ensureCompiled();
-    if (!current) return false;
-    if (playbackSource !== current.source) return compilePlaybackPlan(current);
-    return playback?.hasPlan ?? false;
 }
 
 function ensureCompiled() {
@@ -406,9 +402,6 @@ function compileAndRender(checked?: ScoreEditor) {
         const current = checked ?? compileDocument(editor.state);
         const { source: sourceText, compiled } = current;
         latest = current;
-        if (playbackSource !== sourceText) {
-            playbackDiagnostics = [];
-        }
         preview.render(compiled);
         publishSemanticAst(editor, compiled.ast);
         visualEdit?.onCompiled(current);
@@ -416,7 +409,7 @@ function compileAndRender(checked?: ScoreEditor) {
             + `${compiled.layout.lineCount} 行 · ${compiled.layout.pages.length} 页 · `
             + `${compiled.layout.bounds.w.toFixed(0)} × ${compiled.layout.bounds.h.toFixed(0)}`;
         if (playback?.active && playbackSource !== sourceText) {
-            compilePlaybackPlan(current);
+            ensurePlaybackPlan(current);
         } else updateDocumentStatus();
         // 非致命诊断靠标签徽标提示，不抢面板；只有从中断恢复时才切回预览
         if (fatal) {
@@ -477,7 +470,8 @@ function runSourceEdit(operation: PitchOperation | "reflow-lines", barsPerLine?:
     const unchanged = reflow ? "换行无需修改" : "音高无需修改";
     const tab = workspace.getSourceTab();
     if (tab === "visual") {
-        const changed = reflow ? visualEdit?.reflowLines(barsPerLine) : visualEdit?.transformPitch(operation);
+        if (!visualEdit) return showStatusError("交互编辑加载中", "请稍后重试");
+        const changed = reflow ? visualEdit.reflowLines(barsPerLine) : visualEdit.transformPitch(operation);
         if (!changed && statusMessage.dataset.state !== "error") {
             statusMessage.textContent = unchanged;
         } else if (changed && statusMessage.dataset.state === "ok") {
@@ -544,9 +538,10 @@ for (const button of exportFormatButtons) {
         exportButton.disabled = true;
         for (const item of exportFormatButtons) item.disabled = true;
         try {
-            if (format === "midi") await playback?.downloadMidi(() =>
-                compilePlayback((latest?.compiled ?? lowerScore(source())).lowering));
-            else await preview.download(format, normalizedExportPpi(), currentFileName());
+            if (format === "midi") {
+                const controller = playback ?? await loadPlayback();
+                await controller.downloadMidi(() => (latest?.compiled ?? lowerScore(source())).lowering);
+            } else await preview.download(format, normalizedExportPpi(), currentFileName());
             closeExportMenu(true);
         } catch (error) {
             showStatusError("导出失败", error);

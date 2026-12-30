@@ -1,3 +1,4 @@
+import "./scorepad.css";
 import {
     CompilationError, GraceNode, isQuotedString, PageNode, primaryName, quoteSourceString, SymbolNode, TextNode, VoiceNode,
     type CompileScoreOptions, type Rect, type SourceEdit, type SourceSpan,

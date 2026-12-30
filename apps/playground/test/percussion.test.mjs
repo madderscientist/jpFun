@@ -82,8 +82,12 @@ globalThis.document = {
     head: { append: script => queueMicrotask(() => script.dispatchEvent(new Event("load"))) },
 };
 
+function loweringOf(source) {
+    return lowerScore(source).lowering;
+}
+
 function planOf(source) {
-    return compilePlayback(lowerScore(source).lowering);
+    return compilePlayback(loweringOf(source));
 }
 
 function settingsFor(plan) {
@@ -148,7 +152,7 @@ async function controllerFor(context, source) {
     if (source) {
         controller.setActive(true);
         await tick();
-        controller.setPlan(planOf(source));
+        controller.setScore(loweringOf(source));
         await tick();
     }
     const control = label => created.findLast(element => element.attributes["aria-label"] === label);
@@ -176,8 +180,8 @@ test("mixer settings survive re-planning, even after a voice is briefly removed"
     const instrument = control("声部 2 乐器");
     instrument.value = "41";
     instrument.dispatchEvent(new Event("change"));
-    controller.setPlan(planOf("1"));
-    controller.setPlan(planOf("@stack({1}, {2})"));
+    controller.setScore(loweringOf("1"));
+    controller.setScore(loweringOf("@stack({1}, {2})"));
     assert.equal(control("声部 2 乐器").value, "41");
 });
 
@@ -294,15 +298,15 @@ test("MIDI export without a valid layout neither installs a playback plan nor cl
     const { controller, elements } = await controllerFor(context);
     controller.setError("请先修复排版错误");
     MidiTrackStub.exported.length = 0;
-    await controller.downloadMidi(() => planOf(source));
+    await controller.downloadMidi(() => loweringOf(source));
     const events = MidiTrackStub.exported.flatMap(track => track.events);
     assert.deepEqual(noteOnPitches(events), [60, 62, 64, 65]);
-    await assert.rejects(controller.downloadMidi(() => planOf("@up({1 2},3)")),
+    await assert.rejects(controller.downloadMidi(() => loweringOf("@up({1 2},3)")),
         error => error instanceof CompilationError && error.cause.code === "E_UP_INVALID_CHILD");
     assert.equal(controller.hasPlan, false);
     assert.equal(elements.get("#playbackToggle").disabled, true);
     assert.equal(elements.get("#playbackStatus").textContent, "请先修复排版错误");
-    controller.setPlan(planOf("5"));
+    controller.setScore(loweringOf("5"));
     await controller.downloadMidi(() => assert.fail("reuse the installed plan rather than recompiling"));
 });
 
