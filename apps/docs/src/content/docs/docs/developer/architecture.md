@@ -13,19 +13,22 @@ jpFun 的排版主线将源码逐步转换为三种表示：**函数调用树、
 
 ```mermaid
 flowchart TB
-  Functions["函数定义：语法与行为"]
-  Source["源码"] -->|解析| AST["AST：函数调用树"]
-  AST -->|Lowering：产生事件、组织时间| Columns["时间列：TemporalNode 与 Track"]
-  AST -->|Lowering：建立附属关系| Attachments["Attachment：关系与附属对象"]
-  Columns --> Layout["Layout：测量、对齐、确定坐标"]
+  Functions["函数定义"]
+  Source["源码"] -->|parseGrammar| Grammar["Grammar<br/>语法节点与索引"]
+  Grammar -->|analyzeScoreSyntax| Syntax["高亮与补全"]
+  Grammar -->|按作用域求值| AST["AST<br/>函数调用树"]
+  AST -->|Lowering| Columns["时间列与轨道"]
+  AST -->|Lowering| Attachments["Attachment<br/>关系与附属对象"]
+  Columns --> Layout["Layout<br/>测量、对齐与排版"]
   Attachments --> Layout
-  Layout --> Geometry["谱面对象与最终几何"]
-  Geometry -->|Paint：按坐标绘制| Output["SVG / Canvas"]
-  Columns --> State["Playback：建立演奏状态和控制流索引"]
+  Layout --> Geometry["带坐标的谱面对象"]
+  Geometry -->|Paint| Output["SVG / Canvas"]
+  Columns --> State["Playback<br/>演奏状态与控制流"]
   Attachments --> State
-  State --> Playback["展开反复与跳转，组织演奏区间与声音"]
-  Playback --> Plan["播放计划：定时事件与时间映射"]
-  Functions -.->|参数与语法糖| AST
+  State --> Playback["展开反复与跳转<br/>组织演奏区间"]
+  Playback --> Plan["播放计划<br/>事件与时间映射"]
+  Functions -.->|参数声明与语法糖| Grammar
+  Functions -.->|构造节点| AST
   Functions -.->|时间行为| Columns
   Functions -.->|附属规则| Attachments
   Functions -.->|测量与布局规则| Layout
@@ -34,9 +37,9 @@ flowchart TB
 
 ### AST：建立函数调用树
 
-解析器把源码中的记号转换为函数调用，并根据内容的嵌套关系建立 AST。显式调用和语法糖都归入同一套函数模型，例如 `1/` 表达减时函数作用于音符，树中由减时节点包含音符节点。
+解析分两轮。第一轮按函数声明读取源码，生成 `Grammar`，编辑器据此提供高亮与补全。第二轮在当前作用域中求值，把显式调用和语法糖构造成 AST。
 
-函数类定义一种记号的名称、参数、语法糖和处理行为；AST 节点则表示源码中一次具体的调用，保存这次调用的参数、子节点和源码位置。树的结构表达“谁包含谁、谁修饰谁”。
+AST 节点保存具体调用的参数、子节点和源码位置。树的结构表达“谁包含谁、谁修饰谁”。例如 `1/` 和 `@div(1)` 都由减时节点包含音符节点。
 
 ### Lowering：将元素组织成时间列
 
@@ -68,7 +71,7 @@ Playback 把反复和跳转决定的路线分成连续的列区间，逐段访�
 
 | 对象 | 生成时机 | 后续作用 |
 | --- | --- | --- |
-| 函数 AST 节点 | 解析具体调用时 | 在 Lowering 中产生事件、修饰内容或建立关系 |
+| 函数 AST 节点 | 在乐谱中执行调用或组合语法糖时 | 在 Lowering 中产生事件、修饰内容或建立关系 |
 | TemporalNode | AST 节点在 Lowering 中产生 | 保存记谱时间，按自身能力参与布局与绘制，或发布演奏区间、修改已发布的音段和写入演奏速度 |
 | Attachment | Lowering 建立关系或汇总事件时 | 按自身能力参与布局、绘制、演奏状态编辑、播放控制或音段连接 |
 | 局部装饰 | Layout 根据主体携带的装饰信息创建 | 扩展主体的尺寸、连接位置或绘制内容 |

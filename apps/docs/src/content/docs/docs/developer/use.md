@@ -62,22 +62,26 @@ const pages = renderLayoutPagesToSvg(result.layout);
 ## `compileScore` 的输入与输出
 
 ```ts
-compileScore(source, options?): CompileScoreResult
+compileScore(input: string | Grammar, options?: CompileScoreOptions): CompileScoreResult
 ```
 
-`source` 是完整的 jpFun 源码。`compileScore` 会依次完成预处理、解析、时间固化和布局，并保留每个阶段对外有用的结果：
+`input` 可以是完整的 jpFun 源码，也可以是 `parseGrammar` 返回的 `Grammar`。`compileScore` 依次完成解析、时间固化和布局，保留每个阶段对外有用的结果。
 
 | 字段 | 内容 | 常见用途 |
 | --- | --- | --- |
+| `rawSource` | 本次解析的原文 | 保存源码、核对快照 |
+| `commentSpans` | 注释区间 | 定位注释 |
+| `callsByStart` | 按起点索引全部显式调用，含未选分支 | 读取实参和分隔符 |
+| `contextAt(pos)` | 光标所在的实参或乐谱块，顶层为 `undefined` | 判断参数类型、插入位置和补全作用域 |
 | `lineStarts` | 每个原始行（含续行）在源码中的起始偏移 | 把诊断位置换算成行列号 |
-| `maskedSource` | 注释、续行符和字符串外 CRLF 中的 CR 经等长空格替换后的源码 | 按原始偏移检查有效源码字符 |
+| `maskedSource` | 用空格遮盖注释、续行等区间的等长源码 | 按原始偏移检查有效源码字符 |
 | `diagnostics` | 解析和固化阶段共享的诊断 | 展示语法、参数和音乐时间问题 |
-| `layout.diagnostics` | 上述诊断的副本和本轮布局诊断 | 展示本次编译和排版的全部问题 |
+| `layout.diagnostics` | 上述诊断数组的副本和本轮布局诊断 | 展示本次编译和排版的全部问题 |
 | `ast` | 完整 AST 根节点 | 源码工具、自定义分析 |
 | `lowering` | 记谱时间、音高、轨道和关系对象 | 播放、MIDI 或时间分析 |
 | `layout` | 页面、对象位置和最终几何 | SVG、Canvas 或自定义渲染 |
 
-`maskedSource` 是预处理阶段的中间结果，与输入源码等长，所有字符偏移仍对应原始源码。预览可以借它判断一次源码点击是否落在已被掩码的注释内。保存文档时应使用原始源码。
+所有源码区间都使用原文的 UTF-16 偏移，左闭右开。
 
 编译选项用于设置应用级默认值和替换引擎依赖：
 
@@ -87,17 +91,17 @@ const compiled = compileScore(source, {
 });
 ```
 
-`variables` 直接传给根 `ParserContext`，覆盖系统默认值；`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
+`variables` 直接传给根 `ParserContext`，覆盖系统默认值。`fontsize` 使用 px 数值。也可以传入自定义变量，值为数字、字符串、布尔或长度，乐谱中在参数里写 `@名字` 读取，也可参与表达式，例如 `@text(@title)`、`@text("《" + @title + "》")`。
 
 - `textMeasurer` 替换默认文本测量器，适合需要匹配特定字体度量的应用。
-- `functions` 替换内置函数注册表。扩展默认能力时，将 `defaultFunctions` 和自定义函数组成新数组。
+- `functions` 在解析源码时替换内置函数注册表。扩展默认能力时，将 `defaultFunctions` 和自定义函数组成新数组。传入 `Grammar` 时沿用解析时的函数表。
 - `solver` 替换横向求解算法，默认是 `solveSpring`。它的第 5 个参数可调 `damping`、`maxIter`、`eps` 和 `crossPunish`，例如 `solver: (...args) => solveSpring(...args, { maxIter: 200 })`，通常不需要。自定义算法见[替换求解算法](../layout-algorithm/#替换求解算法)。
 
 页面尺寸、边距和页码属于乐谱内容，通过源码中的 `@page(...)` 设置。
 
 ## 处理诊断
 
-能够恢复的问题会进入 `compiled.layout.diagnostics`，编译仍然返回可用的 AST 和布局。每条诊断都包含稳定的 `code`、说明文字 `message`、源码偏移 `span` 以及可选的结构化参数 `params`：
+能够恢复的问题会进入 `compiled.layout.diagnostics`，编译仍然返回可用的 AST 和布局。每条诊断都包含稳定的 `code`、说明文字 `message`、源码偏移 `span` 以及可选的结构化参数 `params`。这些字段都是只读的。
 
 ```ts
 import { ErrorDiagnostic, compileScore } from "jpfun";
@@ -116,19 +120,19 @@ for (const diagnostic of compiled.layout.diagnostics) {
 }
 ```
 
-需要自定义多语言提示时，可在编译前替换静态格式化函数 `Diagnostic.format(code, message, params)`；完整的占位符说明与全部 `E_*` / `W_*` 列表见 [错误与警告码参考](../../reference/diagnostics/)。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
+需要自定义多语言提示时，可在解析源码前替换静态格式化函数 `Diagnostic.format(code, message, params)`。完整的占位符说明与全部 `E_*` / `W_*` 列表见 [错误与警告码参考](../../reference/diagnostics/)。`toLineCol` 返回从 1 开始的行号和列号，适合没有文本编辑器模型的环境。CodeMirror 可以直接使用 `doc.lineAt(diagnostic.span.start)`，VS Code 则可使用 `document.positionAt(...)`，不必再做一次行起点查找。
 
-无法恢复的错误会让 `compileScore`、`lowerScore` 和 `compilePlayback` 抛出中断编译的那条 `Diagnostic`，因此处理用户输入时还应包住调用。它的 `diagnostics` 依次包含中断前已收集的诊断，末尾是它自身；单独抛出、未经编译入口的诊断只包含自身。中断点之后的源码没有被检查，修复后再次编译才会报告。其他异常属于内部错误，应原样展示，不要假定它带有源码位置。`Diagnostic` 的 `toString()` 返回 `code: message`。
+遇到致命诊断时，`compileScore`、`lowerScore` 和 `compilePlayback` 会抛出 `CompilationError`，其他异常原样抛出。`error.cause` 是中断编译的那条 `Diagnostic`。只读数组 `error.diagnostics` 包含本次编译收集的诊断，最后一条是 `error.cause`。编辑器仍可用 `analyzeScoreSyntax` 查看整份源码的语法诊断。
 
 ```ts
-import { Diagnostic, compileScore } from "jpfun";
+import { CompilationError, compileScore } from "jpfun";
 
 try {
   const compiled = compileScore(source);
   showScore(compiled.layout);
   showDiagnostics(compiled.layout.diagnostics);
 } catch (error) {
-  if (error instanceof Diagnostic) showDiagnostics(error.diagnostics);
+  if (error instanceof CompilationError) showDiagnostics(error.diagnostics);
   else showInternalError(error);
 }
 ```
@@ -177,7 +181,7 @@ renderLayoutPagesToCanvas(
 
 ## 生成播放计划
 
-布局和播放并列消费 `lowering`。只需要播放、导出 MIDI 或分析演奏顺序时，用 `lowerScore` 跳过布局。它接受 `functions` 和 `variables`，返回上表中除 `layout` 外的字段；解析和时间固化的诊断仍会保留。
+布局和播放并列消费 `lowering`。只需要播放、导出 MIDI 或分析演奏顺序时，用 `lowerScore` 跳过布局。它也接受源码或 `Grammar`，返回上表中除 `layout` 外的字段。
 
 ```ts
 import { compilePlayback, Fraction, lowerScore, performanceTimeToBpm, performanceTimeToSeconds } from "jpfun";
@@ -206,7 +210,7 @@ for (const event of plan.events) {
 
 `flowEnd` 是演奏路线终点，`performanceDuration` 是含休止与余音的总时值，两者都用 QN 表示。`durationSeconds` 是总秒数。`tracks` 只包含实际发声的轨道。播放器可用 `secondsToScoreTime(plan, seconds)` 显示谱面进度。Fine 后若有余音，播放进度停在路线终点。点击谱面时，`scoreTimeToSeconds(plan, qn)` 定位到最早演奏的一遍。
 
-应用负责音频设备、实时调度和 MIDI 字节编码。检查 `score.diagnostics` 中的谱面诊断，并合并 `plan.diagnostics` 中的演奏诊断（包括速度曲线重叠等警告）。阻止编译的问题会抛出带源码位置的诊断，其 `diagnostics` 保留本阶段中断前的诊断。
+应用负责音频设备、实时调度和 MIDI 字节编码。检查 `score.diagnostics` 中的谱面诊断，并合并 `plan.diagnostics` 中的演奏诊断（包括速度曲线重叠等警告）。`compilePlayback` 抛出 `CompilationError` 时，`error.diagnostics` 只包含本次播放编译的诊断。
 
 异常庞大的反复结构可以通过 `{ maxFlowSteps }` 显式提高默认的 65,536 列访问预算；超过预算会抛出错误，而不会返回截断的计划。时间映射、区间协议与事件结构见[播放](../playback/)，浏览器中的计划缓存和设备适配见[编辑器集成](../editor/)。
 
@@ -351,7 +355,7 @@ const compiled = compileScore("1 ^ $dizi.dy", { functions });
 
 ## 只分析编辑器语法
 
-`analyzeScoreSyntax` 为编辑器提供轻量语法分析，识别函数调用和 token，并尽量容忍尚未输入完整的代码：
+`analyzeScoreSyntax` 为编辑器提供词元、调用区间和语法诊断，也能处理尚未输入完整的调用。
 
 ```ts
 import { analyzeScoreSyntax } from "jpfun";
@@ -359,7 +363,7 @@ import { analyzeScoreSyntax } from "jpfun";
 const { syntax, diagnostics } = analyzeScoreSyntax(source);
 ```
 
-它提供语法高亮、函数名悬浮、补全和输入过程诊断所需的结构，具体的编辑器交互仍由应用实现。需要 AST、播放或渲染时使用 `compileScore`。两条路径共享同一套语法定义，但承担不同的容错边界，具体配合方式见[编辑器集成](../editor/)。
+需要同时高亮和预览时，先用 `parseGrammar(source, { functions })` 解析一次，把结果分别传给 `analyzeScoreSyntax` 和 `compileScore`。只调整变量或排版选项时可以复用这份 `Grammar`。[编辑器集成](../editor/)
 
 ## 进一步阅读
 

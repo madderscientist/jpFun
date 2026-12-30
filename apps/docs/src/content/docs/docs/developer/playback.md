@@ -35,7 +35,7 @@ Web Audio、Web MIDI 和 Standard MIDI File 适配器消费同一事件计划。
 
 `compilePlayback(lowering, options?)` 返回 `PlaybackPlan`。
 
-`options.maxFlowSteps` 限制反复、房子等控制流访问时间列的次数，默认 65,536，必须是正安全整数。超过上限时抛出 `E_PLAYBACK_FLOW_LIMIT`，不返回部分计划。
+`options.maxFlowSteps` 限制反复、房子等控制流访问时间列的次数，默认 65,536，必须是正安全整数。超过上限时抛出 `CompilationError`，`error.cause.code` 为 `E_PLAYBACK_FLOW_LIMIT`。
 
 | `PlaybackPlan` 字段 | 内容 |
 | --- | --- |
@@ -189,7 +189,7 @@ interface PlaybackNoteInput extends PlaybackSpanInput {
 
 `playbackMarks` 由 Temporal 声明，折叠成员的标记映射到宿主所在列。attachment 可以通过 `playbackFlow(columnOf)` 用自身端点声明区间，但不能单独声明标记。
 
-显式 flow 的 `range` 必须是时间列内的升序闭区间，`jump` 目标必须位于 `0..columns.length`，其中 `columns.length` 表示跳到文末。不符合要求时分别抛出 `E_PLAYBACK_FLOW_RANGE` 或 `E_PLAYBACK_FLOW_JUMP`。
+显式 flow 的 `range` 必须是时间列内的升序闭区间，`jump` 目标必须位于 `0..columns.length`，其中 `columns.length` 表示跳到文末。不符合要求时分别报告 `E_PLAYBACK_FLOW_RANGE` 或 `E_PLAYBACK_FLOW_JUMP`。
 
 `scoreMap` 把连续访问的列组织成左闭右开的区间。区间内演奏位置与记谱位置等速前进。每次跳转先取目标记谱位置的速度、曲线相位、拍号和各轨音色，再读取区间内的变化。例如后倚音在谱面 7/8 QN 处把速度从 120 改成 60 BPM。D.S. 回到 1/2 QN 时恢复 120 BPM，再次经过 7/8 QN 时改为 60 BPM。
 
@@ -357,7 +357,7 @@ accent 原地修改 velocity；ornament 返回多个子音段，下一层 transf
 
 ## 协议诊断
 
-编译错误以带源码位置的诊断抛出，其 `diagnostics` 附带中断前已收集的诊断。区间与速度写入使用以下诊断。
+遇到致命诊断时，`compilePlayback` 抛出 `CompilationError`。`error.cause` 是带源码位置的原始诊断，也是本轮播放诊断 `error.diagnostics` 的最后一条。区间与速度写入使用以下诊断。
 
 | 代码 | 触发条件 |
 | --- | --- |

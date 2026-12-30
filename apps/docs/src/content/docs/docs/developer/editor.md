@@ -8,12 +8,13 @@ sidebar:
 ```mermaid
 flowchart TB
   Doc(["宿主 · 当前源码"])
-  Doc -->|analyzeScoreSyntax| Syntax["词元与调用区间"]
+  Doc -->|parseGrammar| Grammar["Grammar<br/>语法节点与索引"]
+  Grammar -->|analyzeScoreSyntax| Syntax["词元与调用区间"]
   subgraph Compile["compileScore"]
     direction LR
     Music["lowerScore<br/>AST 与时间流"] --> Layout["layoutDocument<br/>排版坐标"]
   end
-  Doc --> Compile
+  Grammar --> Compile
   Syntax --> Language["/language<br/>补全与提示"]
   Doc -->|source| Score["/edit<br/>createScoreEditor"]
   Syntax -.->|syntax| Score
@@ -30,7 +31,7 @@ flowchart TB
 
 **保留用户的写法。** `jpfun` 解析音符，`@jpfun/editor-tools` 依据源码区间生成局部补丁。上例只给 `2` 加八度点、把 `octave` 的值改为 `1`，保留原来的减时线、空格和函数别名。
 
-**同一次编辑共用一份快照。** `analyzeScoreSyntax` 提供词元和调用区间。`compileScore` 内部先用 `lowerScore` 生成 AST 和时间流，再交给 `layoutDocument` 排版。`createScoreEditor` 按需计算，图中的虚线表示可以传入同一版本的结果供它复用。
+**同一次编辑共用一份快照。** `createScoreEditor` 按需解析源码，高亮和编译共用一份 `Grammar`。图中的虚线表示宿主可以传入同一版本的分析和编译结果。
 
 **命令决定改什么，宿主负责提交。** 同一条命令接收源码或谱面选区，返回补丁和选区映射。CodeMirror、VS Code 等宿主验证并一次写入所有补丁，恢复选区和记录撤销历史。[Playground 实现](https://github.com/madderscientist/jpFun/tree/HEAD/apps/playground/)
 
@@ -128,7 +129,7 @@ console.log(applySourceEditsToText(pair.source, beamed.edits));
 
 ### 提交修改并保留撤销历史
 
-`score.edit` 返回 `ScoreChange`。Playground 用补丁合成候选源码，编译并检查 `compiled.diagnostics` 中的 `ErrorDiagnostic`。验证通过后复用编译结果渲染。[提交实现](https://github.com/madderscientist/jpFun/blob/HEAD/apps/playground/main.ts)
+`score.edit` 返回 `ScoreChange`。Playground 先用补丁构造 CodeMirror 事务，复用新文档的语法树编译。`compiled.diagnostics` 中没有 `ErrorDiagnostic` 才提交事务，并复用编译结果渲染。[提交实现](https://github.com/madderscientist/jpFun/blob/HEAD/apps/playground/main.ts)
 
 CodeMirror 把 `{ span, text }` 转为 `{ from: span.start, to: span.end, insert: text }`，用一次 `dispatch` 提交。用 `change.mapSpan` 恢复选区并保留方向，空光标沿用编辑器的位置映射。谱面选区在新索引中找回两端对象。[文本事务](https://github.com/madderscientist/jpFun/blob/HEAD/apps/playground/editor.ts) · [谱面控制器](https://github.com/madderscientist/jpFun/blob/HEAD/apps/playground/visual/controller.ts)
 
@@ -144,11 +145,11 @@ CodeMirror 把 `{ span, text }` 转为 `{ from: span.start, to: span.end, insert
 
 ### 文档更新与宿主适配
 
-`createScoreEditor(source)` 按需分析。`score.syntax` 和 `score.calls()` 来自 `analyzeScoreSyntax`，调用尚未闭合时仍能查询实参。先读 `score.notes()` 会调用 `lowerScore`，再访问 `score.compiled` 只需继续排版。两次读取共享同一棵 AST，`score.compiled.ast === score.ast`。[解析流程](../parser/)
+`score.syntax` 和 `score.calls()` 来自 `analyzeScoreSyntax`，调用尚未闭合时仍能查询实参。先读 `score.notes()` 会调用 `lowerScore`，再访问 `score.compiled` 只需继续排版。两次读取共享同一棵 AST，`score.compiled.ast === score.ast`。[解析流程](../parser/)
 
 已有分析结果时，用 `createScoreEditor(source, { syntax, compiled })` 复用它们。缓存的 `index` 要和生成它的 `compiled` 一起传入。自定义函数表、字体测量器和记谱法也要与预览一致。异步排版结束后，先核对文档版本再发布结果。
 
-Playground 随输入更新 `syntaxField`，清空 `semanticField` 和导航映射，停止旧播放计划。停止输入 180 ms 后编译预览，期间执行命令可用 `ensureCompiled()` 立即编译。成功后，`publishSemanticAst` 发布新 AST，两个编辑页共享当前 `ScoreEditor`。
+Playground 随输入更新高亮，清空旧 AST 和导航映射，停止旧播放计划。预览编译时复用高亮时的 `Grammar`，编译成功后源码页和交互页共享同一个 `ScoreEditor`。
 
 #### 在 VS Code 中复用命令
 
@@ -168,7 +169,7 @@ Playground 随输入更新 `syntaxField`，清空 `semanticField` 和导航映�
 | 去糖替换、音高变换 | `score.edit`、`shiftOctave`、`transformNotes` | `CodeActionProvider`、`WorkspaceEdit` |
 | 自动断行重排 | `reflowLineBreaks(source, compiled, options)` | `DocumentRangeFormattingEditProvider` / `CodeActionProvider` |
 | 标签跳转与重命名 | `labelJumpAt`、`labelSymbolAt` | `DefinitionProvider`、`RenameProvider` |
-| 诊断 | `compiled.diagnostics` + `plan.diagnostics` + 抛出错误的 `diagnostics` | `DiagnosticCollection` |
+| 诊断 | `compiled.diagnostics` + `plan.diagnostics` + 编译中断时的 `error.diagnostics` | `DiagnosticCollection` |
 | 谱面预览 | `paintLayoutPages` + `RecordingPainter`，按页重放到 SVG / Canvas | Webview |
 | 源码 / 谱面双向定位 | `node.ast.sourceSpan` + 主体内容框、`region.sourceSpan ?? attachment.sourceSpan` + 区域 | Webview 消息 + `TextEditor.selection` |
 | 分页、缩放与打印 | `layout.pages` + 前端页面组装 | Webview / Webview 打印 |
@@ -188,7 +189,7 @@ Playground 的左侧面板在源码、播放、交互、设置之间切换，右
 
 需要单音操作或步进输入时，从 `item.target` 取得 `ScoreEditTarget`。`score.index` 返回 `createScoreEditIndex(source, compiled)` 的结果。宿主也可通过 `editTargetAt` 按源码位置查找，或用 `editHitAt` 按谱面坐标查找。以 `#1'/.@a` 为例，改音高只需定位 `target.ast.sourceSpan` 中的 `#1'`。`target.span` 还覆盖减时线和附点，`target.unitSpan` 进一步包含尾随标签。
 
-用 `applyScoreEditAction(source, compiled, index, target, action)` 执行单步命令。用 `index.defaultInsertSlot` 在谱尾续写，用 `insertSlotAfter` 在指定对象后续写。结果的 `nextMode` 和 `nextSpan` 指示提交后要选中对象还是进入插入态。Playground 点按音高键原位改音，按数字键改音后步进，下一目标可由 `adjacentEditTarget` 查找。
+用 `applyScoreEditAction(score, target, action)` 执行单步命令，直接复用当前快照。用 `score.index.defaultInsertSlot` 在谱尾续写，用 `insertSlotAfter` 在指定对象后续写。结果的 `nextMode` 和 `nextSpan` 指示提交后要选中对象还是进入插入态。Playground 点按音高键原位改音，按数字键改音后步进，下一目标可由 `adjacentEditTarget` 查找。
 
 删除连续选区时，直接把 `continuousSelection` 返回的同层对象交给 `deleteScoreSelection(score, items)`。它会清理失去端点的关系。删除声部的最后一个音会留下空位，继续删除空位会移除声部并调整连谱号，最后一个声部被移除时整组一起删除。
 
@@ -200,7 +201,7 @@ Playground 工具栏的音高菜单在源码页和交互页都使用当前页的
 
 `shiftOctave` 接受整数偏移，按书写音高改写八度，保留变音号、`!` 和原有音名体系。Playground 用 ↑ / ↓ 或八度按钮升降选中音符的八度，点中间的图标归零。面板按简谱显示的点数限制步进，达到三点后只能向内收。遇到由表达式生成的音名，`shiftOctave` 会报告 `E_NOTE_TRANSFORM`。
 
-绝对与相对音高互转、升降半音使用 `jpfun` 的 `transformNotes(source, lowering, operation, ranges, relower)`。互转保持实际音高，升降半音沿用原来的音名体系和调号。休止符、占位符和打击音会被跳过，颤音等派生音继续按原调号生成。低八度逗号可能需要引号或花括号保护，例如 `@n(C3)` 转相对音高得到 `@n("1,")`，`@div(C3, 1)` 得到 `@div({1,}, 1)`。
+绝对与相对音高互转、升降半音使用 `jpfun` 的 `transformNotes(score.lowered, operation, ranges, relower)`。互转保持实际音高，升降半音沿用原来的音名体系和调号。休止符、占位符和打击音会被跳过，颤音等派生音继续按原调号生成。低八度逗号可能需要引号或花括号保护，例如 `@n(C3)` 转相对音高得到 `@n("1,")`，`@div(C3, 1)` 得到 `@div({1,}, 1)`。
 
 开启 `note.carry` 后，要区分改写八度与升降半音。改写八度后按新位置的变音记忆读谱。转相对音高时使用字母音名推导出的显示记号，转绝对音高时使用按记忆读出的音高。同一小节内混用不同的 `carry` 设置可能使互转改变实际音高。
 
@@ -278,7 +279,7 @@ const functionForms: Record<string, FunctionFormRenderer> = {
 
 #### 语法着色
 
-按顺序遍历 `syntax.tokens`，将每个 `{ kind, span }` 转成编辑器的着色区间。词元按起点升序排列且互不重叠。`preprocessSource` 等长屏蔽注释、续行转义和字符串外 CRLF 中的 CR，偏移可直接用于原文。
+按顺序遍历 `syntax.tokens`，将每个 `{ kind, span }` 转成编辑器的着色区间。词元按起点升序排列且互不重叠。`syntax.commentSpans` 和 `syntax.callsByStart` 分别提供注释区间和按起点查询的调用，偏移可直接用于原文。
 
 | kind | playground CSS 变量 | VS Code semantic token type |
 | --- | --- | --- |
@@ -299,7 +300,7 @@ VS Code 的 semantic tokens 异步提供。若首次打开文档时需要立即�
 
 #### 补全
 
-用 `callAt(syntax.calls, pos)` 找到最内层调用，再用 `argumentIndexAt` 和 `nameSpan`、`equalsSpan`、`valueSpan` 区分参数位置、名字和值。`parameterDocAt` 通过 `resolveArgDef` 读取形参声明，`completionsAt` 通过 `resolveArgType` 取得当前类型。仅命名参数跳过位置编号，`@voices` 的位置参数全部是 `content`，`@tie` 的位置参数全部是 `label`。
+用 `syntax.contextAt(pos)` 判断光标所在的语法层。需要参数提示时，用 `argumentAt(syntax, pos)` 穿过乐谱块找到最近的实参，读取 `call`、`index` 和 `type`。例如 `@up(1, ▮)` 的第二个参数还没写，已经可以查到 `index` 为 `1`、`type` 为 `"content"`。已有实参的名字、等号和值的区间在 `call.args[index]` 中。
 
 `completionsAt` 提供函数、参数、标签、符号和变量候选。Playground 的 `complete()` 把它们接入 CodeMirror，宿主负责过滤、显示说明和插入 snippet。选择函数时插入 `@name()` 并把光标放进括号。`$` 触发的符号候选取自 `SymbolNode.table`，使用 `SymbolNode.with` 扩展符号时需要在宿主补充候选。表达式中的 `@` 还能列出系统变量、可见的自定义变量和形参。[补全实现](https://github.com/madderscientist/jpFun/blob/HEAD/apps/playground/jpfun-language.ts)
 
@@ -316,7 +317,7 @@ VS Code 的 semantic tokens 异步提供。若首次打开文档时需要立即�
 
 接受参数候选时按光标前的前缀过滤，再用 `parameterCompletionEdit` 生成实际替换区间。例如在 `@voices(@voice(1), con▮nect  =  "[-]")` 中接受 `connect`，替换范围覆盖完整的 `connect`，保留原有空白、等号和值。新增参数会插入 `name=`。在 `@set` 内先选函数会插入 `函数名.`，第二次补全只替换点号后的参数名。
 
-Playground 在 `applyParameterCompletion` 中读取最新的 `syntaxField`，用 `insertCompletionText` 生成支持多光标的事务，并附加 `pickedCompletion` 标记。内容位置的候选每次键入后都需要重新判断参数边界，因此会省略 `validFor`。
+Playground 接受补全时按最新的语法分析结果生成多光标事务。内容位置的参数边界可能随输入变化，每次键入都要重新计算候选。
 
 #### 自动格式化
 
@@ -345,6 +346,8 @@ CodeMirror 给出的是离鼠标最近的字符边界。先按 `side < 0 ? pos -
 若节点和 `syntax.calls` 中某个调用的起止位置完全相同，原文已经写出了这个调用。判断时要同时比较两端，例如 `@note(1) ^ @note(3)` 的整个叠层也从 `@note` 开始，但其范围一直延伸到第二个音。
 
 对于简写，用 `expandFunction(source, syntax, node)` 取得展开文本。「替换」按钮写入的范围是整个 `node.sourceSpan`。例如在 `@div(1, n=2)/` 中，显式去糖会把尾随的 `/` 折算为 `n=3`。如果只想修改 `autobeam`，用 `edit.call` 改实参即可保留尾随简写。
+
+有些简写无法等价展开。例如 `L(Part A): hi` 的行名含空格，不能用作 `@voice` 的参数名。这时 `expandFunction` 返回原文，悬浮框只显示文档。
 
 ```
 1/  的 /   ->  @div({1}, 1)
@@ -385,13 +388,13 @@ CodeMirror 通过 `EditorState.languageData` 声明 `%` 行注释以及 `(`、`{
 ### 诊断
 
 - **非致命诊断**包括警告和允许继续编译的错误。Playground 读取 `compiled.diagnostics`，`compiled.layout.diagnostics` 另含本轮布局诊断。
-- **致命错误**由 `compileScore` 抛出，捕获到的 `Diagnostic` 通过 `diagnostics` 附带中断前已收集的诊断（末尾是它自身），一并展示。单行页面溢出在布局入口转换为带 span 的 `E_PAGE_OVERFLOW`。其他非 `Diagnostic` 异常没有 span，前端用一条「排版中断」文本行表示。
+- **致命错误**会让 `compileScore` 抛出 `CompilationError`。Playground 展示 `error.diagnostics` 中的全部诊断，最后一条 `error.cause` 就是中断编译的诊断。单行页面溢出在布局入口转换为带 span 的 `E_PAGE_OVERFLOW`。其他异常由前端用一条「排版中断」文本行表示。
 - `Diagnostic` 提供 `code`、`message`、`span`（offset）和 `toLineCol(lineStarts)`。没有编辑器时可用 `lineStarts` 转换行列；playground 直接使用 `doc.lineAt(offset)`，VS Code 使用 `document.positionAt(offset)`。后两种方式也适用于致命错误，此时无法取得 `compileScore` 的 `lineStarts`。
 - 空 span（`start === end`）在显示时扩展为 1 个字符，使波浪线可见。
 
-点击带位置的诊断行可选中对应源码。编译中断或源码页的音高变换失败时，Playground 打开诊断面板。普通输入中的非致命诊断只更新徽标。
+点击带位置的诊断行可选中对应源码。音高变换等编辑操作也可能直接抛出 `Diagnostic`。编译中断或源码页的音高变换失败时，Playground 打开诊断面板。普通输入中的非致命诊断只更新徽标。
 
-播放计划的 `diagnostics` 也进入统一列表。警告允许继续播放，`compilePlayback` 抛出的诊断会禁用走带，点击播放页摘要可查看详情。远程音源、AudioContext 和 MIDI 下载错误由设备适配器在播放页或状态栏报告。
+播放计划的 `diagnostics` 也进入统一列表。警告允许继续播放，`compilePlayback` 抛出 `CompilationError` 时会禁用走带，点击播放页摘要可查看详情。远程音源、AudioContext 和 MIDI 下载错误由设备适配器在播放页或状态栏报告。
 
 ### 播放与 MIDI 导出
 

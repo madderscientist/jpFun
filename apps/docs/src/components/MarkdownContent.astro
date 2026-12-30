@@ -50,13 +50,6 @@ import "katex/dist/katex.min.css";
         figure.setAttribute("role", "img");
         figure.setAttribute("aria-label", "架构流程图");
         figure.innerHTML = svg;
-        for (const cluster of figure.querySelectorAll(".cluster")) {
-          const frame = cluster.querySelector<SVGRectElement>(":scope > rect");
-          const label = cluster.querySelector<SVGGElement>(":scope > .cluster-label");
-          if (frame && label) {
-            label.setAttribute("transform", `translate(${frame.x.baseVal.value + 12}, ${frame.y.baseVal.value})`);
-          }
-        }
         const container = block.closest(".expressive-code") ?? block;
         const styles = container.querySelectorAll('style, link[rel~="stylesheet"]');
         container.replaceWith(...styles, figure);
