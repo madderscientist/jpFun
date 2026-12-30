@@ -1,6 +1,6 @@
 import { ErrorDiagnostic } from "../../diagnostic.js";
 import { pathBounds } from "../../layout/path.js";
-import { findClosingQuote, parseString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { decodeString, findClosingQuote, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type { SourceSpan } from "../ASTtypes.js";
 import type { PathCommand } from "../../render/types.js";
 
@@ -108,7 +108,7 @@ export function parseConnections(value: string, span: SourceSpan): ConnectionSpe
             while (pos < source.length && WHITESPACE_RE.test(source[pos])) pos++;
             if (source[pos] === '"') {
                 const closeQuote = findClosingQuote(source, pos, source.length);
-                const parsed = closeQuote < 0 ? null : parseString(source.slice(pos, closeQuote + 1));
+                const parsed = closeQuote < 0 ? null : decodeString(source.slice(pos + 1, closeQuote), pos + 1);
                 if (typeof parsed !== "string" || !parsed) throw invalidConnection(span);
                 name = parsed;
                 pos = closeQuote + 1;

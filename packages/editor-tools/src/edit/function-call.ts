@@ -1,11 +1,11 @@
 import {
     ASTFunctionNode, DivNode, DotNode, FoldNode, GraceNode, NoteNode, ParserContext, SetNode, StackNode, VoiceNode, VoicesNode,
-    applySourceEdits, isScoreBlock, parseConnections, parseGrammar, parseNoteName, parseString, primaryName,
+    applySourceEdits, parseConnections, parseGrammar, parseNoteName, parseString, primaryName,
     quoteSourceString, resolveArgDef, serializeConnections,
     type BuiltinFunction, type CallInfo, type CompileScoreResult, type ConnectionSpec, type FunctionDef, type ScoreSource,
     type SourceEdit, type SourceSpan, type SyntaxAnalysis,
 } from "jpfun";
-import { functionDefinitions, functionDefinitionsAt, functionNodeAt, labelSymbolAt } from "../language.js";
+import { functionDefinitions, functionDefinitionsAt, functionNodeAt, isScoreBlock, labelSymbolAt } from "../language.js";
 import { EMPTY_CONTENT } from "./empty-content.js";
 import {
     callEdits, fieldDefault, fieldInput, fieldType, formatFunctionCall, functionFields, originalValue, setFieldInput,
@@ -80,11 +80,11 @@ export function functionSite(
         const token = parseNoteName(source, span.start, span.end, false);
         const octave = token?.absOctave && token.octave === null ? "" : `, ${ast.octave}`;
         const force = source[span.end - 1] === "!" ? ", force=true" : "";
-        site.expanded = `@n(${ast.name}, ${ast.acc || '""'}${octave}${force})`;
+        site.expanded = `@n(${quoteSourceString(ast.name)}, ${quoteSourceString(ast.acc)}${octave}${force})`;
     } else if (ast instanceof DivNode || ast instanceof DotNode || ast instanceof GraceNode || ast instanceof StackNode) {
         site.layerSpans = ast.children.map(child => contentSpan(source, child));
         const args = site.layerSpans.map(({ start, end }) => `{${source.slice(start, end)}}`);
-        if (ast instanceof GraceNode) args.push(`side=${ast.side}`);
+        if (ast instanceof GraceNode) args.push(`side="${ast.side}"`);
         else if (ast instanceof StackNode) args.push(`gap=${ast.gap}px`);
         else args.push(String(ast.n));
         site.expanded = `@${ast.callName}(${args.join(", ")})`;
@@ -370,7 +370,11 @@ export class FunctionDraft {
 
     setContent(field: FunctionField, source: string) {
         if (fieldType(field) !== "content") throw new TypeError("此参数不接受乐谱");
-        const body = `{${source}}`;
+        let body = `{${source}}`;
+        // 歌词、行尾注释等可能吃掉同行的 }，让它在下一行闭合
+        if (source && !isScoreBlock(parseGrammar(body, this.context).source, 0, body.length)) {
+            body = `{${source}${source.includes("\r\n") ? "\r\n" : "\n"}}`;
+        }
         if (this.name === "voices") {
             const { value, span } = this.voiceBody(field);
             field.value = applySourceEdits(value, [{ span, text: body }]);

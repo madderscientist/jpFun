@@ -4,7 +4,6 @@ import {
     ParserContext,
     defaultFunctions,
     formatLength,
-    isScoreBlock,
     isSettableArg,
     parseLength,
     parseString,
@@ -124,6 +123,13 @@ export function argumentAt(source: ScoreSource, pos: number) {
     let context = source.contextAt(pos);
     while (context?.type === "brace") context = context.parent;
     return context;
+}
+
+/** 区间是否恰好是一个完整的乐谱块，例如 {1 2} 是，{1} {2} 不是 */
+export function isScoreBlock(source: ScoreSource, start: number, end: number) {
+    if (source.rawSource[start] !== "{") return false;
+    const block = source.contextAt(start + 1);
+    return block?.type === "brace" && block.closed && block.start === start + 1 && block.end === end - 1;
 }
 
 const USER_IDENT_RE = /^(?!__proto__$)[A-Za-z_]\w*$/;

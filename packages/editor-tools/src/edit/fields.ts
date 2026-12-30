@@ -123,7 +123,8 @@ export function callEdits(def: FunctionDef, fields: readonly FunctionField[], so
     }
     if (additions.length) {
         const last = call.args.at(-1);
-        const at = last?.commaSpan?.end ?? last?.span.end ?? call.openParenSpan.end;
+        // 末个实参可能以歌词行结束，保留它与右括号之间的换行
+        const at = call.closeParenSpan?.start ?? call.span.end;
         const prefix = !last ? "" : last.commaSpan ? " " : ", ";
         const text = prefix + additions.join(", ");
         const filling = edits.find(e => e.span.start === at);

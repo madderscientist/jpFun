@@ -37,6 +37,7 @@ const markdown = node?.def ? functionDoc(node.def) : undefined;
 - `functionDefinitionsAt(source, syntax, pos)` adds callable user functions and score variables visible at the given offset.
 - `functionDoc` / `argumentDoc`: Markdown documentation without HTML or editor objects.
 - `argumentAt(syntax, pos)` finds the enclosing call, argument index and type, even inside a score block. Use `syntax.contextAt(pos)` for the innermost block or argument.
+- `isScoreBlock(syntax, start, end)` checks whether the range covers exactly one complete score block.
 - `parameterDocAt`: returns `{ pos, doc }` or `null`; optionally accepts a custom function-definition map.
 - `functionNodeAt`: finds the innermost documented function in a compiled AST.
 - `completionsAt`: returns a UTF-16 replacement range, function/symbol/parameter/label/variable candidates, and an optional prefix validation regex. Candidates include core metadata for lazy documentation rendering; the host handles filtering, snippets, and acceptance.

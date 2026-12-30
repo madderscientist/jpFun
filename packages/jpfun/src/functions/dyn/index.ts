@@ -201,7 +201,7 @@ export class DynNode extends ASTFunctionNode {
 
     override toString(source: string) {
         const name = (node: ASTFunctionNode) => node.label ?? node.toString(source);
-        return `@dyn(${name(this.from)}, ${name(this.to)}, ${this.dv}, side=${this.side}, left=${this.left}px, right=${this.right}px)`;
+        return `@dyn(${name(this.from)}, ${name(this.to)}, ${this.dv}, side="${this.side}", left=${this.left}px, right=${this.right}px)`;
     }
 }
 

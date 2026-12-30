@@ -1,10 +1,10 @@
 import {
     ASTFunctionNode, ASTTextNode, ErrorDiagnostic, GraceNode,
-    analyzeScoreSyntax, isScoreBlock, quoteSourceString, selects, skipSpaces, skipSpacesBack,
+    analyzeScoreSyntax, quoteSourceString, selects, skipSpaces, skipSpacesBack,
     type ASTNodeBase, type CompileScoreResult, type GraceTemporal, type SourceEdit, type SourceSpan,
     type SyntaxAnalysis, type TemporalNodeBase,
 } from "jpfun";
-import { argumentAt, labelSymbolAt } from "../language.js";
+import { argumentAt, isScoreBlock, labelSymbolAt } from "../language.js";
 import { boundaryIndex } from "./collections.js";
 import type { FunctionEditContext } from "./function-call.js";
 import { collectDeletedLabels, collectParenTieAttachments, isDescendantOrSelf, type ParenTieEntry } from "./index-targets.js";

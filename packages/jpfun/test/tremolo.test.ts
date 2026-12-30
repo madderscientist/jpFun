@@ -164,7 +164,7 @@ test("tremolo 支持局部子域、外框、微调、延长记号与重复布局
 test("tremolo 斜杠数可按位置传入，并校验斜杠数与内容合法性", () => {
     strictEqual(
         parse("@tremolo(5, 2)").content[0].toString("@tremolo(5, 2)"),
-        '@tremolo(@n(5, "", 0, #000), n=2)',
+        '@tremolo(@n("5", "", 0, "#000"), n=2)',
     );
     for (const badN of ["0", "4", "-1", "1.5"]) {
         expectCompileError(`@tremolo(1, n=${badN})`, "E_TREMOLO_INVALID_N");

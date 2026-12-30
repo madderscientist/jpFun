@@ -80,7 +80,7 @@ test("文字参数以 @名字 开头时求值，语法糖歌词和非标识符 @
     for (const text of ["a+b", "@1 abc"]) {
         sameAs(`@text(${text})`, `@text(${JSON.stringify(text)})`);
     }
-    strictEqual(compileValid("@page(barNumbering=(1)) 1").layout.pages[0].config.barNumbering, "(1)");
+    strictEqual(compileValid('@page(barNumbering="(1)") 1').layout.pages[0].config.barNumbering, "(1)");
     for (const lyrics of ["@hold 二", '@hold + "x"']) {
         const source = `N: 1 2\nL: ${lyrics}`;
         sameAs(`@set(hold="x")\n${source}`, source);

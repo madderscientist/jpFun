@@ -76,7 +76,9 @@ export const headGroupedRowExample = `@head(left={{@key(C) @meter(4,4)}}, center
 外层 `{...}` 是左侧的所有行，内层 `{@key(C) @meter(4,4)}` 是其中的一行。前面完整调用中的调号和拍号用的就是这个写法。
 
 ### 简写也能放自定义内容
-除了常用字段，还可以用 `H.left:`、`H.center:`、`H.right:` 直接指定区域。冒号后以 `@` 或 `{` 开头时，会按 jpFun 内容解析；同一条声明里的多个元素自动收在同一行：
+除了常用字段，还可以用 `H.left:`、`H.center:`、`H.right:` 直接指定区域。`H.*:` 的值默认读到逻辑行末。例如 `H.title: @name` 和 `H.title: {@text(A)}` 会原样显示 `@name` 和 `{@text(A)}`。
+
+只有以函数调用开头时才按乐谱解析，同一条声明里的多个元素自动收在同一行。
 
 export const headCustomContentExample = `\
 H.right: @key(C) @meter(4,4)

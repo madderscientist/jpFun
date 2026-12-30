@@ -1,5 +1,5 @@
 /** MIDI 与 MusicXML 共享的 jpFun 源码片段生成工具 */
-import { quoteSourceString } from "jpfun";
+import { findCallOpen, quoteSourceString } from "jpfun";
 
 type HeadTextField = "title" | "subtitle" | "author";
 export type PitchMode = "relative" | "absolute";
@@ -45,7 +45,7 @@ export function renderAbsolutePitch(name: string, accidental: string, octave: nu
 function renderHeadText(field: HeadTextField, value: string) {
     // 会被注释、续行或 DSL 语法误读的文本改用显式 @text，其余保留简洁的 H.* 裸文本
     const needsExplicitText = value.trim() !== value
-        || /[\r\n%]/.test(value) || /^\s*[@{]/.test(value) || value.endsWith("\\");
+        || /[\r\n%]/.test(value) || findCallOpen(value) >= 0 || value.endsWith("\\");
     return needsExplicitText
         ? `H.${field}: @text(${quoteSourceString(value)}, ${HEAD_TEXT_PRESET[field]})`
         : `H.${field}: ${value}`;

@@ -273,7 +273,7 @@ test("toggling symbols and grace notes on a note", () => {
         ["1 _ $p ^ $f ^$accent 2", 0, toggle("mf"), "1 _ $mf ^$accent 2"],
         ["1^$pppp ^$f 2", 0, toggle("pppp"), "1 2"],
         ['1 _ @symbol(p, name="f", size=0.6em) 2', 0, toggle("mf"), '1 _ @symbol(p, name="mf", size=0.6em) 2'],
-        ["1_@$(p)", 0, toggle("f"), "1_@$(f)"],
+        ["1_@$(p)", 0, toggle("f"), '1_@$("f")'],
         ["@up(1, $p) 2", 0, toggle("mf"), "@up(1, $mf) 2"],
         ["@up(1, $p) 2", 0, toggle("p"), "1 2"],
         ["@up(1, 3)/. 2", 0, toggle("p"), "{@up(1, 3)_$p}/. 2"],
@@ -399,6 +399,15 @@ test("改写内外调用各自的参数，保留被覆盖的实参与原始格�
     outer.setArg(1, "2");
     const edits = [...inner.build(false).edits, ...outer.build(false).edits];
     assert.equal(applySourceEditsToText(ctx.source, edits), "@div(@n(1, octave=@unused(), Octave=1, color=#abc), 2)");
+});
+
+test("包装歌词或追加参数时，外层分隔符留在下一行", () => {
+    const ctx = draftContext("@box(N: 1\nL: la\n)");
+    const box = new FunctionDraft(ctx, functionSite(ctx, ctx.syntax.calls[0]));
+    box.setArg("width", "60px");
+    assert.equal(box.build().callText, "@box(N: 1\nL: la\n, width=60px)");
+    box.prepareContent("N: 1\nL: {one two}");
+    assert.equal(box.build().callText, "@box({N: 1\nL: {one two}\n}\n, width=60px)");
 });
 
 test("空位置继承设置，具名空值复位，按位置改参跳过仅命名参数", () => {

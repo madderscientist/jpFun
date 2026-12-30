@@ -1,7 +1,8 @@
 import {
-    ASTBraceNode, DivNode, DotNode, ErrorDiagnostic, GraceNode, SetNode, applySourceEdits, isScoreBlock,
+    ASTBraceNode, DivNode, DotNode, ErrorDiagnostic, GraceNode, SetNode, applySourceEdits,
     type ASTFunctionNode, type ASTNodeBase, type SourceEdit,
 } from "jpfun";
+import { isScoreBlock } from "../language.js";
 import { groupFor } from "./collections.js";
 import type { ScoreEditor } from "./editor.js";
 import { originalValue } from "./fields.js";

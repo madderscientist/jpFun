@@ -213,7 +213,7 @@ function formatLyricSlice(allSlots: readonly LyricSlot[], from: number, to?: num
         i += 1 + span;
     }
     if (mask) out += markdownToggles(mask);
-    return quote || /[\r\n%"]/.test(out) || out.endsWith("\\") || out.trim() !== out ? quoteSourceString(out) : out;
+    return quote || /[\r\n%"\\]/.test(out) || out.trim() !== out ? quoteSourceString(out) : out;
 }
 
 function buildRelationPlan(src: string, labels: ReadonlyMap<ASTFunctionNode, ASTLabelNode>, rename: ReadonlySet<ASTFunctionNode>) {
@@ -585,13 +585,9 @@ function buildBlock(
 }
 
 function formatHeader(prefix: "N" | "L" | "V{" | "V[", name = ""): string {
-    if (prefix === "V{" || prefix === "V[") {
-        const c = prefix === "V{" ? "}" : "]";
-        if (!name) return `${prefix}${c}:`;
-        return `${prefix}${/[\[\]{}%"\r\n\\]/.test(name) || name.trim() !== name ? quoteSourceString(name) : name}${c}:`;
-    }
-    if (!name) return `${prefix}:`;
-    return `${prefix}(${/[(){}%"\r\n\\]/.test(name) || name.trim() !== name ? quoteSourceString(name) : name}):`;
+    const label = /[()\[\]{}%"\r\n\\]/.test(name) || name.trim() !== name ? quoteSourceString(name) : name;
+    if (prefix === "V{" || prefix === "V[") return `${prefix}${label}${prefix === "V{" ? "}" : "]"}:`;
+    return label ? `${prefix}(${label}):` : `${prefix}:`;
 }
 
 function joinPieces(texts: readonly string[]): string {

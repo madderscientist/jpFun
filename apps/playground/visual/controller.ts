@@ -338,7 +338,7 @@ export function createVisualEditController(host: VisualEditOptions): VisualEditC
         if (!focus || empty(focus) || focus.name === "voices" || focus.name === "voice") throw new Error("先点选需要添加记号的音符");
         if (selection().length > 1) throw new Error("请选择一个音符放置记号");
         const base = isMark(focus) ? parent(focus)! : focus;
-        const mark = `@symbol(${name})`;
+        const mark = `@symbol(${quoteSourceString(name)})`;
         if (base.name === side) return addLayer(base, mark);
         const span = base.span;
         const prefix = `@${side}({${raw(span)}}, {`;

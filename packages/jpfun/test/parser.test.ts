@@ -8,7 +8,7 @@ import { defaultFunctions } from "../src/functions/default.js";
 import { TextNode } from "../src/functions/text/index.js";
 import { TempoNode } from "../src/functions/tempo/index.js";
 import { UpNode } from "../src/functions/up/index.js";
-import { GrammarParser, isScoreBlock } from "../src/parser/grammar.js";
+import { GrammarParser } from "../src/parser/grammar.js";
 import { ParserContext } from "../src/parser/parserContext.js";
 import { analyzeScoreSyntax, compileScore, lowerScore, parseGrammar } from "../src/pipeline.js";
 import {
@@ -37,10 +37,12 @@ test("反斜杠的奇偶决定是否续行，注释和换行保留原文偏移",
     strictEqual(source.slice(error.span.start, error.span.end), "nope");
 });
 
-test("成对引号保护百分号，裸谱头的引号只是正文", () => {
-    const texts = (source: string) => astNodes(parse(source)).filter(n => n instanceof TextNode).map(n => n.text);
+test("裸谱头和文字实参按各自的规则处理引号与分隔符", () => {
+    const texts = (source: string) => astNodes(compileValid(source).ast).filter(n => n instanceof TextNode).map(n => n.text);
+    deepStrictEqual(texts('@text({123) @text("rgb(10,20,30)")'), ["{123", "rgb(10,20,30)"]);
     deepStrictEqual(texts('H.title: A " %x\nH.author: B"'), ['A "', 'B"']);
     deepStrictEqual(texts('H.title: "50%"\n@text("50%")'), ['"50', '50%']);
+    deepStrictEqual(texts("H.title: @name\nH.author: {@text(A)}"), ["@name", "{@text(A)}"]);
     deepStrictEqual(texts("H.title: A  \\ %x\r\n%y\r\n  B"), ["A  B"]);
     strictEqual(parseGrammar('"a\\" % b" 5" %x').source.maskedSource, '"a\\" % b" 5"   ');
     expectCompileError("@text(50%)", "E_UNTERMINATED_CALL");
@@ -109,14 +111,20 @@ test("实参和乐谱块按光标位置嵌套，分隔符前后分别属于两�
     strictEqual(parseGrammar("@fun({1}, ").source.contextAt(10)?.type, "identifier");
 });
 
-test("裸乐谱让出分隔符，完整的语法糖自行定界", () => {
+test("裸实参让出分隔符，裸谱头和歌词读到逻辑行末", () => {
     const args = (source: string) => syntaxOf(source).calls[0].args
         .map(({ valueSpan }) => source.slice(valueSpan.start, valueSpan.end));
     deepStrictEqual(args('@up(1"a,b"2, @text(5"))'), ['1"a,b"2', '@text(5")']);
     deepStrictEqual(args("@box((1)2)"), ["(1"]);
-    deepStrictEqual(args("@box({N: 1 2\nL: {ab} \\}})"), ["{N: 1 2\nL: {ab} \\}}"]);
-    deepStrictEqual(syntaxOf('@box({H.title: A "}"}) @text("OK")').calls.map(c => c.name), ["box"]);
+    deepStrictEqual(args("@text(rgb(10,20,30))"), ["rgb(10", "20", "30"]);
+    deepStrictEqual(args("@text({1,2)"), ["{1", "2"]);
     syntaxOf("@box({1123)", "W_UNMATCHED_BRACE", "E_UNTERMINATED_CALL");
+    compileValid("@box({\nN: 1\nL: {one two}\n})");
+    for (const line of ['H.title: A, B) "}"', "N: 1\nL: ,a)b", "N: 1\nL: {one two}", 'N: 1\nL: "one two"']) {
+        deepStrictEqual(args(`@box(${line}\n)`), [line]);
+        const { calls } = syntaxOf(`@box({${line}}) @text("OK")`, "W_UNMATCHED_BRACE", "E_UNTERMINATED_CALL");
+        deepStrictEqual(calls.map(c => c.name), ["box"]);
+    }
 });
 
 test("嵌套形参只捕获一次，保留最后一次绑定和父作用域", () => {
@@ -206,14 +214,11 @@ test("按参数类型着色，区分变量、减号和标签", () => {
 });
 
 test("源码索引按参数类型区分文字中的花括号和乐谱块", () => {
-    const grammar = parseGrammar("@set(font={123}) @box({@text({1,2})}) @voice(1, 男={123})");
+    const grammar = parseGrammar("@set(font={123}) @box({@text({123)}) @voice(1, 男={123})");
     const { rawSource } = grammar.source;
     const blocks = [...rawSource.matchAll(/{/g)].map(m => grammar.source.contextAt(m.index + 1)?.type);
     deepStrictEqual(blocks, ["string", "brace", "string", "string"]);
-    strictEqual(isScoreBlock(parseGrammar("{1} {2}").source, 0, 7), false);
     deepStrictEqual(analyzeScoreSyntax(grammar).diagnostics, []);
-    strictEqual((compileValid("@text({1,2})").ast.content[0] as TextNode).text, "{1,2}");
-    expectCompileError("@text({)", "E_UNTERMINATED_CALL");
 });
 
 test("语法糖要求注册对应的节点函数，显式调用可以通过变量转发", () => {

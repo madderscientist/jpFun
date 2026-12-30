@@ -1,5 +1,6 @@
 import { type ASTNodeBase, type FunctionArgs, type SourceSpan, type ParserContext, ASTFunctionNode, type ASTFunctionClass, type FunctionDef } from "../ASTtypes.js";
 import { Diagnostic, ErrorDiagnostic } from "../../diagnostic.js";
+import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { parseNoteName } from "./noteName.js";
 import type { LowerScoreResult } from "../../pipeline.js";
 import type { GrammarParser } from "../../parser/grammar.js";
@@ -246,7 +247,7 @@ export class NoteNode extends ASTFunctionNode {
         // 外层开启过时写明，避免 false 去糖后继承外层的 true
         const carry = this.carry || this.hasDefaultCarry ? `, carry=${this.carry}` : "";
         const force = this.force || this.hasDefaultForce ? `, force=${this.force}` : "";
-        return `@n(${this.name}, ${this.acc || '""'}, ${this.octave}, ${this.color}${carry}${force})`;
+        return `@n(${quoteSourceString(this.name)}, ${quoteSourceString(this.acc)}, ${this.octave}, ${quoteSourceString(this.color)}${carry}${force})`;
     }
 }
 

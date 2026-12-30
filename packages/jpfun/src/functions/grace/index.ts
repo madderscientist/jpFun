@@ -200,7 +200,7 @@ export class GraceNode extends ASTFunctionNode {
     }
 
     override toString(source: string) {
-        return `@grace(${this.host.toString(source)}, ${this.grace.toString(source)}, side=${this.side})`;
+        return `@grace(${this.host.toString(source)}, ${this.grace.toString(source)}, side="${this.side}")`;
     }
 }
 

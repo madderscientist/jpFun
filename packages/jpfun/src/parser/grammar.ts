@@ -34,11 +34,15 @@ function enclosing(context: SourceContext | undefined, pos: number) {
     return context;
 }
 
-/** 区间是否恰好是一个完整的乐谱块，例如 {1 2} 是，{1} {2} 不是 */
-export function isScoreBlock(source: ScoreSource, start: number, end: number) {
-    if (source.rawSource[start] !== "{") return false;
-    const block = source.contextAt(start + 1);
-    return block?.type === "brace" && block.closed && block.start === start + 1 && block.end === end - 1;
+/** 查找紧跟函数名的左括号。符号别名单独读取，例如 @-(1) 是调用，@gap-(@d) 是减法 */
+export function findCallOpen(source: string, start = 0, end = source.length) {
+    const from = start + 1;
+    if (from >= end || source[start] !== "@") return -1;
+    let open = wordEnd(source, from, end);
+    if (open === from) {
+        while (open < end && "/$|-".includes(source[open])) open++;
+    }
+    return open > from && open < end && source[open] === "(" ? open : -1;
 }
 
 // 参数名可含点号和中文，例如 @set(note.color=#fff) 和 @voice(1, 主唱="啦")
@@ -212,26 +216,14 @@ export class GrammarParser {
         return { kind: "brace", span, closed, children, diagnostics };
     }
 
-    /** 查找紧跟函数名的左括号。符号别名单独读取，例如 @-(1) 是调用，@gap-(@d) 是减法 */
-    private findCallOpen(start: number, end: number) {
-        const { source } = this;
-        const from = start + 1;
-        if (from >= end || source[start] !== "@") return -1;
-        let open = wordEnd(source, from, end);
-        if (open === from) {
-            while (open < end && "/$|-".includes(source[open])) open++;
-        }
-        return open > from && open < end && source[open] === "(" ? open : -1;
-    }
-
     /**
      * 按声明逐个读取实参，嵌套调用独立读取自己的实参
-     * 例如 @up(1,2) 读两段乐谱，@text({1,2}) 读一段文字
+     * 例如 @up(1,2) 读两段乐谱，@text({123) 读到的文字是 {123
      */
     readCall(start: number, end = this.limit): GrammarCallNodeRaw | null {
         end = Math.min(end, this.limit);
         const { source } = this;
-        const open = this.findCallOpen(start, end);
+        const open = findCallOpen(source, start, end);
         if (open < 0) return null;
 
         const callName = source.slice(start + 1, open);
@@ -278,7 +270,7 @@ export class GrammarParser {
             let to = p;
             // 字符串以引号、变量或调用开头时读表达式，例如 @1 是裸文字，@1(C4) 是调用
             const stringExpr = syntax === "string" && (ch === '"' || ch === "@" && p + 1 < end
-                && (/[A-Za-z_]/.test(source[p + 1]) || this.findCallOpen(p, end) >= 0));
+                && (/[A-Za-z_]/.test(source[p + 1]) || findCallOpen(source, p, end) >= 0));
             if (!ch || ch === "," || ch === ")" || this.inBrace && ch === "}") {
                 if (!name && ch !== ",") break;
             } else if (syntax === "content") {
@@ -338,9 +330,9 @@ export class GrammarParser {
         return this.source.slice(start, p);
     }
 
-    /** 判断是否到达逻辑行末，例如 L: "la" 之后可以是注释或当前层结束符 */
+    /** 判断是否到达逻辑行末，括号和逗号仍属行内文字 */
     isLineEnd(p: number) {
-        return this.isEnd(p) || /[\r\n%]/.test(this.source[p]);
+        return p >= this.limit || /[\r\n%]/.test(this.source[p]);
     }
 
     /** 跳过实参或表达式里的空白，包含普通换行 */
@@ -400,29 +392,22 @@ export class GrammarParser {
         return { start, end: p, comment };
     }
 
-    /** 读取一行裸文字，逐行去掉尾随空白再拼接续行，例如 H.title: 和 L: 的正文 */
-    readLine(start: number, groupBraces = false) {
-        return this.readText(start, this.limit, groupBraces ? "lyric" : "line");
-    }
-
     /**
-     * 读取裸文字。文字实参的成对括号保留内部逗号，例如 rgb(10,20,30) 和 {1,2}
-     * 谱头和歌词在逻辑行末结束，歌词分组内的右花括号留给歌词
+     * 读取裸文字，省略 `mode` 时读到指定的 `end`，例如 `N(主唱):` 中的声部名
+     * - `argument` 读到实参末尾，例如 `@text(标题, size=2em)` 的第一个实参读出 `标题`
+     * - `line` 读到逻辑行末，用于裸谱头和歌词，例如 `H.title: A, B` 读出 `A, B`
      */
-    readText(start: number, end: number, mode: "argument" | "line" | "lyric" | "name" = "name") {
+    readText(start: number, end: number, mode?: "argument" | "line") {
         const { source } = this;
-        const line = mode === "line" || mode === "lyric";
-        const groupBraces = mode === "lyric" || mode === "argument";
-        const argument = mode === "argument" || line && this.inArg;
         let p = start, part = start, text = "";
         let offsets: number[] | undefined;
-        const closers: string[] = [];
         for (; p < end; p++) {
             const ch = source[p];
-            if (line && (ch === "\r" || ch === "\n")) break;
+            if (mode === "line" && (ch === "\r" || ch === "\n")) break;
+            if (mode === "argument" && (ch === "," || ch === ")" || this.inBrace && ch === "}")) break;
             if (ch === "%" || ch === "\\") {
                 const to = skipSpacesBack(source, p - 1, part) + 1;
-                if (line && ch === "%" && (part === start || to > part)) break;
+                if (mode === "line" && ch === "%" && (part === start || to > part)) break;
                 const mask = this.lineMask(p, end);
                 if (mask) {
                     this.records.push(mask);
@@ -432,16 +417,8 @@ export class GrammarParser {
                     text += source.slice(part, to);
                     part = mask.end;
                     p = part - 1;
-                } else if (groupBraces && p + 1 < end && /[{}]/.test(source[p + 1])) {
-                    // 每对反斜杠先解码成一根，歌词再用落单的一根转义分组括号
-                    const slashes = p - this.slashRun!.start + 1;
-                    if (Math.ceil(slashes / 2) % 2) p++;
-                } continue;
+                }
             }
-            if (ch === "{" && groupBraces) closers.push("}");
-            else if (argument && ch === "(") closers.push(")");
-            else if (ch === closers.at(-1)) closers.pop();
-            else if (mode !== "name" && this.inBrace && ch === "}" || argument && !closers.length && (ch === ")" || ch === ",")) break;
         }
         text = (text + source.slice(part, p)).trimEnd();
         if (offsets) {

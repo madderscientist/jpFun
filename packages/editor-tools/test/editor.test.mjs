@@ -183,7 +183,7 @@ test("同一调用共用草稿，合并改参和音高，拒绝重叠写入", ()
         assert.equal(edit.call(inner), edit.call(score.notes()[1]));
     });
     const next = applySourceEditsToText(source, edits);
-    assert.equal(next, '@set(q=2) @div({@n(C, "", 4, color=#c33) @n("2", color=#c33) 5}, n=@q, autobeam=false)/');
+    assert.equal(next, '@set(q=2) @div({@n("C", "", 4, color=#c33) @n("2", color=#c33) 5}, n=@q, autobeam=false)/');
     assert.deepEqual(compileScore(next).diagnostics, []);
     assert.throws(() => score.edit(edit => {
         edit.remove(outer.span);

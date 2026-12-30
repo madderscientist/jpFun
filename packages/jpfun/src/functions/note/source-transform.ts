@@ -112,13 +112,13 @@ export function rewriteNoteCall(source: string, masked: string, call: CallInfo, 
     const accSlot = slots.get("acc");
     const octaveSlot = slots.get("octave");
     const additions: string[] = [];
-    const valueText = (value: string, slot?: SourceSpan) =>
-        call.dynamic || !value || value.includes(",") || slot && slot.start < slot.end && source[slot.start] === '"' ? quoteSourceString(value) : value;
+    const valueText = (value: string, slot: SourceSpan) =>
+        call.dynamic || !value || value.includes(",") || source[slot.start] === '"' ? quoteSourceString(value) : value;
     // name 末尾的 `!`（force）不属于音高，原样保留
     const bang = nameSlot && /!"?$/.test(source.slice(nameSlot.start, nameSlot.end)) ? "!" : "";
     const name = pitchToken(pitch, !accSlot && !hasDefaultAcc, !octaveSlot) + bang;
     if (nameSlot) pushEdit(edits, source, masked, nameSlot, valueText(name, nameSlot));
-    else additions.push(`name=${valueText(name)}`);
+    else additions.push(`name=${quoteSourceString(name)}`);
     if (accSlot) pushEdit(edits, source, masked, accSlot, valueText(pitch.acc, accSlot));
     else if (hasDefaultAcc) additions.push(`acc=${quoteSourceString(pitch.acc)}`);
     if (octaveSlot) pushEdit(edits, source, masked, octaveSlot, String(pitch.octave));

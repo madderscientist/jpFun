@@ -152,7 +152,7 @@ test("head 行间距默认 5px 并支持 gap 参数", () => {
 test("head 侧栏按顶层元素紧凑排列", () => {
     const layout = layoutOf(`H.left: @key(D4)@meter(4,4)
 H.left: @tempo(96)@text("96")
-H.right: {@text(A) @text(B)}`);
+H.right: @text(A) @text(B)`);
     const [key, meter, tempo] = ["key", "meter", "tempo"].map(name => callObject(layout, name));
     const boxes = textBoxes(layout);
     const gap = sizeOf(key.node) * 0.25;
@@ -217,9 +217,9 @@ test("空行和被忽略的标签都会切断谱头分组", () => {
     }
 });
 
-test("H 显式 call 与 brace 的内部换行不终止声明", () => {
-    const text = textCommands(`H.center: {@text(A)
-@text(B)}
+test("H 显式调用内部的换行不终止声明", () => {
+    const text = textCommands(`H.center: @box({@text(A)
+@text(B)})
 H.right: @text("R1
 R2")
 @br()

@@ -9,7 +9,6 @@ import {
     type ASTNodeBase,
     Fraction,
     compileScore,
-    isQuotedString,
     parseNoteName,
     quoteSourceString,
     rewriteNoteCall,
@@ -24,7 +23,7 @@ import { boundaryIndex } from "./collections.js";
 import type { ScoreEditor } from "./editor.js";
 import { EMPTY_CONTENT } from "./empty-content.js";
 import { isFold } from "./fold.js";
-import { callEdits, functionFields } from "./fields.js";
+import { callEdits, functionFields, setFieldInput } from "./fields.js";
 import { FunctionDraft, functionSite } from "./function-call.js";
 import { shiftOctave } from "./octave.js";
 import { editSingleRhythm } from "./rhythm.js";
@@ -106,12 +105,7 @@ function hasOuterRhythm(node: ASTNodeBase) {
 
 const DYNAMIC_SYMBOL_RE = /^(?:p+|f+|mp|mf)$/i;
 
-/** 仅当实参值包含会破坏调用语法的分隔符/引号/空白或为空时加双引号编码 */
-function formatCallArgValue(value: string): string {
-    return value === "" || /[\s,(){}"=%\\]/.test(value) ? quoteSourceString(value) : value;
-}
-
-/** 按声明顺序改写调用中的位置或具名参数，保留引号和排版，缺失参数在末尾追加 */
+/** 按声明顺序改写实参，保留原有排版，缺失参数在末尾追加 */
 function rewriteCallArgs(
     compiled: CompileScoreResult, node: ASTFunctionNode, values: readonly string[],
 ): SourceEdit[] | null {
@@ -127,7 +121,7 @@ function rewriteCallArgs(
     for (const [index, value] of values.entries()) {
         const field = positional[index];
         if (!field) return null;
-        field.value = isQuotedString(field.value ?? "") ? quoteSourceString(value) : formatCallArgValue(value);
+        setFieldInput(field, value);
     }
     return callEdits(def, fields, source, call);
 }
@@ -297,7 +291,7 @@ export function applyScoreEditAction(score: ScoreEditor, target: ScoreEditTarget
         }
         // 小节线接在整组之后，调拍与速度落在小节线后、其他元素前
         if (kind === "bar") return insert(target?.postGroupInsertEnd ?? slot, sugar);
-        const call = `@${kind === "key" ? "1" : kind}(${values.map(formatCallArgValue).join(", ")})`;
+        const call = kind === "key" ? `@1(${quoteSourceString(values[0])})` : `@${kind}(${values.join(", ")})`;
         if (!target) return insert(slot, call);
         return insert(target.kind === "bar" ? target.unitSpan.end : target.unitSpan.start, call, "select");
     }

@@ -226,6 +226,8 @@ test("lyric escapes, backslashes, multiline strings, quotes, % headers, @ inside
     assert.equal(percentHeader.nextCompiled.ast.content[0].name, "100% Solo");
 
     const tokensOf = compiled => compiled.ast.content[0].lyrics[0].tokens;
+    const escaped = runReflow(String.raw`@voice({1 2 | 3 4 |}, , "a \\\\\\@foo b c")`, 1);
+    assert.deepEqual(tokensOf(escaped.nextCompiled), tokensOf(escaped.compiled).slice(0, 2));
     for (const [src, barsPerLine, count] of [
         ['@voice({1 2 | 3 4 |}, S, "do re\nmi fa")', 2, 4],
         ['N: 1 2 |\nL: a "b"\n\nN: 3 4 |\nL: "c d"', 2, 4],

@@ -76,7 +76,7 @@ export class SlideNode extends ASTFunctionNode {
     }
 
     override toString(source: string) {
-        return `@slide(${this.content.toString(source)}, side=${this.side}, direction=${this.direction})`;
+        return `@slide(${this.content.toString(source)}, side="${this.side}", direction="${this.direction}")`;
     }
 }
 

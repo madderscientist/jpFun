@@ -86,7 +86,7 @@ flowchart TD
 
 `parseGrammar` 默认使用 `defaultFunctions`，可通过 `{ functions }` 替换注册表。节点函数（如 `@div`）和值函数（如 [`@if`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/if/index.ts)）都用 [`def`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 声明名称和参数，供解析器和编辑器共用。
 
-**第一轮根据声明决定实参怎么读。** `readCall` 按名称或位置查形参。相同的 `{1,2}`，写在 `@box({1,2})` 里是乐谱，写在 `@text({1,2})` 里就显示为 `{1,2}`。
+**第一轮根据声明决定实参怎么读。** `readCall` 按名称或位置查形参。`@box({123})` 里的 `{` 开启乐谱块，`@text({123)` 里的 `{` 是普通字符，显示为 `{123`。
 
 | 参数类型 | 读法 |
 | --- | --- |
@@ -140,6 +140,6 @@ compileScore('"进入" @text(进入) @mytext(进入)', { functions });
 - `syntax.calls` 按源码顺序列出显式调用，`syntax.callsByStart` 可按 `@` 的位置查找。编译结果也保留这份索引。
 - `syntax.contextAt(pos)` 返回光标所在的最内层实参或乐谱块，沿 `parent` 可逐层向外查找。顶层返回 `undefined`。
 
-例如在 `@up(1 2, {3})` 中，`1` 和 `2` 之间的光标位于第一个 `content` 实参。逗号前仍是第一个实参，逗号后进入第二个。`3` 位于乐谱块内，`type` 为 `"brace"`，它的 `parent` 是第二个实参。`isScoreBlock(syntax, start, end)` 可以判断整个区间是否恰好是一个完整的乐谱块。
+例如在 `@up(1 2, {3})` 中，`1` 和 `2` 之间的光标位于第一个 `content` 实参。逗号前仍是第一个实参，逗号后进入第二个。`3` 位于乐谱块内，`type` 为 `"brace"`，它的 `parent` 是第二个实参。
 
 同一份 `Grammar` 可以反复使用。插件应把语法节点、源码区间和语法糖的参数表视为只读数据。[语法类型](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/parser/grammarType.ts) · [编辑器集成](../editor/)

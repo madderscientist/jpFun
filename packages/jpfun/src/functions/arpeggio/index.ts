@@ -92,8 +92,7 @@ export class ArpeggioNode extends ASTFunctionNode {
     }
 
     override toString(source: string) {
-        const direction = this.direction ? `, direction=${this.direction}` : "";
-        return `@arp(${this.content.toString(source)}${direction})`;
+        return `@arp(${this.content.toString(source)}, direction="${this.direction}")`;
     }
 }
 

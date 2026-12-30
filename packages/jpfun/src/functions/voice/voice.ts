@@ -175,11 +175,11 @@ L: la la la
             };
         }
         const from = parser.skipSpaces(pos, end, true);
-        if (parser.isEnd(from)) return null;
+        if (from >= end) return null;
         // 仅当整条逻辑行是一个引号字符串时剥去引号
         const close = source[from] === '"' ? findClosingQuote(source, from, end) : -1;
         const quoted = close >= 0 && parser.isLineEnd(parser.skipSpaces(close + 1, end));
-        const line = quoted ? undefined : parser.readLine(from, true);
+        const line = quoted ? undefined : parser.readText(from, end, "line");
         const span = line?.span ?? { start: from, end: close + 1 };
         const lyric = stringLiteral(line?.text ?? source.slice(from, span.end), span, quoted, line?.offsets);
         return {

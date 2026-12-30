@@ -94,7 +94,7 @@ export class TextNode extends ASTFunctionNode {
     override loweringEnter() { return [new TextTemporalNode(this)]; }
 
     override toString() {
-        return `@${this.callName}(${quoteSourceString(this.text)}, size=${this.size}px, lineheight=${this.lineHeight}, align=${this.align}, font=${quoteSourceString(this.font)})`;
+        return `@${this.callName}(${quoteSourceString(this.text)}, size=${this.size}px, lineheight=${this.lineHeight}, align="${this.align}", font=${quoteSourceString(this.font)})`;
     }
 }
 

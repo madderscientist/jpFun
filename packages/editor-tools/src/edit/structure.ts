@@ -1,8 +1,9 @@
 import {
     ASTBraceNode, ASTFunctionNode, DEFAULT_FONT_SIZE, FoldNode, NoteNode, PageNode, VoiceNode,
-    defaultTextMeasurer, getLayoutBounds, isScoreBlock, primaryName, sizeOf,
+    defaultTextMeasurer, getLayoutBounds, primaryName, sizeOf,
     type ASTNodeBase, type CallInfo, type Rect, type SourceSpan, type TextMeasurer, type Track,
 } from "jpfun";
+import { isScoreBlock } from "../language.js";
 import { collectVisibleTemporalNodes } from "../navigation.js";
 import { groupFor } from "./collections.js";
 import { digitMetrics, EMPTY_CONTENT } from "./empty-content.js";

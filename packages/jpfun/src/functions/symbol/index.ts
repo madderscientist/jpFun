@@ -4,6 +4,7 @@ import type { LayoutHost, LayoutPrepareContext, Rect } from "../../layout/types.
 import { MERGE_KEY_FLOW, MERGE_KEY_SYMBOL, sizeOf, TemporalNodeBase, type TimeState } from "../temporal.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped } from "../../parser/grammarType.js";
+import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import type {
     PlaybackColumnOf, PlaybackCursor, PlaybackEmitter, PlaybackFlow, PlaybackFlowAction, PlaybackFlowHook, PlaybackState,
 } from "../../playback/types.js";
@@ -220,7 +221,7 @@ export class SymbolNode extends ASTFunctionNode {
             : new TemporalNodeBase()];
     }
     override toString(source: string) {
-        return this.definition ? `@symbol(${this.definition.name})` : super.toString(source);
+        return this.definition ? `@symbol(${quoteSourceString(this.definition.name)})` : super.toString(source);
     }
 }
 

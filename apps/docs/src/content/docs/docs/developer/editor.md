@@ -87,6 +87,8 @@ console.log(applySourceEditsToText(source, fromPage.edits) === next); // true
 
 上例的 `selection.notes()` 找到两个音，`selection.calls()` 只找到显式的 `@n(...)`。用 `selection.objects()` 访问外层容器和子项，用 `selection.targets()` 获取增时线、小节线或关系端点。
 
+要判断选区是否恰好覆盖一个完整的乐谱块，用 `@jpfun/editor-tools/language` 的 `isScoreBlock(syntax, start, end)`。选中整个 `{1 2}` 返回 `true`，选中 `{1} {2}` 返回 `false`。
+
 ### 组合音高、颜色与时值操作
 
 只把选区内低于中央 C 的音符升八度并标红。最后的低音 `7,` 在选区外。
@@ -102,7 +104,7 @@ const lifted = bass.edit(edit => {
     }
 });
 console.log(applySourceEditsToText(bass.source, lifted.edits));
-// @n(1, "", 0, color=#c33) 2 @n(C4, color=#c33) 0 7,
+// @n("1", "", 0, color=#c33) 2 @n(C4, color=#c33) 0 7,
 ```
 
 每个 `NoteSite` 对应一处源码，`note.ast` 指向首个音符节点，`note.instances` 列出它在时间流中的展开实例。例如 `@set(m={1}) @1(B3) @m() @1(D4) @m()` 中的 `1` 分别读成 MIDI 59 和 62。改写定义会影响两次调用，所以用 `every` 确认所有实例都低于 60。

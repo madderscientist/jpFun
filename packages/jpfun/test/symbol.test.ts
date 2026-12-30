@@ -292,7 +292,7 @@ test("SymbolNode.with 派生自带符号表的函数类：同名覆盖、正则�
         deepStrictEqual(notesWith("1 ^ $dizi.dy", guitar).map(note => note.midi), [62, 60]);
         const fret = nodeWith("$GUITAR.FRET12", guitar);
         assert(fret instanceof Guitar && fret.definition?.name === "guitar.fret12", "正则忽略大小写并由 resolve 构造变体");
-        strictEqual(nodeWith("$tr+++", guitar).toString("$tr+++"), "@symbol(tr+++)", "保留的内置正则继续生效");
+        strictEqual(nodeWith("$tr+++", guitar).toString("$tr+++"), '@symbol("tr+++")', "保留的内置正则继续生效");
 
         deepStrictEqual(notesWith("1 ^ $dizi.dy", dizi).map(note => note.midi), [62, 60]);
         for (const name of ["p", "tr", "tr+++", "ff"]) strictWith(`$${name}`, dizi);

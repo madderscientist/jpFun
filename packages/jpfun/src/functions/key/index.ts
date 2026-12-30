@@ -2,6 +2,7 @@ import { DEFAULT_TONALITY, MERGE_KEY_TONALITY, sizeOf, TemporalNodeBase, type Ti
 import { type ASTFunctionClass, type FunctionDef, ASTFunctionNode, type ASTNodeBase, type FunctionArgs, type LengthValue, type ParserContext, type SourceSpan } from "../ASTtypes.js";
 import { ErrorDiagnostic, WarningDiagnostic } from "../../diagnostic.js";
 import { parseNoteName } from "../note/noteName.js";
+import { quoteSourceString } from "../../parser/parse-utils/string-utils.js";
 import { acc2Offset, FLAT_NOTE_NAMES, NoteNameMap, SHARP_NOTE_NAMES, wrapPitchClass } from "../../parser/parse-utils/note-utils.js";
 import { paintAccidental, placeAccidentals, type PlacedAccidental } from "../note/accidentals.js";
 import type { LayoutHost, LayoutPrepareContext } from "../../layout/types.js";
@@ -92,7 +93,7 @@ export class KeyNode extends ASTFunctionNode {
     }
 
     override toString() {
-        return `@1(${this.tonality}, size=${this.size}px)`;
+        return `@1(${quoteSourceString(this.tonality)}, size=${this.size}px)`;
     }
 }
 

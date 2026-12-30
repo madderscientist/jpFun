@@ -149,7 +149,7 @@ test("X 与数字 9、Z 与数字 0 分别使用相同的记号语义", () => {
 
         deepEqual(glyphs, [glyph, glyph, glyph], source);
         assert(nodes.every(note => note.resolvedMidi === null), `${alias} 和 ${digit} 都不具有旋律音高`);
-        assert(nodes.every(note => note.ast.toString().startsWith(`@n(${digit},`)),
+        assert(nodes.every(note => note.ast.toString().startsWith(`@n("${digit}",`)),
             `${alias}、@note(${alias}) 和 ${digit} 的去糖写法必须归一为 ${digit}`);
         assert(nearly(notes[0].box.w, notes[2].box.w) && nearly(notes[0].box.h, notes[2].box.h),
             `${alias} 和 ${digit} 必须使用相同的记谱盒`);

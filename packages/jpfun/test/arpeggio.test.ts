@@ -2,9 +2,8 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 
 import { pathBounds } from "../src/layout/path.js";
-import { compileScore } from "../src/pipeline.js";
 import {
-    assert, assertNear, commandsOfKind, contains, expectCompileError, layoutOf, notesOf, pitchesOf,
+    assert, assertNear, commandsOfKind, contains, expectCompileError, expectDiagnostics, layoutOf, notesOf, pitchesOf,
     playbackOf, playedNotes, recordCommands,
 } from "./helpers.js";
 
@@ -36,12 +35,12 @@ test("琶音只接受至少两个成员的同轨 Fold，非法方向警告后回
     expectCompileError(`@arpeggio({1 & 3})`, "E_ARPEGGIO_INVALID_CONTENT");
 
     const source = `@arp({1 ^ 3}, direction=sideways)`;
-    const compiled = compileScore(source);
-    assert(compiled.diagnostics.some(item => item.code === "W_ARPEGGIO_INVALID_DIRECTION"),
-        "an invalid direction must report a warning");
+    const compiled = expectDiagnostics(source, "W_ARPEGGIO_INVALID_DIRECTION");
     deepStrictEqual(pitchesOf(compiled.lowering), [60, 64]);
     deepStrictEqual(commandsOfKind(compiled.layout, "path"),
         commandsOfKind(`@arp({1 ^ 3})`, "path"), "fallback rendering must use the arrowless path");
+    const expanded = compiled.ast.content[0].toString(source);
+    deepStrictEqual(pitchesOf(`@set(arp.direction="down") ${expanded}`), [60, 64], "去糖保留空方向，覆盖外层设置");
 });
 
 test("琶音按方向和视觉顺序错开起音并保持共同终点", () => {

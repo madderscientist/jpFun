@@ -5,7 +5,7 @@ import type { LineView, LayoutContext, LayoutHost, Extent } from "../../layout/t
 import type { LoweringContext } from "../../lowering/loweringContext.js";
 import type { TrackArrangement } from "../../lowering/track.js";
 import { sizeOf, TemporalNodeBase } from "../temporal.js";
-import type { GrammarParser } from "../../parser/grammar.js";
+import { findCallOpen, type GrammarParser } from "../../parser/grammar.js";
 import type { GrammarCallNodeTyped, GrammarItem, GrammarNode, GrammarSugarNode, SyntaxToken } from "../../parser/grammarType.js";
 import type { ParserContext } from "../../parser/parserContext.js";
 import {
@@ -243,11 +243,6 @@ class HeadSlotNode extends ASTNodeBase {
     override loweringExit() {
         return [new HeadBoundaryTemporal(this)];
     }
-
-    addRow(row: ASTNodeBase) {
-        row.parent = this;
-        this.rows.push(row);
-    }
 }
 
 /**
@@ -313,7 +308,7 @@ H.author: 作者
 H.signature: 1=C 4/4
 H.tempo: 94
 ~~~
-\`title\` / \`subtitle\` 居中，分别预设大、小字号；\`author\` 小字号右对齐；\`signature\` 和 \`tempo\` 放在左区。\`H.left:\`、\`H.center:\`、\`H.right:\` 可直接写对应区的零时长内容。以 \`@\` 或 \`{\` 开头的值按 jpFun 解析，其余按字段的文本规则处理。`,
+\`title\` / \`subtitle\` 居中，分别预设大、小字号；\`author\` 小字号右对齐；\`signature\` 和 \`tempo\` 放在左区。\`H.left:\`、\`H.center:\`、\`H.right:\` 可直接写对应区的零时长内容。只有以函数调用开头的值才按乐谱解析，其余读完整个逻辑行，再按字段处理。`,
         args: [
             { name: "left", description: "左区零时长内容，如调性、拍号与速度记号", type: "content" as const },
             { name: "center", description: "中区零时长内容，如标题与副标题", type: "content" as const },
@@ -338,8 +333,7 @@ H.tempo: 94
         pos++;
         const prefix = { start, end: pos };
         const contentStart = parser.skipSpaces(pos, end, true);
-        const explicit = contentStart < end && (source[contentStart] === "@" || source[contentStart] === "{");
-        const line = explicit ? undefined : parser.readLine(contentStart);
+        const line = findCallOpen(source, contentStart, end) < 0 ? parser.readText(contentStart, end, "line") : undefined;
         const contentSpan = line?.span;
         const calls = line && HeadNode.sugarCalls(field, line);
         const span = { start, end: line?.end ?? contentStart };
@@ -387,7 +381,6 @@ H.tempo: 94
                 prefix,
                 { field }
             );
-            // 显式内容的前缀已经读到 @ 或 {，直接从这里开始
             const rowSpan = contentSpan ?? { start: sugar.span.end, end: children.at(-1)!.sourceSpan.end };
             rows[FIELD_SLOT[field]].push(sugarRow(rowSpan, children));
             span.end = rowSpan.end;
@@ -406,7 +399,7 @@ H.tempo: 94
     }
 
     /** 把裸谱头转为带参数的调用，展开时再读取默认值与字号 */
-    private static sugarCalls(field: HeadField, { span, text, offsets }: ReturnType<GrammarParser["readLine"]>): GrammarCallNodeTyped[] | ErrorDiagnostic {
+    private static sugarCalls(field: HeadField, { span, text, offsets }: ReturnType<GrammarParser["readText"]>): GrammarCallNodeTyped[] | ErrorDiagnostic {
         if (!text) return [];
         const call = (name: string, args: FunctionArgs, sourceSpan = span): GrammarCallNodeTyped =>
             ({ kind: "call", typed: true, name, args, span: sourceSpan });

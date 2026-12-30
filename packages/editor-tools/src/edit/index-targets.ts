@@ -32,7 +32,6 @@ import {
     getLayoutBounds,
     isLayoutAttachment,
     isPageStart,
-    isScoreBlock,
     DEFAULT_PAGE_CONFIG,
     type CompileScoreResult,
     type NoteSource,
@@ -41,6 +40,7 @@ import {
     type SourceSpan,
     type TemporalNodeBase,
 } from "jpfun";
+import { isScoreBlock } from "../language.js";
 import { collectVisibleTemporalNodes, parenTieSpans, previewHitAt, type PreviewNavigationMap } from "../navigation.js";
 import { boundaryIndex } from "./collections.js";
 import { isFold } from "./fold.js";
