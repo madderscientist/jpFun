@@ -26,6 +26,7 @@ test("@fun 与 @if 支持数值递归、互递归与乐谱递归", () => {
 });
 
 test("调用用户函数：实参在调用处求值，名字与设置按调用处查找", () => {
+    sameAs('@set(1a=@fun(@0, 0)) @text(@1a(0="A"))', '@text("A")');
     // 默认值在定义时求值；命名传参
     sameAs('@set(d=1) @set(f=@fun(@x + @y, x, y=@d)) @set(d=100) @text(@f(1) + "," + @f(1, 2) + "," + @f(1, y=5))', '@text("2,3,6")');
     sameAs('@set(f=@fun(@x + @y, x)) @set(y=10) @text("" + @f(1))', '@text("11")');
@@ -61,7 +62,8 @@ test("内置函数可以作为一等值传递与调用", () => {
     sameAs("@set(g=@if) @g(true, {1}, @nope +)", "{1}");
     // 经变量调用内置节点函数时锁定当时的目标类：后续重绑定变量不影响已保存的调用
     sameAs('@set(f=@text, m=@f(@f)) @set(f="ok") @m()', '{@text("ok")}');
-    expectCompileError("@text(@note)", "E_VALUE_TYPE");
+    sameAs("@set($f=@-) 1 @$f()", "1 -");
+    expectCompileError("@text(@.)", "E_VALUE_TYPE");
     // 插件返回的函数值可以自带 target 字段
     const ext = { evaluate: () => ({ target: "meta", evaluate: () => 1 }) };
     const { diagnostics } = compileScore("@ext()", { variables: { ext } });
@@ -93,7 +95,7 @@ test("重复参数按最后一次赋值的顺序展开，可选参数失败时�
 
 test("用户函数的诊断", () => {
     expectDiagnostics("@set(f=@fun({1}, a)) @f(1, 2, b=3)", "W_TOO_MANY_POS_ARGS", "W_UNKNOWN_ARG");
-    for (const params of ["N", "fontsize", "a, A=1", "1a", "a b", "__proto__"]) {
+    for (const params of ["N", "1", "fontsize", "a, A=1", "a b", "__proto__"]) {
         expectDiagnostics(`@set(f=@fun({1}, ${params}))`, "E_FUN_PARAM");
     }
     expectDiagnostics("@set(f=@fun(, a))", "E_MISSING_REQUIRED_ARG");

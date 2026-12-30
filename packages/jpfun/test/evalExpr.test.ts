@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, strictEqual, throws } from "node:assert/strict";
 
 import { parseGrammar } from "../src/pipeline.js";
 import { ParserContext } from "../src/parser/parserContext.js";
@@ -10,7 +10,7 @@ import { expectDiagnostic } from "./helpers.js";
 
 const variables = { n: 2, s: "x", w: { px: 0, em: 2 } };
 const count: BuiltinFunction = {
-    def: { name: ["f", "-"], description: "", details: "", extraArgs: "raw", args: [] },
+    def: { name: ["f", "-", "-f"], description: "", details: "", extraArgs: "raw", args: [] },
     evaluate: (_, call) => call.args.length,
 };
 const grammar = parseGrammar("", { functions: [count] });
@@ -33,7 +33,9 @@ function fails(source: string, code: string, at = source) {
 }
 
 test("变量、符号别名和动态调用", () => {
-    expectValues([["@N", 2], ["@n/2", 1], ["@n-(1)", 1], ["@f(1, 2) + @-(1)", 3]]);
+    expectValues([["@N", 2], ["@n/2", 1], ["@n-(1)", 1], ["@-f", count], ["@-f(1, 2)-@-(1)", 1]]);
+    fails("@--1", "E_OPERAND_TYPE"); // @- 是函数，不能减 1
+    throws(() => new GrammarParser("", [{ ...count, def: { ...count.def!, name: ["f", "--"] } }]), /Invalid function name/);
     // 同一棵语法树求值两次，目标随变量变化
     const ctx = new ParserContext(grammar, { g: count });
     const { expr } = read("@g(1)");

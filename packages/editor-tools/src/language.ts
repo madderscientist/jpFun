@@ -1,6 +1,7 @@
 import {
     ASTFunctionNode,
     ASTLabelNode,
+    IDENT_RE,
     ParserContext,
     defaultFunctions,
     formatLength,
@@ -132,8 +133,6 @@ export function isScoreBlock(source: ScoreSource, start: number, end: number) {
     return block?.type === "brace" && block.closed && block.start === start + 1 && block.end === end - 1;
 }
 
-const USER_IDENT_RE = /^(?!__proto__$)[A-Za-z_]\w*$/;
-
 function parseSimpleDefault(text: string): FunctionArgDef["default"] {
     if (text === "true" || text === "false") return text === "true";
     if (text && Number.isFinite(Number(text))) return Number(text);
@@ -153,7 +152,7 @@ function funArgsOf(source: string, call: CallInfo, definitions: ReadonlyMap<stri
     for (const param of call.args.slice(1)) {
         const r = param.nameSpan ?? param.valueSpan;
         const name = source.slice(r.start, r.end), lower = param.name ?? name.toLowerCase();
-        if (!USER_IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower) || seen.has(lower)) continue;
+        if (!IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower) || seen.has(lower)) continue;
         seen.add(lower);
         out.push({ name, type: "any", default: param.nameSpan ? parseSimpleDefault(source.slice(param.valueSpan.start, param.valueSpan.end)) : null });
     }
@@ -184,7 +183,7 @@ function collectUserBindings(
             if ((analysis.contextAt(call.span.start)?.end ?? Infinity) < pos) continue;
             for (const arg of call.args) {
                 const lower = arg.name;
-                if (!lower || !arg.nameSpan || !USER_IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower)) continue;
+                if (!lower || !arg.nameSpan || !IDENT_RE.test(lower) || systemVariables.has(lower) || definitions.has(lower)) continue;
                 const rawName = source.slice(arg.nameSpan.start, arg.nameSpan.end);
                 const rhs = analysis.callsByStart.get(arg.valueSpan.start);
                 const fullFun = rhs?.name.toLowerCase() === "fun" && rhs.span.end === arg.valueSpan.end ? rhs : undefined;
@@ -273,8 +272,6 @@ export interface ScoreCompletions {
     validFor?: RegExp;
 }
 
-const FUNCTION_PREFIX = /^@[\w./|$-]*$/;
-
 export function completionsAt(
     source: string,
     analysis: SyntaxAnalysis,
@@ -287,22 +284,13 @@ export function completionsAt(
     if (activeToken && (activeToken.kind === "comment" || activeToken.kind === "string" && source[activeToken.span.start] !== "@")) {
         return null;
     }
-    // 左括号前的调用名仍可能是标签，表达式里的符号别名（如 @$）则可能还没有完整 token
-    const nameStart = activeToken?.kind === "function" || activeToken?.kind === "label" ? activeToken.span.start : pos - 2;
+    // 从光标回读名字，最多带一个前缀符号，例如 @x-@-foo 只替换 @-foo
     let start = pos;
-    if (nameStart >= 0 && FUNCTION_PREFIX.test(source.slice(nameStart, pos))) start = nameStart;
-    else {
-        while (start > 0 && /[\w.]/.test(source[start - 1])) start--;
-        if (start > 0 && (source[start - 1] === "@" || source[start - 1] === "$")) start--;
-    }
+    while (start > 0 && /[\w.]/.test(source[start - 1])) start--;
+    if (start > 0 && "/$|-".includes(source[start - 1])) start--;
+    if (source[start - 1] === "@") start--;
     const word = source.slice(start, pos);
     const range = { start, end: pos };
-    // `$` 补全只列内置符号表；SymbolNode.with 派生的符号表不在其中
-    if (word.startsWith("$")) {
-        return { range, candidates: Object.values(SymbolNode.table).map(symbol => ({
-            label: `$${symbol.name}`, kind: "symbol", detail: symbol.description,
-        })), validFor: /^\$[\w./-]*$/ };
-    }
     if (word.startsWith("@")) {
         const bindings = collectUserBindings(source, analysis, pos, definitions);
         const inExpr = isExpressionContext(analysis, pos);
@@ -318,18 +306,24 @@ export function completionsAt(
         for (const [name, definition] of definitions) {
             candidates.push({ label: `@${name}`, kind: "function", detail: definition.description, definition });
         }
-        return { range, candidates, validFor: FUNCTION_PREFIX };
+        return { range, candidates, validFor: /^@[/|$-]?[\w.]*$/ };
     }
     const context = argumentAt(analysis, pos);
-    if (!context) return null;
-    const { call, index: position, start: parameterStart, type } = context;
+    const atArgStart = context && /^\s*$/.test(analysis.maskedSource.slice(context.start, start));
+    // $ 在参数名开头也可以是名字的一部分，例如 @set($.size=1em)
+    if (word.startsWith("$") && (!atArgStart || context.type === "content")) {
+        return { range, candidates: Object.values(SymbolNode.table).map(symbol => ({
+            label: `$${symbol.name}`, kind: "symbol", detail: symbol.description,
+        })), validFor: /^\$[\w./-]*$/ };
+    }
+    if (!context || !atArgStart && context.type !== "label") return null;
+    const { call, index: position, type } = context;
     const callName = call.name.toLowerCase();
     const def = definitions.get(callName) ?? collectUserBindings(source, analysis, pos, definitions).get(callName)?.def;
     if (!def) return null;
     const arg = call.args[position];
     const inValue = arg?.equalsSpan !== undefined && pos > arg.equalsSpan.start;
     const isSet = primaryName(def) === "set";
-    if ((isSet || type === "content") && (inValue || !/^\s*$/.test(source.slice(parameterStart, start)))) return null;
     if (!isSet && type === "content") {
         if (arg && !arg.nameSpan && pos < arg.span.end) return null;
         if (activeToken?.kind === "atom" && activeToken.span.start === start && activeToken.span.end === pos) return null;
@@ -365,7 +359,7 @@ export function completionsAt(
                 .filter(targetDef => targetDef.args.some(available(targetDef)))
                 .map(definition => ({ label: primaryName(definition), definition })),
         ]);
-        return candidates.length ? { range, candidates, validFor: /^[\w-]*$/ } : null;
+        return candidates.length ? { range, candidates, validFor: /^[/|$-]?\w*$/ } : null;
     }
     const candidates: ScoreCompletion[] = inValue ? [] : parameterCandidates(
         def.args.filter((argument): argument is FunctionArgDef & { name: string } =>

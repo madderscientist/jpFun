@@ -75,7 +75,8 @@ test("shared completion candidates preserve function, symbol, parameter and labe
     assert.ok(settings.includes("fontsize") && settings.includes("note") && !settings.includes("tie") && !settings.includes("n"));
     assert.deepEqual(labels(query("@set(n.color=#f00, note.")), ["name", "acc", "octave", "carry", "force"]);
     assert.deepEqual(labels(query("@set(tie.")), ["height", "level"]);
-    for (const source of ["@up(1", "@page(width=100", "@unknown(", "@set(fontsize=20", "@set(unknown."]) {
+    assert.ok(labels(query("@set($."), "parameter").includes("size"));
+    for (const source of ["@up(1", "@tempo(@x-", "@page(width=100", "@unknown(", "@set(fontsize=20", "@set(unknown."]) {
         assert.equal(query(source), null, source);
     }
 });
@@ -89,6 +90,7 @@ test("user variables, @fun parameters and custom function signatures appear in c
     assert.ok(!labels(inScore).includes("@gap"));
 
     const inExpr = query(`${base}@br(@`);
+    assert.ok(!inExpr.validFor.test("@--g"));
     const variables = labels(inExpr, "variable");
     for (const name of ["@gap", "@motif", "@fontsize"]) assert.ok(variables.includes(name), name);
     assert.ok(labels(inExpr, "function").includes("@oct"));
@@ -119,11 +121,11 @@ test("user variables, @fun parameters and custom function signatures appear in c
     assert.ok(helpAt(recursive, recursive.indexOf("@fib()") + 5)?.doc.includes("k"));
     const inDefault = "@set(fib=@fun(1, k=@fib()))";
     assert.equal(helpAt(inDefault, inDefault.indexOf("@fib()") + 5), null);
-    for (const prefix of ["2em/", "@gap-"]) {
-        const expr = `${base}@br(${prefix}@ga`;
+    for (const [prefix, name] of [["2em/@2", "@2x"], ["@2x-@-g", "@-gap"]]) {
+        const expr = `@set(2x=1em, -gap=1em) @br(${prefix}`;
         const result = query(expr);
-        assert.ok(labels(result, "variable").includes("@gap"), expr);
-        assert.equal(expr.slice(0, result.range.start) + "@gap" + expr.slice(result.range.end), `${base}@br(${prefix}@gap`);
+        assert.ok(labels(result, "variable").includes(name), expr);
+        assert.deepEqual(result.range, { start: expr.lastIndexOf("@"), end: expr.length });
     }
     assert.equal(helpAt("@set(f=@fun({1}, x=1)+2) @f("), null);
     const dupParam = '@set(f=@fun({1}, A, a=2, s="ok")) @f(';

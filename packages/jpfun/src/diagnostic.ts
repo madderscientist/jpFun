@@ -185,7 +185,7 @@ const errors = {
     FunParam: (name: string, span: SourceSpan) =>
         new ErrorDiagnostic(
             "E_FUN_PARAM",
-            '形参名 "{name}" 无效：须以字母或下划线开头，只含字母、数字和下划线，且不能与内置函数、系统变量或其他形参同名', span,
+            '形参名 "{name}" 须符合变量命名规则，且不能与内置函数、系统变量或其他形参同名', span,
             { name: briefRef(name) }
         ),
     ExprSyntax: (token: string, span: SourceSpan) =>

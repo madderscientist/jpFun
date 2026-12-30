@@ -1,4 +1,4 @@
-import { NoteNameMap, SymbolNode, type FunctionArgDef, type PageConfig } from "jpfun";
+import { IDENT_RE, NoteNameMap, SymbolNode, type FunctionArgDef, type PageConfig } from "jpfun";
 import {
     BAR_SUGAR, fieldDefault, fieldInput, fieldType, isFold, setFieldInput, settingFields,
     type FunctionDraft, type FunctionField,
@@ -24,6 +24,7 @@ const builtins: Record<string, FunctionFormRenderer> = {
         if (draft.defining) {
             const input = document.createElement("input");
             input.placeholder = "函数名，如 motif";
+            input.pattern = IDENT_RE.source;
             input.required = true;
             input.value = draft.definitionName;
             input.setAttribute("aria-label", "函数名");
@@ -334,7 +335,7 @@ function renderField(
         key.placeholder = name === "set" ? "变量名" : param ? "形参名" : "歌词名（可选）";
         key.value = field.name ?? (param ? field.value ?? "" : "");
         key.required = raw;
-        if (raw) key.pattern = "[A-Za-z_][A-Za-z0-9_]*";
+        if (raw) key.pattern = IDENT_RE.source;
         key.oninput = () => {
             draft.setExtraName(field, key.value);
             refresh();

@@ -40,7 +40,7 @@ export type ValueType = keyof ValueMap;
 export type Value = ValueMap[ValueType];
 
 /** 单段标识符（自定义变量名、形参名）；__proto__ 是 JS 对象的原型访问器，写入变量表会静默失效 */
-export const IDENT_RE = /^(?!__proto__$)[A-Za-z_]\w*$/;
+export const IDENT_RE = /^(?!__proto__$)[\w$\/\|\-]\w*$/;
 
 /** 值的类型：函数为 function，内容值为 content，长度为 length，其余同 typeof */
 export function typeOf(value: any): ValueType {
@@ -93,10 +93,11 @@ const OPS: Record<string, { priority: number; run: (x: any, y: any) => any }> = 
 };
 
 const WORD = /[\w.]+/y;
-/** 读取字母、数字、下划线和点号组成的词，例如 note.color 或 1.5em */
-export function wordEnd(source: string, at: number, end: number) {
-    WORD.lastIndex = at;
-    return WORD.test(source) ? Math.min(end, WORD.lastIndex) : at;
+export const NAME = /[\w./$|-][\w.]*/y;
+/** 读取连续的词，例如 1.5em。名字首位可以有符号，@-x-1 读作 @-x 减 1 */
+export function wordEnd(source: string, at: number, end: number, pattern = WORD) {
+    pattern.lastIndex = at;
+    return pattern.test(source) ? Math.min(end, pattern.lastIndex) : at;
 }
 
 function negate(value: number | LengthValue) {
@@ -155,10 +156,9 @@ export function readExpr(parser: GrammarParser, start: number, end = parser.limi
         }
         if (ch === "{") return take(parser.readBrace(at, end, true));
         if (ch === "@") {
-            const call = parser.readCall(at, end);
-            if (call) return take(call);
-            const to = wordEnd(source, at + 1, end);
-            if (to > at + 1) return take({ kind: "variable", name: source.slice(at + 1, to), span: { start: at, end: to } });
+            const to = wordEnd(source, at + 1, end, NAME);
+            if (to > at + 1) return take(parser.readCall(at, end, to)
+                ?? { kind: "variable", name: source.slice(at + 1, to), span: { start: at, end: to } });
         }
         if (ch === '"') {
             const close = findClosingQuote(source, at, end);

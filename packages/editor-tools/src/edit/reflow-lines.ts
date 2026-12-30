@@ -33,6 +33,7 @@ import {
     quoteSourceString,
     resolveArgDef,
     resolveConnections,
+    startsStringExpr,
     type CallInfo,
     type CompileScoreOptions,
     type CompileScoreResult,
@@ -331,7 +332,7 @@ function voiceCallParts(compiled: CompileScoreResult, span: SourceSpan, voices: 
         for (const [i, arg] of fields.entries()) {
             const { start, end } = arg.valueSpan;
             // 表达式歌词无法按原文拆分
-            if (i && !isQuotedString(masked, start, end) && /^(?:"|@[a-z_])/i.test(masked.slice(start, end))) return;
+            if (i && !isQuotedString(masked, start, end) && startsStringExpr(masked, start, end)) return;
             parts.push(src.slice(cursor, start));
             cursor = end;
         }

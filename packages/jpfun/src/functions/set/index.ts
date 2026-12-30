@@ -45,11 +45,10 @@ export class SetNode extends ASTFunctionNode {
         }
         if (dot < 0) {
             if (Object.hasOwn(ParserContext.systemVariables, key)) return [key, ParserContext.systemVariables[key].type];
-            // 表达式按词读名字，@my-var 是减法，这样的名字绑定了也读不出来
             if (IDENT_RE.test(key)) return [key];
             ctx.diagnostics.push(new WarningDiagnostic(
                 "W_SET_INVALID_NAME",
-                '自定义变量名 "{key}" 须以字母或下划线开头，只含字母、数字和下划线；将被忽略',
+                '自定义变量名 "{key}" 无效，可用英文字母、数字和下划线，- / $ | 只能出现在首位，将被忽略',
                 nameSpan,
                 { key },
             )); return null;

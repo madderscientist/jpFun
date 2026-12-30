@@ -61,8 +61,8 @@ test("readCall 只在顶层按逗号和赋值号划分实参", () => {
 test("readCall 判断比较符和嵌套调用时不越过 end", () => {
     deepStrictEqual(new GrammarParser("@f(a==1)").readCall(0, 5)!.info.args[0].nameSpan, { start: 3, end: 4 });
     const text = new GrammarParser("@text(@1(C4))", defaultFunctions);
-    const prefix = text.readCall(0, "@text(@1".length)!.args[0].expr;
-    assert(prefix?.kind === "literal" && prefix.value === "@1");
+    strictEqual(text.readCall(0, "@text(@".length)!.args[0].expr?.kind, "literal");
+    strictEqual(text.readCall(0, "@text(@1".length)!.args[0].expr?.kind, "variable");
     strictEqual(text.readCall(0)!.args[0].expr?.kind, "call");
 });
 

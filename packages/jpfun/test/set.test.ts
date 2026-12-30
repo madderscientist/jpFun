@@ -24,7 +24,7 @@ test("整参数 @名字 读取变量，类型须与参数一致", () => {
     sameAs('@set(o=5, c="#f00") @set(note.octave=@o, note.color=@c) 1', "@set(note.octave=5, note.color=#f00) 1");
     expectDiagnostics("@set(m={1 2}) @voice(@m(), @nope)", "E_UNDEFINED_NAME");
     sameAs("@set(o=5) { @set(o=6) } @set(a=@o, o=7) @set(note.octave=@a) 1", "@set(note.octave=5) 1");
-    sameAs('@set(t="1", g=1px) @text(@t) @br(@g)', '@text("1") @br(1px)');
+    sameAs('@set(/t="1", |g=1px) @text(@/t) @br(@|g)', '@text("1") @br(1px)');
     for (const source of ['@set(o="5") @set(note.octave=@o)', "@set(a=1) @set(fontsize=@a)", "@set(a=1) @set(font=@a)"]) {
         expectDiagnostics(source, "E_VALUE_TYPE");
         expectCompileError(`@set(strict=true) ${source}`, "E_VALUE_TYPE");
@@ -53,13 +53,13 @@ test("自定义变量的值是表达式，结果决定类型，文字须加引�
     }
     expectDiagnostics("@set(x=@x)", "E_UNDEFINED_NAME");
     expectCompileError('@set(x="abc)', "E_UNTERMINATED_CALL");
-    for (const name of ["my-var", "__proto__"]) {
+    for (const name of ["my-var", "--x", "__proto__"]) {
         expectDiagnostics(`@set(${name}=1)`, "W_SET_INVALID_NAME");
     }
 });
 
 test("参数不是该类型的字面量时按表达式求值", () => {
-    sameAs("@set(cnt=2) @div(1, @cnt)", "@div(1, 2)");
+    sameAs("@set(-x=3) @div(1, @-x-1)", "@div(1, 2)");
     sameAs("@set(note.octave=@note.octave + 1) C", "@set(note.octave=5) C");
     sameAs('@set(cnt=2) @text("第" + @cnt + "段")', '@text("第2段")');
     sameAs("1 @br(1em + 2px) 2", "1 @br(20px) 2");
@@ -77,11 +77,10 @@ test("参数不是该类型的字面量时按表达式求值", () => {
 });
 
 test("文字参数以 @名字 开头时求值，语法糖歌词和非标识符 @ 保留原文", () => {
-    for (const text of ["a+b", "@1 abc"]) {
-        sameAs(`@text(${text})`, `@text(${JSON.stringify(text)})`);
-    }
+    sameAs("@text(a+b)", '@text("a+b")');
+    expectCompileError("@text(@1 abc)", "E_EXPR_SYNTAX");
     strictEqual(compileValid('@page(barNumbering="(1)") 1').layout.pages[0].config.barNumbering, "(1)");
-    for (const lyrics of ["@hold 二", '@hold + "x"']) {
+    for (const lyrics of ["@hold 二", '@hold + "x"', "@1 abc"]) {
         const source = `N: 1 2\nL: ${lyrics}`;
         sameAs(`@set(hold="x")\n${source}`, source);
     }
@@ -111,7 +110,7 @@ test("表达式中的调用和求值失败", () => {
 });
 
 test("@名字() 在调用处重新解析，设置与名字都按调用处查找", () => {
-    sameAs("@set(m={1 2}) @m() 3 @m()", "{1 2} 3 {1 2}");
+    sameAs("@set(123={1 2}) @123() 3 @123()", "{1 2} 3 {1 2}");
     sameAs("@set(m={1 @x()}) @set(x={2}) { @set(note.octave=5) @m() }", "{ @set(note.octave=5) {1 {2}} }");
     sameAs("@set(m={2@b @tie(a, b)}) 1@a @m()", "1@a {2@b @tie(a, b)}");
     const source = "@set(m={1 2}) @m() @m()";

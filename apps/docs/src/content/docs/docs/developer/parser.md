@@ -130,7 +130,7 @@ const functions = defaultFunctions.map(fn => fn === TextNode ? MyText : fn);
 compileScore('"进入" @text(进入) @mytext(进入)', { functions });
 ```
 
-函数名和别名不能重复注册，所以上例在原位置替换 `TextNode`。保留 `text` 为主名，`@set(text.size=1em)` 和节点序列化仍沿用原名。
+函数名和别名可用英文字母、数字、下划线和点号，`-`、`/`、`$`、`|` 只能出现在首位。调用和引用按同一规则读取名字，例如 `@-foo()` 和 `@-foo`。名字非法或重复时注册会抛错，所以上例在原位置替换 `TextNode`。保留 `text` 为主名，`@set(text.size=1em)` 和节点序列化仍沿用原名。
 
 ## 编辑器语法视图
 
