@@ -6,7 +6,7 @@ import type { LoweringGroup } from "../../lowering/types.js";
 import type { GrammarParser } from "../../parser/grammar.js";
 import type { GrammarArgument, GrammarCallNodeRaw, GrammarItem, GrammarSugarNode } from "../../parser/grammarType.js";
 import { evalArg, type Expr, stringLiteral } from "../../parser/evalExpr.js";
-import { findClosingQuote, isQuotedString, quoteSourceString } from "../../parser/parse-utils/string-utils.js";
+import { findClosingQuote, quoteSourceString, stringOffsets } from "../../parser/parse-utils/string-utils.js";
 import type { EvalContext } from "../../parser/evalContext.js";
 import { paintRichLine, prepareRichLine, type PreparedRichLine } from "../../render/text.js";
 import type { Painter, TextStyle } from "../../render/types.js";
@@ -24,28 +24,6 @@ export function voiceNameStyle(size: number, fontFamily: string): TextStyle {
         fill: "#000",
         textAlign: "right",
     };
-}
-
-/**
- * 歌词参数里每个 UTF-16 字符对应的源码位置（末位多一个终点），供词元逐字回指源码
- * 表达式求值得到的歌词（如 @h、"1"+"3"）与原文不对应，无法逐字映射，改为返回整个参数区间
- */
-function lyricSourceMap(source: string, lyric: string, expr: Expr & { kind: "literal" }) {
-    const { start, end } = expr.span;
-    const quoted = !expr.offsets && isQuotedString(source, start, end);
-    const base = expr.offsets ? 0 : start + Number(quoted);
-    const raw = expr.offsets ? expr.offsets.map(i => source[i]).join("") : source.slice(base, end - Number(quoted));
-    const offsets: number[] = [];
-    let c = 0;
-    if (lyric !== raw) {
-        raw.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (m, _, i: number) => {
-            while (c <= i) offsets.push(base + c++);
-            c = i + m.length;
-            return "";
-        });
-    }
-    while (c <= raw.length) offsets.push(base + c++);
-    return offsets;
 }
 
 interface VoiceLyricsGroup extends LoweringGroup {
@@ -373,8 +351,8 @@ L: la la la
     addLyric(name: string | number, lyric: string, expr?: Expr, ctx?: EvalContext) {
         if (typeof name === "number") name = "";
         const span = expr?.span;
-        const literal = expr?.kind === "literal" ? expr : undefined;
-        const sourceMap = ctx && literal ? lyricSourceMap(ctx.source, lyric, literal) : undefined;
+        const literal = expr?.kind === "literal" ? expr : void 0;
+        const sourceMap = ctx && literal ? stringOffsets(ctx.source, lyric, literal.span, literal.offsets) : void 0;
         const spans: (SourceSpan | undefined)[] = [];
         const tokens = parseLyric(lyric, sourceMap, spans);
         // 先还原字符串转义，再把跨行拼接的歌词映射到各自的原文片段
@@ -393,7 +371,7 @@ L: la la la
             ));
         }
         // 无法逐字映射时，每个词元（含占位槽）都指向整个参数
-        if (span) this.lyricSpans[this.lyrics.length] = sourceMap ? spans : tokens.map(() => ({ ...span }));
+        if (span) this.lyricSpans[this.lyrics.length] = sourceMap === void 0 ? tokens.map(() => ({ ...span })) : spans;
         this.lyrics.push({ name, tokens });
         if (span) {
             // 歌词是成节点之后才补上来的，祖先的 span 得一起长，否则按源码位置查节点会漏掉歌词那几行

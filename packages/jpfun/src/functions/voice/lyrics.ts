@@ -79,8 +79,13 @@ function lyricLeftPortX(target: LayoutHost): number {
  * 例如 `hello world` 拆成 `hello`、`world`，`hel-lo` 拆成 `hel-`、`lo`；
  * `你好吗` 默认逐字拆分，`你 @ 好` 中的 `@` 留出一个空槽，
  * `{你好} 啊` 把 `你好` 放在同一个槽位，`{a@@}` 则左对齐并覆盖三个槽位（后续槽记为 `null`）。
+ * 需要词元区间时，offsets 可传文字起点或包含终点的偏移表，结果写入 tokenSpans
  */
-export function parseLyric(value: string, offsets?: readonly number[], tokenSpans?: (SourceSpan | undefined)[]): LyricSlot[] {
+export function parseLyric(
+    value: string,
+    offsets?: number | readonly number[],
+    tokenSpans?: (SourceSpan | undefined)[],
+): LyricSlot[] {
     let closeBraces = 0;
     for (let i = 0; i < value.length; i++) {
         if (value[i] === "\\") i++;
@@ -94,6 +99,7 @@ export function parseLyric(value: string, offsets?: readonly number[], tokenSpan
     let tokStart = -1, tokEnd = 0, keepRuns = 0, keepLen = 0, span = 0;
     let hasBody = false, grouped = false;
 
+    const offsetAt = (pos: number) => typeof offsets === "number" ? offsets + pos : offsets![pos];
     const mark = (from: number, to: number) => { if (tokStart < 0) tokStart = from; tokEnd = to; };
     const add = (text: string, mask: number, from: number, to: number) => {
         appendRun(pending, text, mask);
@@ -102,8 +108,8 @@ export function parseLyric(value: string, offsets?: readonly number[], tokenSpan
     };
     const flush = (force = false) => {
         if (!force && !hasBody) return;
-        if (tokenSpans && offsets && tokStart >= 0) {
-            tokenSpans[result.length] = lastSpan = { start: offsets[tokStart], end: offsets[tokEnd] };
+        if (tokenSpans && offsets !== void 0 && tokStart >= 0) {
+            tokenSpans[result.length] = lastSpan = { start: offsetAt(tokStart), end: offsetAt(tokEnd) };
         }
         result.push(lastToken = pending);
         pending = [];
@@ -154,8 +160,13 @@ export function parseLyric(value: string, offsets?: readonly number[], tokenSpan
             mark(from, to);
             appendRun(pending, ch, mask);
         } else if (LYRIC_SILENT_PUNCTUATION.includes(ch)) {
-            if (pending.length > 0 || !lastToken?.length) { mark(from, to); appendRun(pending, ch, mask); }
-            else { appendRun(lastToken, ch, mask); if (lastSpan && offsets) lastSpan.end = offsets[to]; }
+            if (pending.length > 0 || !lastToken?.length) {
+                mark(from, to);
+                appendRun(pending, ch, mask);
+            } else {
+                appendRun(lastToken, ch, mask);
+                if (lastSpan) lastSpan.end = offsetAt(to);
+            }
         } else if (ch.charCodeAt(0) > 0x7F) {
             flush();
             add(ch, mask, from, to);
@@ -169,12 +180,9 @@ export function parseLyric(value: string, offsets?: readonly number[], tokenSpan
     if (pending.length > 0) {
         if (lastToken?.length) {
             for (const run of pending) appendRun(lastToken, run.text, run.mask);
-            if (lastSpan && offsets) lastSpan.end = offsets[tokEnd];
+            if (lastSpan) lastSpan.end = offsetAt(tokEnd);
         } else {
-            if (tokenSpans && offsets && tokStart >= 0) {
-                tokenSpans[result.length] = { start: offsets[tokStart], end: offsets[tokEnd] };
-            }
-            result.push(pending);
+            flush(true);
         }
     }
     return result;
