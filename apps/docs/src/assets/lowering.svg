@@ -1,0 +1,206 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="570" viewBox="0 0 880 570" role="img" aria-labelledby="title description">
+  <title id="title">三条轨道如何归并成五个时间列</title>
+  <desc id="description">音符的宽度表示时长。A 轨和 B 轨分别等待四分之一和二分之一个四分音符，与 C 轨在 t = 2 对齐。小节线和紧接着的三个音符各合成一列。</desc>
+  <style>
+    svg {
+      --paper: #f7faf9;
+      --ink: #203b42;
+      --muted: #506971;
+      --rule: #d5e1e0;
+      --guide: #769198;
+      --green: #117158;
+      --mint: #cef0e0;
+      --blue: #2d61ab;
+      --sky: #d9eaff;
+      --purple: #7147ac;
+      --lilac: #eae0fc;
+      --orange: #bd5019;
+      --peach: #ffead6;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #182321;
+        --ink: #e8f4f0;
+        --muted: #b0c8c4;
+        --rule: #354c49;
+        --guide: #86a6a1;
+        --green: #87e8bf;
+        --mint: #174736;
+        --blue: #a1ceff;
+        --sky: #1e3856;
+        --purple: #d0b5ff;
+        --lilac: #3c2b57;
+        --orange: #ffae76;
+        --peach: #4e3223;
+      }
+    }
+    text {
+      font: 16px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      text-anchor: middle;
+      fill: var(--ink);
+    }
+    .axis text, .legend text { fill: var(--muted); font-weight: 500; }
+    .a { color: var(--green); fill: var(--mint); }
+    .b { color: var(--blue); fill: var(--sky); }
+    .c { color: var(--purple); fill: var(--lilac); }
+    .bar { color: var(--orange); fill: var(--peach); }
+    .notes rect { stroke: currentColor; stroke-width: 1.5; rx: 8px; }
+    .notes text, .columns text { fill: currentColor; font-weight: 650; }
+    .notes text { font-size: 24px; }
+    .notes .duration { font-size: 15px; font-weight: 500; }
+    .notes circle { fill: currentColor; stroke: var(--paper); stroke-width: 2; }
+    .track text { font-size: 18px; }
+    .track rect { fill: currentColor; stroke: none; }
+    .track .letter { fill: var(--paper); font-weight: 700; }
+    .columns rect { rx: 6px; }
+    .columns text { font-size: 19px; }
+    .times text { font-size: 18px; font-weight: 600; }
+    @media (max-width: 550px) {
+      text, .notes .duration, .track text { font-size: 20px; }
+      .notes text { font-size: 28px; }
+      .times text, .columns text { font-size: 23px; }
+    }
+  </style>
+  <defs>
+    <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M-2 2 2 -2 M0 8 8 0 M6 10 10 6" stroke="var(--guide)" stroke-width="1.5" opacity=".45"/>
+    </pattern>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 9 4.5 0 9Z" fill="var(--guide)"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="878" height="568" rx="18" fill="var(--paper)" stroke="var(--rule)"/>
+  <g class="legend">
+    <path d="M161 24v16m0-8h47m0-8v16" stroke="var(--muted)" stroke-width="1.6"/>
+    <text x="279" y="38">音符时长 T</text>
+    <rect x="381" y="22" width="38" height="20" rx="3" fill="url(#hatch)" stroke="var(--rule)"/>
+    <text x="468" y="38">等待对齐</text>
+    <path d="M571 21v22" stroke="var(--orange)" stroke-width="4"/>
+    <text x="656" y="38">小节线（T = 0）</text>
+  </g>
+
+  <!-- 横轴每个四分音符占 240 个单位 -->
+  <g class="axis">
+    <text x="64" y="81">t (QN)</text>
+    <text x="126" y="81">0</text>
+    <text x="246" y="81">1/2</text>
+    <text x="366" y="81">1</text>
+    <text x="486" y="81">3/2</text>
+    <text x="606" y="81" style="fill:var(--orange);font-weight:700">2</text>
+    <text x="726" y="81">5/2</text>
+    <text x="846" y="81">3</text>
+    <path d="M126 94H846 M126 89v10 M246 89v10 M366 89v10 M486 89v10 M606 89v10 M726 89v10 M846 89v10" stroke="var(--guide)" stroke-width="1.5"/>
+    <path d="M486 100V330 M726 100V330 M846 100V330 M126 141H846 M126 219H846 M126 297H846" stroke="var(--rule)"/>
+    <path d="M126 100V338 M246 100V338 M366 100V338" stroke="var(--guide)" stroke-width="1.5" stroke-dasharray="4 4"/>
+  </g>
+
+  <!-- 事件的左端点标记起音，时长为零的小节线单独画出 -->
+  <g class="notes">
+    <g class="a" transform="translate(0 141)">
+      <g class="track">
+        <text x="48" y="6">Track</text>
+        <rect x="77" y="-15" width="30" height="30"/>
+        <text x="92" y="6" class="letter">A</text>
+      </g>
+      <rect x="126" y="-31" width="120" height="62"/>
+      <rect x="246" y="-31" width="120" height="62"/>
+      <rect x="366" y="-31" width="180" height="62"/>
+      <rect x="606" y="-31" width="240" height="62"/>
+      <text x="186" y="-3">1/</text><text class="duration" x="186" y="19">T = 1/2</text>
+      <text x="306" y="-3">2/</text><text class="duration" x="306" y="19">T = 1/2</text>
+      <text x="456" y="-3">3/.</text><text class="duration" x="456" y="19">T = 3/4</text>
+      <text x="726" y="-3">1</text><text class="duration" x="726" y="19">T = 1</text>
+      <circle cx="126" r="5"/><circle cx="246" r="5"/><circle cx="366" r="5"/>
+    </g>
+    <g class="b" transform="translate(0 219)">
+      <g class="track">
+        <text x="48" y="6">Track</text>
+        <rect x="77" y="-15" width="30" height="30"/>
+        <text x="92" y="6" class="letter">B</text>
+      </g>
+      <rect x="126" y="-31" width="360" height="62"/>
+      <rect x="606" y="-31" width="120" height="62"/>
+      <text x="306" y="-3">3.</text><text class="duration" x="306" y="19">T = 3/2</text>
+      <text x="666" y="-3">2/</text><text class="duration" x="666" y="19">T = 1/2</text>
+      <circle cx="126" r="5"/>
+    </g>
+    <g class="c" transform="translate(0 297)">
+      <g class="track">
+        <text x="48" y="6">Track</text>
+        <rect x="77" y="-15" width="30" height="30"/>
+        <text x="92" y="6" class="letter">C</text>
+      </g>
+      <rect x="126" y="-31" width="240" height="62"/>
+      <rect x="366" y="-31" width="240" height="62"/>
+      <rect x="606" y="-31" width="120" height="62"/>
+      <text x="246" y="-3">5</text><text class="duration" x="246" y="19">T = 1</text>
+      <text x="486" y="-3">5</text><text class="duration" x="486" y="19">T = 1</text>
+      <text x="666" y="-3">3/</text><text class="duration" x="666" y="19">T = 1/2</text>
+      <circle cx="126" r="5"/><circle cx="366" r="5"/>
+    </g>
+  </g>
+
+  <g fill="url(#hatch)">
+    <rect x="547" y="110" width="59" height="62" rx="6"/>
+    <rect x="487" y="188" width="119" height="62" rx="6"/>
+  </g>
+  <g fill="var(--paper)">
+    <rect x="555" y="128" width="42" height="26" rx="6"/>
+    <rect x="525" y="206" width="42" height="26" rx="6"/>
+    <text x="576" y="147">1/4</text>
+    <text x="546" y="225">1/2</text>
+  </g>
+  <path d="M606 94V338" stroke="var(--orange)" stroke-width="4"/>
+  <g stroke="var(--paper)" stroke-width="2">
+    <circle cx="606" cy="141" r="5" fill="var(--green)"/>
+    <circle cx="606" cy="219" r="5" fill="var(--blue)"/>
+    <circle cx="606" cy="297" r="5" fill="var(--purple)"/>
+  </g>
+  <path d="M606 88l6 6-6 6-6-6Z" fill="var(--orange)"/>
+
+  <!-- 同一时刻的锚点列和音符列共用一个起点 -->
+  <g fill="none" stroke="var(--guide)" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M126 338C126 359 156 351 156 375"/>
+    <path d="M246 338C246 359 310 351 310 375"/>
+    <path d="M366 338C366 359 464 351 464 375"/>
+    <path d="M606 338C606 358 772 348 772 375"/>
+  </g>
+  <path d="M606 338C606 359 618 351 618 371" fill="none" stroke="var(--orange)" stroke-width="2.5"/>
+  <path d="M613 369l5 9 5-9Z" fill="var(--orange)"/>
+
+  <g class="times">
+    <text x="156" y="400">t = 0</text>
+    <text x="310" y="400">t = 1/2</text>
+    <text x="464" y="400">t = 1</text>
+    <text x="618" y="400" style="fill:var(--orange)">t = 2</text>
+    <text x="772" y="400">t = 2</text>
+  </g>
+  <text x="50" y="470" style="font-weight:600">columns</text>
+  <path d="M109 412H98V516H109 M819 412H830V516H819" fill="none" stroke="var(--muted)" stroke-width="2.5"/>
+  <g class="columns">
+    <g class="a" transform="translate(0 428)">
+      <rect x="116" y="-15" width="80" height="30"/><text x="156" y="6">1/</text>
+      <rect x="270" y="-15" width="80" height="30"/><text x="310" y="6">2/</text>
+      <rect x="424" y="-15" width="80" height="30"/><text x="464" y="6">3/.</text>
+      <rect x="732" y="-15" width="80" height="30"/><text x="772" y="6">1</text>
+    </g>
+    <g class="b" transform="translate(0 464)">
+      <rect x="116" y="-15" width="80" height="30"/><text x="156" y="6">3.</text>
+      <rect x="732" y="-15" width="80" height="30"/><text x="772" y="6">2/</text>
+    </g>
+    <g class="c" transform="translate(0 500)">
+      <rect x="116" y="-15" width="80" height="30"/><text x="156" y="6">5</text>
+      <rect x="424" y="-15" width="80" height="30"/><text x="464" y="6">5</text>
+      <rect x="732" y="-15" width="80" height="30"/><text x="772" y="6">3/</text>
+    </g>
+    <g class="bar">
+      <rect x="578" y="413" width="80" height="30"/>
+      <rect x="578" y="449" width="80" height="30"/>
+      <rect x="578" y="485" width="80" height="30"/>
+      <path d="M618 419v18 M618 455v18 M618 491v18" stroke="currentColor" stroke-width="3"/>
+    </g>
+  </g>
+  <path d="M578 524v6H812v-6 M695 530v6" fill="none" stroke="var(--guide)" stroke-width="1.5"/>
+  <text x="695" y="555" style="font-weight:600">同一时刻，两列</text>
+</svg>

@@ -1,85 +1,223 @@
 ---
 title: Lowering
-description: 从 AST 到音乐时间列：事件如何串行、并行、对齐，以及如何为函数接入时间行为。
+description: 从乐谱树到时间列，介绍多轨归并、小节线对齐和函数参与 Lowering 的方式。
 sidebar:
-    order: 4
+  order: 4
 ---
 
-Lowering 回答三个问题：**事件何时开始、持续多久、属于哪条轨道**。`lowerScore(source).lowering` 是[布局](../layout/)和[播放](../playback/)的共同输入；只需要演奏计划时，不必先排版。
-
-例如 `1 @br() 2 @page() 3`，以四分音符为 1 QN：
-
-| 事件 | `1` | `@br()` | `2` | `@page()` | `3` |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 起点 `t` | 0 | 1 | 1 | 2 | 2 |
-| 时长 `T` | 1 | 0 | 1 | 0 | 1 |
-
-换行、换页的时值为零。同一声部连写两次 `@page()`，布局需要读到两次指令。Lowering 保存这些时间列。行号和页号由布局分配，演奏状态和实际秒数由播放计划确定。
+[源码解析](../parser/) 后我们得到了一棵乐谱树。Lowering 负责把这棵树按时间展平，得到一串事件，形成真正的音乐语义，供后续的布局和播放使用。
 
 ## 时间模型
+jpFun 的时间模型就和编曲软件一样，一个曲子有多个音轨（Track），每个音轨内有互不重合的音乐事件，每个事件有自己的开始时间 `t` 和时长 `T`，所有轨道共享一个时间轴。
 
-- **Temporal 是事件。** `TemporalNodeBase` 用 `Fraction` 保存 `t` 和 `T`，用 `ast` 指回源码。音符通常占时值，小节线和排版指令可以是零时值。
-- **Column 是对齐单位，不是时间戳。** 并行分支的事件要同时发生且 `mergeKey` 相同才合列。因此，同一时刻可以有多列。
-- **Track 是轨道，不是 y 坐标。** 串行子节点沿用当前轨；并行时，`hostIndex` 指定哪个分支留在宿主轨（默认第一个，`null` 表示全部另取轨道）。同一宿主可用 `laneKey` 复用分支轨，排列（含 `samePart`）以首次注册的为准；`samePart` 让分支与宿主同属一个分部（`Track.part`，见[记谱法](../layout/#记谱法)）；每行的纵向位置由布局另算。`parallel` 的 `memberOffset` 指定本次从分组的第几条分支轨开始取（默认 `0`）：例如 `@head` 的三槽各自并行合列，却在同一分组里各取一段轨道。
+![三条轨道归并成五列。A、B 轨分别等待 1/4、1/2 QN，在 t = 2 与 C 轨对齐。三条小节线合成一列，紧接着的三个音符合成下一列。](../../../../assets/lowering.svg)
 
-| `mergeKey` | 何时使用 |
+横着看，每条轨道上音符的宽度表示时长 `T`。竖着看，把**同一刻开始**的事件收进一个时间列（`columns`），实际存储便是时间列的列表。例如 `t = 1/2` 时，B 轨的 `3.` 和 C 轨的 `5` 还在持续，这一列只有 A 轨的 `2/`。
+
+### 从乐谱树到事件流
+以下面的脚本为例：
+```jpfun
+@div({1 2}) 3
+```
+
+parse 后得到如下乐谱结构树：
+```text
+ASTBraceNode
+├── DivNode
+│   └── ASTBraceNode
+│       ├── NoteNode(1)
+│       └── NoteNode(2)
+└── NoteNode(3)
+```
+
+展平后，花括号和 `@div` 这两层嵌套都消失了，只剩三个音符事件：
+
+| 事件 | `1` | `2` | `3` |
+| --- | ---: | ---: | ---: |
+| 开始时间 `t` | 0 | 1/2 | 1 |
+| 时长 `T` | 1/2 | 1/2 | 1 |
+
+每个事件（[`TemporalNodeBase`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/temporal.ts)）都有开始时间 `t`、时长 `T` 和所在轨道 `track`。`t` 和 `T` 都用分数（`Fraction`）表示，以四分音符为单位（1 QN）。`t` 从乐谱开头算起，反复尚未展开（反复的展开由“播放”阶段负责）。
+
+**同一轨道上串行展开的事件首尾相接，互不重叠。** 沿一条轨道（`Track`）展开时，用一个时间游标记录下一个事件从哪里开始。写完一个音，游标就移到 `t + T`。小节线、换行、换页等事件的时长为 0，游标停在原处。例如 `1 @br() 2` 中，`@br()` 和 `2` 都从 `t = 1` 开始。
+
+### 从多条轨道到时间列
+在上例的 `3` 前面加一条小节线，再用 `@stack` 叠一条轨道：
+```jpfun
+@stack(
+  {@div({1 2}) | 3},
+  {4 5 | 6}
+) 7
+```
+
+两条轨道从同一时刻开始，各自计时。第一轨的 `1` 和 `2` 加起来只有 1 QN，而第二轨的 `4` 和 `5` 加起来有 2 QN，导致第一个小节的时长不同。jpFun 用**小节线强制多轨对齐**，即把所有轨道的小节线事件强制安排在未来最近的同一个时刻，这样下一小节就可以同时开始。
+
+上例最终得到 6 列：
+
+| 开始时间 `t` | 0 | 1/2 | 1 | 2 | 2 | 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 第一轨 | `1` | `2` | | `\|` | `3` | `7` |
+| 第二轨 | `4` | | `5` | `\|` | `6` | |
+
+**同一时刻可以有多列。** `t = 2` 时，两条小节线合成一列，两个音符合成下一列。`@stack` 结束后，外层从两轨中**最晚**的结束时刻继续，所以 `7` 从 `t = 3` 开始。
+
+## 对齐算法
+遍历乐谱树时，每条轨道内的事件就已经按书写顺序排好了。剩下的问题是，如何把多条轨道上各自有序的时间列归并成一个有序的列表？在前文对齐思想的指导下，本章将具体介绍多音轨对齐的算法实现。
+
+要做的事很简单：每次试图将所有 track 最前头的事件打包为一组，打包条件是开始时刻相同。于是，[`anchorAlign`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/loweringContext.ts) 设置了一个“打包候选区”，存放每一个轨道的当前列（所以候选区的容量就是轨道数）。为了每次打包都取用最早的事件，需要对事件进行排序，因此实现上直接用一个优先队列（最小堆）作为候选区的存储结构，这样，队首的永远就是剩下事件中最早的那一个事件了。从哪条轨道取走一列，就从哪条轨道补下一列。
+
+实际实现的时候，“候选人”并不是一个个事件，而是“已经对齐好的时间列”。这样的设计允许在多轨对齐时，整列事件可以作为一个整体进行处理。
+
+### 有条件合列的归并
+熟悉算法的朋友肯定看出来了，这不就是“多路归并”算法吗？那有什么必要继续介绍呢？
+
+问题的根源在于有“零时长事件”。“合为一列”的事件，在最终渲染时是横坐标对齐的。零时长使得轨道内同一时刻的事件有多个，但真正应该和其他轨道对齐的事件，很可能排在后面。例如：
+```
+@stack(
+  {1 @tempo(100) 2},
+  {3 4}
+)
+```
+
+如果直接归并，那么 `@tempo(100)` 就会和 `4` 形成一列（时刻都为 1）：
+
+| 开始时间 `t` | 0 | 1 | 1 |
+| --- | --- | --- | --- |
+| 第一轨 | `1` | `tempo` | `2` |
+| 第二轨 | `3` | `4` | |
+
+而实际应该后面的 `2` 与 `4` 合列（时刻同样为 1）：
+
+| 开始时间 `t` | 0 | 1 | 1 |
+| --- | --- | --- | --- |
+| 第一轨 | `1` | `tempo` | `2` |
+| 第二轨 | `3` | | `4` |
+
+因此，“合列”是有条件的，形成列也是有先后顺序的（比如上面 t=1 时，`tempo` 比 `4` 早成列）。解决方法是给事件加一个数字 [`mergeKey`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/temporal.ts)，同时解决两个问题：
+- **哪些可以合列？** 堆里 `t` 和 `mergeKey` 都相同的列可以合并。
+- **同一时刻谁先出堆？** `mergeKey` 小的先出堆。键也相同，就按轨道的书写顺序出堆。
+
+实际使用的 `mergeKey` 以及含义如下：
+
+| `mergeKey` | 事件 |
 | --- | --- |
-| `MERGE_KEY_ANCHOR`（`-Infinity`） | 小节线等同步锚点。先到的分支等待，后续内容整体后移 |
-| `-4`、`-3`、`-2` | 依次为音色、换行或换页、声部名。换行和换页共用一组 |
-| 未指定，取 `order / (Number.MAX_SAFE_INTEGER + 1)` | 每个事件在 `[0, 1)` 内获得唯一键，按创建顺序独占一列，如谱头各槽的边界 |
+| `MERGE_KEY_ANCHOR`（`-Infinity`） | 小节线等同步锚点 |
+| `-4`、`-3`、`-2` | 依次为音色、换行或换页、声部名。换行和换页共用一个键 |
+| 未指定，按创建顺序分配 `[0, 1)` 内的唯一值 | 各自独占一列，如谱头各槽的边界 |
 | `1` 到 `5` | 文字、普通符号、速度、调号、拍号各自合列 |
-| `MERGE_KEY_FLOW`（`6`） | 声明了 `onVisit` 或 `playbackMarks` 的符号，如 D.C.、Fine、Segno |
-| `MERGE_KEY_INSERTION`（`7`） | 整小节休止，在拍号生效后确定时值，同列只插入一次 |
-| `MERGE_KEY_DEFAULT`（`Infinity`） | 音符、普通休止符和增时线按起拍对齐 |
+| `MERGE_KEY_FLOW`（`6`） | D.C.、Fine、Segno 等控制反复和跳转的符号 |
+| `MERGE_KEY_INSERTION`（`7`） | 整小节休止，排在拍号之后 |
+| `MERGE_KEY_DEFAULT`（`Infinity`） | 音符、普通休止符和增时线 |
 
-归并只比较各分支当前的队首。同刻键值小的先出队，同一分支内保持书写顺序。自定义事件可直接复用 `temporal.ts` 的共享键，独占列的 `[0, 1)` 区间由引擎分配。
+`tempo` 的 `mergeKey` 是 3，小于音符 `4` 的 `Infinity`，因此先出队成列。
 
-锚点只对齐**当前并行子树**。例如两个分支分别在第 2 拍和第 3 拍遇到对应小节线，两条小节线在第 3 拍会合；整个并行段结束后，外层序列从最晚的分支末尾继续。
+### 归并与小节线对齐
+小节线比较特殊。各轨道的小节线即使开始时间不同，也要合成一列。怎么让先到小节线的轨道等一等？**把小节线取出来，暂时不给这条轨道补下一列。** 等到堆空了，每条轨道就要么停在小节线处，要么已经结束了。
 
-## 输出契约
+```text
+每条轨道的第一列入堆，累计等待时间初始为 0
 
-| `LoweringResult` 字段 | 用途 |
+只要堆里还有列，或者还有小节线在等：
+    如果堆空了：
+        对齐时刻 = max(暂存的小节线的 t，已结束轨道的终点)
+        对每条等待的轨道：
+            累计等待时间 += 对齐时刻 - 这条轨道的小节线的 t
+        把暂存的小节线合成一列，在对齐时刻输出
+        从刚才等待的轨道各补一列
+        清空暂存区
+    否则，如果堆顶是小节线：
+        取出这条小节线，暂存起来
+    否则：
+        取出堆顶，再依次取出与它的 t 和 mergeKey 都相同的列
+        把取出的列合成一列输出
+        从刚才取过的轨道各补一列
+```
+
+每次补下一列时，给它的 `t` 加上这条轨道累计的等待时间，这样小节线后面的事件就都跟着后移了。
+
+## 处理流程与 hook
+[`LoweringContext.lowerDocument`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/loweringContext.ts) 先递归展开 AST，再按归并后的列固化时间状态，最后执行本轮登记的收尾回调。
+
+```mermaid
+flowchart TD
+    AST["AST"] --> Enter
+    subgraph Walk["trackedEvents · 每个 AST 节点"]
+        Enter["loweringEnter<br/>可开启分组"] --> Before["appendEvents<br/>建立索引<br/>onTemporal<br/>推进游标"]
+        Before --> Model["timeFlowModel"]
+        Model -->|sequence| Seq["共用游标<br/>依次展开子节点"]
+        Model -->|parallel| Par["各用一个游标<br/>分别展开子节点"]
+        Par --> Merge["anchorAlign<br/>归并与对齐"]
+        Model -->|null| Exit["loweringExit<br/>可结束分组"]
+        Seq --> Exit
+        Merge --> Exit
+        Exit --> After["appendEvents<br/>追加返回的事件"]
+        Enter -.-> Attach["addAttachment<br/>通知分组<br/>onAttachment"]
+        Exit -.-> Attach
+    end
+    After -->|根节点展开完毕| State["solidifyColumns<br/>逐列访问事件<br/>state.visit<br/>onTimeState"]
+    State --> Final["按 order 执行<br/>deferFinalize<br/>登记的收尾回调"]
+    Final --> Result["LoweringResult"]
+```
+
+### 展开 AST
+[`ASTNodeBase`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/ASTtypes.ts) 提供三个 hook。进入和离开节点时都可以返回一串事件，默认返回空数组。
+
+| hook | 作用 | 例子 |
+| --- | --- | --- |
+| `loweringEnter(ctx, track)` | 在子节点之前产生事件，或开始收集子树的内容 | `@note` 返回音符事件，`@div` 开启减时分组 |
+| `timeFlowModel(ctx)` | 决定如何展开子节点。默认按 `sequence` 串行展开，`parallel` 并行展开，`null` 跳过自动展开 | [`@stack`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/stack/index.ts) 和 `@voices` 并行展开，`@up` 在入口自行展开成员并返回宿主事件 |
+| `loweringExit(ctx, track, timeOffset)` | 子节点处理完后结束分组、调整时间或追加事件 | [`@tuplet`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/tuplet/index.ts) 同步缩放组内事件的 `t`、`T` 和结束游标 `timeOffset`，`@head` 的各槽在末尾追加边界 |
+
+`parallel` 还要声明[分轨方式](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/track.ts)。`hostIndex` 指定哪个分支留在当前轨道，默认是第一个。时间模型的例子中，`@stack` 的第一轨就是外层 `7` 所在的轨道，第二轨与它同属一个[分部](../layout/#记谱法)（`samePart: true`）。`@voices` 指定 `hostIndex: null`，所有分支都另取轨道。
+
+同一宿主上，`laneKey` 相同的并行节点复用同一组分支轨，排列方式和分部归属以首次注册为准。`memberOffset` 指定从组内第几条分支轨开始取，默认是 0。例如 `@head` 的左、中、右三槽各自归并，在同一组里各取一段轨道。
+
+### 观察事件与附件
+每追加一个事件，`appendEvents` 先补齐来源 `ast`、轨道 `track` 和创建序号 `order`，建立从 AST 到事件的索引，再依次通知文档级观察者和由内到外的活动分组。**所有 `onTemporal` 都在推进游标之前执行。** 开头的例子里，`@div` 在这里把 `1` 的时长改成 1/2，`2` 自然就从 `t = 1/2` 开始。
+
+| 接口 | 作用 | 例子 |
+| --- | --- | --- |
+| `ctx.useTemporalObserver(factory)` | 同一轮 Lowering 中，相同的工厂函数共用一个观察者，从登记起接收事件 | [连音线括号](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/tie/sugar.ts)按轨道和作用域配对，收集括号内的端点 |
+| `ctx.beginLoweringGroup`、`ctx.endLoweringGroup` | 成对开启、结束 `LoweringGroup`，组内用 `onTemporal` 观察事件 | [`@div`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts) 减时，`@dot` 延长时值 |
+| `ctx.getTemporalNodes(ast)` | 查找这个 AST 节点自己已经产生的事件 | `@tie` 根据标签查找连音线端点 |
+| `ctx.addAttachment(attachment)` | 登记不推进时间的附件，立即通知分组的 `onAttachment` | [`@box`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/box/index.ts) 收集框内的事件和附件，结束分组后再登记自己的外框 |
+| `ctx.isolateFromLoweringGroups(run, expose?)` | 隔离内部事件和附件，让外层分组只看到宿主事件 | [`@up`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/up/index.ts) 分别展开各行，折叠成一个事件，歌词只占一个位置 |
+
+`expose(attachment)` 可以指定哪些附件传给外层。返回一组事件时，覆盖这些事件的外层分组也会收到该附件。返回 `undefined` 则止于当前作用域。
+
+### 固化时间状态与收尾
+展开 AST 时，各分支先后处理。例如上面的 `@stack` 会先展开完整的第一轨，再展开第二轨。拍号可能写在另一轨，整小节休止要占多久，得等归并之后按列读谱才能知道。
+
+| 接口 | 作用 | 例子 |
+| --- | --- | --- |
+| `event.onTimeState(state)` | 读写当前的调性、变音记忆和小节时长，可返回要插入的时长 | `@meter` 写入 `state.meter`，[`@rest`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/rest/index.ts) 据此计算时值，`@note` 确定音高 |
+| `state.visit(member)` | 按读谱顺序访问折叠成员，调用成员的 `onTimeState` | `@up` 和 `@grace` 访问各成员，按需传出插入时长 |
+| `ctx.deferFinalize(fn, order)` | 展开时登记回调，所有列固化后按 `order` 从小到大执行。同一函数只执行一次，取最小的 `order`，默认 0 | `@grace` 分配借时，`@rest(3)` 补两条不可见的小节线，`@meter` 再检查每小节是否满拍 |
+
+`state.keySignature` 保存调性，`state.accidentals` 按 `track.voiceRoot` 记录小节内的变音，每列结束时统一结算。`onTimeState` 返回的非负 `Fraction` 表示要把后续列推迟多久。**同一列只取最大的插入时长。**
+
+```jpfun
+@stack(
+  {@rest(1) |},
+  {@meter(4,4) @rest(1) |}
+)
+```
+
+这里拍号写在第二轨。拍号的 `mergeKey` 为 5，整小节休止的为 7，所以先处理拍号。两轨的 `@rest(1)` 各返回 4 QN，小节线只推迟 4 QN。
+
+### Lowering 的结果
+[`LoweringResult`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/types.ts) 提供两种遍历方式。看不同轨道的事件如何对齐，用 `columns`。要逐个访问事件，包括折叠成员，用 `timeOrder`。
+
+| 字段 | 用途 |
 | --- | --- |
 | `columns`、`duration` | 归并后的时间列、反复展开前的谱面总时长 |
-| `timeOrder` | 含折叠成员，按最终起点排列，同刻保留读谱顺序 |
-| `forks` | 记录各节点前分出的新轨，播放编译据此确定继承父轨状态的时刻 |
+| `timeOrder` | 按最终起点排列的事件，同刻保留读谱顺序 |
 | `rootTrack`、`tracks` | 轨道树的根，以及按首次承载事件的顺序收集的轨道 |
-| `astToTemporal` | AST 到本轮事件的一对多索引，用于解析标签端点和编辑器定位 |
-| `attachments` | 不推进时间的关系或声明；布局和播放各按自己支持的接口消费 |
+| `forks` | 记录在哪个事件前分出了哪些新轨，播放编译据此确定继承父轨状态的时刻 |
+| `astToTemporal` | AST 到本轮事件的一对多索引，供关系函数和编辑器定位 |
+| `attachments` | 布局和播放需要的关系或声明 |
 | `diagnostics` | 与解析器共享的诊断数组 |
 
-折叠成员仍可作为关系端点。`node.rootHost` 指向占据全局列的宿主。例如后倚音与宿主同列，`node.t` 在借时后落到宿主区间末段，`node.playDuration` 记录分到的发声时长。谱面行在布局完成后用 `layout.lineOf(node)` 查询。
+例如后倚音折叠在宿主内，通过成员的 `rootHost` 可以找到占据全局列的宿主。分配借时后，后倚音的 `t` 落在宿主区间末段，`playDuration` 记录分到的发声时长。
 
-## 处理流程
-
-1. **展开 AST。** 每个节点依次执行 `loweringEnter` → `timeFlowModel` → `loweringExit`。新事件补齐来源、轨道和创建顺序，加入索引，再交给活动分组修改，最后推进时间游标。
-2. **归并分支。** `sequence` 共用一个游标；`parallel` 从同一起点分别计时，在当前子树内合列、对齐锚点；返回 `null` 则不自动展开子节点。
-3. **确定音高与时值。** 引擎按记谱列调用 `onTimeState(state)`。节点可根据拍号确定时值，访问折叠成员，或返回非负 `Fraction` 插入时长。同列取最大偏移，只推迟后续列一次。
-4. **执行收尾回调。** `ctx.deferFinalize(fn, order)` 按函数引用去重，按 `order` 升序执行。倚音分配借时，`@rest(3)` 补两个不可见小节边界，`@meter` 再做满拍校验。
-
-## 函数接入
-
-| 要实现的行为 | 接入位置 | 参考实现 |
-| --- | --- | --- |
-| 产生有时值或零时值的事件 | 从 `loweringEnter` 或 `loweringExit` 返回 Temporal | `note`、`br` |
-| 修饰一段内容，不自己占列 | 用 `LoweringGroup` 观察组内事件或附件 | [`div`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/div/index.ts)、`dot`、`box` |
-| 并行展开，或把成员折叠成一个宿主 | 声明 `parallel` 分轨策略，或自行展开并隔离内层分组 | [`stack`](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/functions/stack/index.ts)、`voices`、`grace` |
-| 建立关系或读取最终时间流 | `addAttachment` 登记关系；只有依赖最终时序才用 `deferFinalize` | `tie`、`meter` |
-| 按记谱列处理音高、时值或折叠成员 | 实现 `onTimeState(state)` | `note`、`meter`、`up`、`grace`、`rest` |
-| 登记跨节点的演奏状态编辑 | 用 `ctx.addAttachment` 登记带 `playbackSetup` 的附件，在编译播放计划时执行 | `dyn`、`tempoCurve`、`ottava` |
-
-关系函数用 `ctx.getTemporalNodes(ast)` 查询标签对应的事件，自行决定如何选取宿主和判断跨度。例如 `@ottava(a,a)` 覆盖一个音符，`@tempoCurve` 则要等倚音借时确定后，按两个端点的最终起点判断方向和跨度。
-
-`onTimeState` 接收 `TimeState`。`state.meter` 是当前小节时长，`state.keySignature` 是调性，`state.accidentals` 按 `track.voiceRoot` 保存小节内的变音记忆，在每列结束时结算。复合节点按读谱顺序调用 `state.visit(member)`，并按需传递成员返回的插入时长。
-
-`@div({1 2}) 3` 中，`onTemporal` 在游标推进前把前两个音的时值减半，`3` 从 `t = 1 QN` 开始。`@tuplet` 在 `loweringExit` 同步缩放 `t`、`T` 和结束游标 `timeOffset`。
-
-分组通过 `beginLoweringGroup` / `endLoweringGroup` 成对开关，由内到外接收事件。容器先结束自己的分组，再用 `addAttachment` 登记附件。
-
-`isolateFromLoweringGroups(run, expose?)` 让外层只观察宿主事件，默认也隔离附件。`expose(attachment)` 返回一组事件时，覆盖全部事件的外层分组也会收到同一附件。返回 `undefined` 则止于当前作用域。
-
-`@grace` 用 `div` 为可见且有时值的成员加一层减时。`beam` 分声部连梁，跳过显式梁已占用的端点。可见的零时值标记只截断本声部的自动梁。
-
-播放编译按记谱位置调用 `onPlaybackState(state)`，处理速度、拍号、力度、音色和移调。[读写演奏状态](../playback/#读写演奏状态) · [跨节点规划](../playback/#跨节点规划)
-
-函数注册方式见[源码解析](../parser/#函数声明与参数绑定)。[事件展开与归并](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/loweringContext.ts) · [结果类型](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/types.ts) · [轨道与分组策略](https://github.com/madderscientist/jpFun/blob/HEAD/packages/jpfun/src/lowering/track.ts)
+折叠成员也可以作为关系端点。`@tempoCurve` 在展开时登记带 `playbackSetup` 的附件，收尾时根据两个端点借时后的 `t` 判断方向和跨度。到[编译播放计划](../playback/#跨节点规划)时才执行 `playbackSetup`，写入速度变化。
