@@ -4,7 +4,7 @@ import { TemporalNodeBase } from "../functions/temporal.js";
 import { prepareHorizontal, type HorizontalWindow } from "./horizontal.js";
 import { localBounds, offsetOf, placeHost, prepareLayoutHost } from "./host.js";
 import { completeSpringConfig } from "./model.js";
-import { accept, bend, delivered, displace, displacementOf, draw, shiftRegions, type Motion } from "./motion.js";
+import { accept, bend, delivered, displace, displacementOf, draw, translateGeometry, type Motion } from "./motion.js";
 import type { AttachmentPainter, BoundNotation } from "./notation.js";
 import type { PageConfig } from "./page.js";
 import { liftInto, resolveRange } from "./range.js";
@@ -314,7 +314,7 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 const origin = left();
                 return { left: origin + x, right: Math.max(page.marginLeft, origin + right) };
             },
-            regionsOf(dependency) {
+            geometryOf(dependency) {
                 const reader = current!;
                 const binding = bindings.get(dependency);
                 if (!binding) throw outside();
@@ -333,14 +333,14 @@ export function createMeasurement(query: LayoutContext, notation: BoundNotation,
                 if (fragment.order >= reader.order) {
                     throw new Error("Layout attachment reads an attachment measured after it; declare it in reads");
                 }
-                const { regions } = fragment.geometry!;
+                const geometry = fragment.geometry!;
                 // 读者看到它相对自己声明的平移：一同平移时不重复，只有它平移时读者跟上
                 const theirs = offsetOf(dependency), mine = offsetOf(reader.binding.attachment);
                 const dx = theirs.x - mine.x, dy = theirs.y - mine.y;
-                if (lift) return shiftRegions(regions, dx, dy);
+                if (lift) return translateGeometry(geometry, dx, dy);
                 // 它可能随别的锚、相对的平移或它自己的重测移动，读者只能在最终坐标里重测
                 if (moving || dx || dy || fragment.motion?.bent) bend(reader);
-                return shiftRegions(regions, at.left(), at.axisOf(fragment.line, fragment.track));
+                return translateGeometry(geometry, at.left(), at.axisOf(fragment.line, fragment.track));
             },
         };
         const domain: Domain = {

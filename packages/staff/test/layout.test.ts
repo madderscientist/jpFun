@@ -101,7 +101,11 @@ test("行首记号只扣确定已付的距离：之前各列交错伸出、受�
         // 止于记号缝的内框锁定的距离不再算进跨缝外框的间隔
         "@box({@box({@text(MM) @text(MM) @text(MM)},width=60px,padding=0px,stroke=0px) @voices(@voice(4))},width=100px,padding=0px,stroke=0px)",
     ].flatMap(body => [[body, staff], [body, staffOverJianpu]]);
-    cases.push(["@box(@voice({@text(MMMMMMMM) @text(M)},S),width=26px,padding=0px,stroke=0px) 4 2", staffOverJianpu]);
+    cases.push(
+        ["@box(@voice({@key(C#) @meter(4,4)},S),width=26px,padding=0px,stroke=0px) 4 2", staffOverJianpu],
+        ['@box({@key(C#) "("},width=55px,stroke=0px) 1', staffOverJianpu],
+        ['@voice({@box({@key(C#) "(" 1},width=65px,stroke=0px) 2},S)', staffOverJianpu],
+    );
     for (const [body, notation] of cases) {
         const source = `@key(C#) @br() ${body}`;
         const { layout } = compile(source, notation);
@@ -119,6 +123,10 @@ test("定宽框只在跨过行首记号时计入其宽度", () => {
     compile("@box(@voice(@key(C#),S),width=40px) 1 2");
     const edge = prefixOf("@box({@key(C#) @meter(4,4)},width=50px) 1 2", staffOverJianpu);
     ok(near(edge.frame.w, 51) && edge.end <= edge.noteX + 1e-6);
+    const narrow = "@key(C#) @br() @box(@voice({@text(MMMMMMMM) @text(M)},S),width=26px,padding=0px,stroke=0px) 4 2";
+    for (const notation of [staff, staffOverJianpu]) {
+        throws(() => compile(narrow, notation), error => error instanceof CompilationError && error.cause.code === "E_BOX_WIDTH_TOO_SMALL");
+    }
 });
 
 test("和弦的音符落在各自的符头上，含折叠体并入其中倚音、琶音与和弦的音", () => {
@@ -338,6 +346,43 @@ test("简线谱对照保留简谱文字，各分部的五线谱避让所有主�
             const box = getLayoutBounds(host);
             ok(regions.every(r => r.x + r.w <= box.x + 1e-6 || box.x + box.w <= r.x + 1e-6
                 || r.y + r.h <= box.y + 1e-6 || box.y + box.h <= r.y + 1e-6), source);
+        }
+    }
+});
+
+test("简线谱对照：行内文字在谱表中线与简谱同列，行首文字让开谱号", () => {
+    const { layout } = compile('N: { "(" A4. @text(solo,align=center) C#4/ ")" F#4 | }', staffOverJianpu);
+    const [lines, prefix] = firstRegions(layout, "staff");
+    const text = commands(layout).filter(c => c.kind === "text");
+    for (const label of ["(", "solo", ")"]) {
+        const hits = text.filter(c => c.text === label);
+        ok(hits.length === 2 && near(hits[0].x, hits[1].x));
+        ok(hits[0].x >= prefix.x + prefix.w - 1e-6 && hits[0].y > lines.y && hits[0].y < lines.y + lines.h);
+    }
+    const other = compile('1 ^ "上" 2 @br() "独白"', staffOverJianpu);
+    deepStrictEqual(texts(other.layout).filter(t => t === "上" || t === "独白"), ["上", "独白"]);
+});
+
+test("简线谱对照：渐强渐弱沿用简谱各段的开口和横坐标，在谱表上方或下方避让", () => {
+    for (const [args, up] of [["24", false], ["-24,side=up", true]] as const) {
+        const source = `1@a 2 @br() 3 4 @br() 5 6@b @adjust(@dyn(a,b,${args},left=4px,right=8px),dx=2px)`;
+        const { layout } = compile(source, staffOverJianpu);
+        const staff = firstRegions(layout, "staff"), dyn = firstRegions(layout, "dyn");
+        // 五线谱在背景层，简谱的楔形在前景层
+        const lines = commands(layout).filter(c => c.kind === "line");
+        const jianpu = lines.slice(dyn.length * 2);
+        ok(dyn.length === 3 && lines.length === 12);
+        for (const [i, box] of dyn.entries()) {
+            const ink = staff.filter(r => r.line === box.line);
+            const wedge = ink.pop()!;
+            ok(near(wedge.x, box.x) && near(wedge.w, box.w) && near(wedge.h, box.h));
+            ok(ink.every(r => r.x + r.w <= wedge.x || wedge.x + wedge.w <= r.x
+                || (up ? wedge.y + wedge.h < r.y : wedge.y > r.y + r.h)));
+            for (const j of [2 * i, 2 * i + 1]) {
+                const a = lines[j], b = jianpu[j];
+                ok(near(a.x1, b.x1) && near(a.x2, b.x2));
+                ok(near(a.y1 - b.y1, wedge.y - box.y) && near(a.y2 - b.y2, wedge.y - box.y));
+            }
         }
     }
 });

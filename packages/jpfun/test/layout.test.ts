@@ -19,7 +19,7 @@ import type { AttachmentPainter, NotationFactory } from "../src/layout/notation.
 import { MERGE_KEY_ANCHOR, sizeOf, type TemporalNodeBase } from "../src/functions/temporal.js";
 import { compileScore } from "../src/pipeline.js";
 import {
-    anchorX, assert, assertNear, axisY, countMeasurements, emptyGeometry, expectCompileError, firstRegion,
+    anchorX, assert, assertNear, attachmentCommands, axisY, countMeasurements, emptyGeometry, expectCompileError, firstRegion,
     layoutContext, layoutOf, lower, nearly, probe, proportionalSolver, recordCommands, regionsOf,
 } from "./helpers.js";
 
@@ -137,7 +137,7 @@ test("附件按框架由内向外只测一次：交叉归属、跨行与嵌套�
     // 依赖在本行框架更大的附件而不在 reads 里声明时报错：它要等外层框架测量
     const boxed = lower("@stack(2,3) @box(@stack(2,3))");
     const box = boxed.attachments.filter(isLayoutAttachment).find(attachment => attachment.kind === "box")!;
-    boxed.attachments.unshift(probe({ endPoints: [visibleNodes(boxed)[0]] }, context => context.regionsOf(box)));
+    boxed.attachments.unshift(probe({ endPoints: [visibleNodes(boxed)[0]] }, context => context.geometryOf(box)));
     throws(() => layoutDocument(boxed, layoutContext), /outside its frame/);
 });
 
@@ -201,7 +201,7 @@ test("兄弟子域无论先后都要声明依赖，声明后读者归外层", ()
         };
         const copy: LayoutAttachment = {
             layer: "foreground", endPoints: to.graces,
-            createGeometry: ctx => ({ regions: ctx.regionsOf(dot)!, paint() {} }),
+            createGeometry: ctx => ctx.geometryOf(dot)!,
         };
         lowered.attachments.push(dot, copy);
         throws(() => layoutDocument(lowered, layoutContext), /outside its frame/);
@@ -669,7 +669,7 @@ test("附件依赖：互相读取或读取后测的附件抛错，声明后按�
         const proxy: LayoutAttachment = {
             layer: "foreground",
             reads: lines => [wholeLine ? lines[0] : tie.endPoints![0]],
-            createGeometry: context => ({ regions: context.regionsOf(tie)!, paint() {} }),
+            createGeometry: context => context.geometryOf(tie)!,
         };
         lowering.attachments.unshift(proxy);
         const run = () => layoutDocument(lowering, layoutContext);
@@ -693,6 +693,23 @@ test("附件依赖：互相读取或读取后测的附件抛错，声明后按�
     }));
     layoutDocument(lowering, layoutContext);
     assertNear(offset, -100, "整行查询要计入版心外单独申报的占用");
+});
+
+test("geometryOf 复用绘制区域和画法，副本按自己的区域占位", () => {
+    const layout = layoutWithAttachments("1", lowering => {
+        const original: LayoutAttachment = {
+            layer: "foreground", endPoints: visibleNodes(lowering),
+            createGeometry: () => ({
+                regions: [{ x: 40, y: -100, w: 5, h: 5 }], occupancy: [],
+                paint(painter) { painter.drawRect(40, -100, 5, 5); },
+            }),
+        };
+        return [original, { layer: "foreground", reads: () => [original], createGeometry: ctx => ctx.geometryOf(original)! }];
+    });
+    const [original, copy] = layout.attachments;
+    deepStrictEqual(copy.regions, original.regions);
+    deepStrictEqual(attachmentCommands(copy), attachmentCommands(original));
+    assertNear(copy.regions[0].y, layout.pages[0].config.marginTop);
 });
 
 test("行结构取自定尺寸时的主体：空槽从所在分组开始", () => {
@@ -828,7 +845,7 @@ test("跨域读取只按实段投影：读到的附件在这一行没有段，�
                 const reader: LayoutAttachment = {
                     layer: "foreground", reads: () => [tie],
                     createGeometry(context) {
-                        seen.push(context.regionsOf(tie)?.length);
+                        seen.push(context.geometryOf(tie)?.regions.length);
                         return pointGeometry();
                     },
                 };
@@ -996,7 +1013,7 @@ test("查询没有视图的谱面行、读没登记的附件或框架外的轨�
         rowOf: (ctx, track, line) => ctx.rowOf(track, line),
         lineSpan: (ctx, track, line) => ctx.lineSpan(line, track),
         pageOfLine: (ctx, _track, line) => ctx.pageOfLine(line),
-        regionsOf: ctx => ctx.regionsOf(probe({})),
+        geometryOf: ctx => ctx.geometryOf(probe({})),
         getRangeExtents: ctx => ctx.getRangeExtents({ left: 1, right: 1 }, new Track()),
     };
     for (const [name, query] of Object.entries(queries)) {

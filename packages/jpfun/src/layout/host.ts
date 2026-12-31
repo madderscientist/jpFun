@@ -199,7 +199,7 @@ export function getContentBounds(context: AttachmentLayoutContext, content: Lowe
     }
     for (const attachment of content.attachments) {
         // 不画或不在这一行的关系没有区域；会画却越出本域的，框随它交给外层测量（它在 reads 里）
-        if (isLayoutAttachment(attachment)) boxes.push(...context.regionsOf(attachment) ?? []);
+        if (isLayoutAttachment(attachment)) boxes.push(...context.geometryOf(attachment)?.regions ?? []);
     }
     return enclose(boxes);
 }

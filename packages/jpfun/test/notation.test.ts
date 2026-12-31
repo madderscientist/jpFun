@@ -289,7 +289,7 @@ test("读取同一框架里后登记的附件时就地提前测量：调用者�
         attachments: [{
             kind: "staff", layer: "background", reads: () => [tie],
             createGeometry(context) {
-                const [arc] = context.regionsOf(tie)!;
+                const [arc] = context.geometryOf(tie)!.regions;
                 const { track } = tie.endPoints![0];
                 const top = context.getRangeExtents({ left: arc.x, right: arc.x + arc.w }, track)!.top;
                 assertNear(top, arc.y, "范围查询应包含提前测量的连音线");
@@ -316,7 +316,7 @@ test("同一框架里记谱法附件先于文档附件测量；画法可去掉�
         host: node => node.kind === "note" ? { prepareLayout: bareSquare } : undefined,
         relation: attachment => attachment.kind === "tie" ? {
             createGeometry(context) {
-                seen = context.regionsOf(staff);
+                seen = context.geometryOf(staff)?.regions;
                 return emptyGeometry();
             },
         } : undefined,

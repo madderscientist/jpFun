@@ -8,6 +8,7 @@ import {
     type LineView,
     type LayoutAttachment,
     type LayoutHost,
+    type LayoutRange,
     type LayoutRegion,
     type TemporalNodeBase,
     type Track,
@@ -22,39 +23,36 @@ const BEAM_STEP = BEAM + beamSpacing;
 /** 单独一个音的短连梁长度 */
 const BEAMLET = 1.1;
 
-/** 墨迹的落点：x 是锚点，y 是所在谱表的中线，均为像素 */
-export interface Placed { readonly ink: Ink; readonly x: number; readonly y: number; readonly space: number }
+/** 落位只需边界与画法，连梁和连音线还需要刻印节点的符头与符干 */
+type Mark = Pick<Ink, "left" | "right" | "top" | "bottom" | "paint">;
+/** 墨迹的落点：x、y 为局部原点的像素坐标，space 是局部单位对应的像素数 */
+export interface Placed<T extends Mark = Mark> { readonly ink: T; readonly x: number; readonly y: number; readonly space: number }
 /** 横坐标为像素，纵坐标为相对中线的间距 */
 interface Point { x: number; y: number }
 
 /** 五线谱墨迹画在哪里：谱面元素自己的主体上，或叠在简谱上方的谱表里 */
 export interface Placement {
     /** 刻印节点（StaffModel.items 的键）的墨迹与落点 */
-    place(node: TemporalNodeBase, context: AttachmentLayoutContext): Placed;
+    place(node: TemporalNodeBase, context: AttachmentLayoutContext): Placed<Ink>;
     /** 谱表在正在测量的这一行的中线 */
     middle(staff: Staff, context: AttachmentLayoutContext): number;
-    /** 主体是否占着谱表：行首记号让在首个有这样主体的列左侧 */
-    occupies(host: LayoutHost): boolean;
+    /** 主体是否占着谱表，默认谱表所在声部的正文都占着谱表 */
+    occupies?(host: LayoutHost): boolean;
 }
 
-/** 中线在 middle 的一套五线谱的谱线上下沿，含线宽 */
-export function staffLines(staff: Staff, middle: number): Extent {
-    const reach = (2 + LINE / 2) * staff.space;
-    return { top: middle - reach, bottom: middle + reach };
-}
-
-export function geometry(pieces: readonly Placed[]): AttachmentGeometry {
+/** 整体平移同时作用于命中区域和绘制，叠谱时 dy 是谱表中线 */
+export function geometry(pieces: readonly Placed[], dy = 0): AttachmentGeometry {
     const regions: LayoutRegion[] = [];
     for (const { ink, x, y, space } of pieces) {
         if (ink.top > ink.bottom) continue;
         regions.push({
             x: x + ink.left * space,
-            y: y + ink.top * space,
+            y: y + dy + ink.top * space,
             w: (ink.right - ink.left) * space,
             h: (ink.bottom - ink.top) * space,
         });
     }
-    return { regions, paint(painter) { for (const { ink, x, y, space } of pieces) ink.paint(painter, x, y, space); } };
+    return { regions, paint(painter) { for (const { ink, x, y, space } of pieces) ink.paint(painter, x, y + dy, space); } };
 }
 
 const isName = (host: LayoutHost) => host.node instanceof VoiceNameTemporal;
@@ -136,11 +134,6 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
         return { ...first, ink, x: first.x + stems[0].x * space };
     }
 
-    function beams(groups: readonly (readonly TemporalNodeBase[])[], context: AttachmentLayoutContext, out: Placed[] = []) {
-        for (const group of groups) if (context.lineOf(group[0]) === context.line) out.push(beam(group, context));
-        return out;
-    }
-
     // 行首记号在横排前刻好以预留宽度，同时记下行首的声部名；每套谱表的附件共用，每行只刻一次
     const systems = new Map<number, { inks: ReadonlyMap<Staff, Ink>; names: readonly LayoutHost[]; frame?: { start: number; end: number } }>();
     /**
@@ -155,7 +148,7 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
         let start = brace ? brace.box.x + brace.ports["system.left"].x : context.pageOfLine(line).marginLeft;
         if (!brace) for (const { box } of system.names) start = Math.max(start, box.x + box.w);
         let end = start;
-        for (const node of model.lines.get(line) ?? []) {
+        for (const node of model.nodesOn(line)) {
             const { ink, x, space } = place(node, context);
             if (ink.top <= ink.bottom) end = Math.max(end, x + ink.right * space);
         }
@@ -204,10 +197,6 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
         else segment({ x, y: p.y }, { x: end, y: p.y }, middle(model.staffOf(a.track)!, context));
     }
 
-    /** 经过本行的连线 */
-    const touches = (context: AttachmentLayoutContext) =>
-        ({ from, to }: Slur) => context.lineOf(from) <= context.line && context.line <= context.lineOf(to);
-
     function curve(p: Point, q: Point, space: number, above: boolean, height: number) {
         const length = (q.x - p.x) / space;
         if (length <= 0) return;
@@ -218,7 +207,7 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
 
     /** 延音线连接同音的符头，单音背向符干，和弦上半向上、下半向下；分声部时上方声部向上，下方向下，看两端任一 */
     function ties(list: readonly Tie[], context: AttachmentLayoutContext, out: Placed[] = []) {
-        for (const { from, to, heads: tied } of list.filter(touches(context))) {
+        for (const { from, to, heads: tied } of list) {
             const a = place(from, context);
             const b = place(to, context);
             const { space } = a;
@@ -263,7 +252,7 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
         const root = (la < line && lb === line ? to : from).track.voiceRoot;
         const first = line === la ? columnIn(view, from) : 0;
         const last = line === lb ? columnIn(view, to) : Infinity;
-        for (const other of model.lines.get(line) ?? []) {
+        for (const other of model.nodesOn(line)) {
             if (other.track.voiceRoot !== root) continue;
             const column = columnIn(view, other);
             if (column >= 0 && column >= first && column <= last) yield other;
@@ -289,7 +278,7 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
      */
     function slurs(list: readonly Slur[], context: AttachmentLayoutContext, out: Placed[] = []) {
         const { line } = context;
-        for (const slur of list.filter(touches(context))) {
+        for (const slur of list) {
             const { from, to } = slur;
             const first = chordOf(from);
             const last = chordOf(to);
@@ -316,8 +305,37 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
         return out;
     }
 
+    const inBody = (host: LayoutHost) =>
+        host.box.w > 0 && !isName(host) && !model.absorbed.has(host.node) && !!model.staffOf(host.node.track);
+
+    /** 从声部名右沿（或左墙）量到首个占谱列，把缺的宽度补在简谱正文之前 */
+    function reservePrefix(view: LineView, names: number, lead: number, width: number) {
+        const node = (c: number) => view.columns[c][0].node;
+        // 两端紧邻时，跨过这道间隔的框要计入行首记号的全宽
+        if (lead === names + 1) {
+            view.registerHorizontalLayoutHook([node(lead), node(lead)], ({ separate }) => separate(lead, width));
+            return;
+        }
+        // 跨入的定宽框先结算。起点是左墙时，整行的框都可以先结算
+        const range: LayoutRange = names < 0 ? [node(0), node(view.columns.length - 1)] : [node(names), node(lead)];
+        view.registerHorizontalLayoutHook(range, ({ edge, gap, distance, mode, separate }) => {
+            let gapAt = -1;
+            for (let c = lead; c > names; c--) {
+                if (mode(c - 1) === "locked") continue;
+                gapAt = c;
+                if (c === names + 1 || !view.columns[c - 1].some(inBody)) break;
+            }
+            if (gapAt < 0) return;
+            const origin = names < 0 ? gap(0) + Math.max(0, edge(0, "L")) : -Math.max(0, edge(names, "R"));
+            // 同一处的间隔取最大值，算已有空间时扣掉它
+            let room = origin - Math.max(0, edge(lead, "L")) - gap(gapAt);
+            for (let c = Math.max(0, names); c < lead; c++) room += distance(c);
+            separate(gapAt, width - Math.max(0, room));
+        });
+    }
+
     return {
-        beams,
+        beam,
         ties,
         slurs,
         slurReads,
@@ -338,20 +356,10 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
                     inks.set(staff, ink);
                     width = Math.max(width, ink.right * staff.space);
                 }
-                const lead = view.columns.findIndex(column => column.some(occupies));
-                const names = view.columns.findIndex((column, c) => c < lead && column.some(isName));
+                const lead = view.columns.findIndex(column => column.some(occupies ?? inBody));
+                const names = lead > 0 ? view.columns.findIndex((column, c) => c < lead && column.some(isName)) : -1;
                 systems.set(view.index, { inks, names: names < 0 ? [] : view.columns[names].filter(isName) });
-                if (lead < 0) continue;
-                // 记号占的是首谱列之前的空隙：跨过这道空隙的框（含声部名的）把它算进去，从该列开始的框不算。
-                // 空隙只补谱表起点（左墙或声部名右沿）到首谱列内容之间还差的距离：前面的锁都已结算，前面各段按此刻的距离算
-                // （推迟的跨入者之后只会再撑开它们，偏保守）；这一段已有的间隔是别人的要求，不算
-                const { node } = view.columns[lead][0];
-                view.registerHorizontalLayoutHook([node, node], ({ start, edge, gap, distance, separate }) => {
-                    const origin = names < 0 ? Math.max(0, edge(0, "L")) : -Math.max(0, edge(names, "R"));
-                    let room = origin - Math.max(0, edge(start, "L")) - gap(start);
-                    for (let c = Math.max(0, names); c < start; c++) room += distance(c);
-                    separate(start, width - Math.max(0, room));
-                });
+                if (lead >= 0) reservePrefix(view, names, lead, width);
             }
         },
         /** 一套谱表在本行的谱线与行首记号，谱线在前 */
@@ -374,14 +382,12 @@ export function engraving(model: StaffModel, { place, middle, occupies }: Placem
  * 连梁与连音线沿用简谱附件的身份与测量顺序，只换画法；跨小节或跨行拆出的延音线由记谱法自己的附件绘制
  */
 export function staffRelations(model: StaffModel) {
-    const { beams, ties, slurs, slurReads, prefixes, staves } = engraving(model, {
+    const { beam, ties, slurs, slurReads, prefixes, staves } = engraving(model, {
         place(node, { hostOf }) {
             const { box, data } = hostOf(node) as LayoutHost<Engraved>;
             return { ink: data.ink, x: box.x + box.anchor, y: box.y + box.visualAxis, space: data.space };
         },
         middle: ({ track }, context) => context.getVisualAxis(track),
-        // 谱表所在的行里，除声部名外有宽度的主体都在谱表上
-        occupies: host => host.box.w > 0 && !isName(host) && !!model.staffOf(host.node.track),
     });
 
     /** 每套谱表的谱线与行首记号贯穿它在各谱面行上所在的行，不随音符平移 */
@@ -407,7 +413,8 @@ export function staffRelations(model: StaffModel) {
         staffExtent(track: Track, context: AttachmentLayoutContext): Extent | undefined {
             const staff = model.staffOn(track, context.line);
             if (!staff || !model.drawsOn(staff, context.lines[context.line])) return undefined;
-            return staffLines(staff, context.getVisualAxis(staff.track));
+            const middle = context.getVisualAxis(staff.track);
+            return { top: middle + staff.extent.top, bottom: middle + staff.extent.bottom };
         },
         relation(attachment: LayoutAttachment): AttachmentPainter | undefined {
             // 端点不全在同一行谱上时仍画简谱
@@ -420,7 +427,11 @@ export function staffRelations(model: StaffModel) {
                     // 沿用简谱连梁收紧相邻弹簧的横排；读的是刻印出的各组，不是简谱连梁的端点
                     prepareHorizontal: attachment.prepareHorizontal?.bind(attachment),
                     reads: () => groups.flat(),
-                    createGeometry: context => geometry(beams(groups, context)),
+                    createGeometry(context) {
+                        const pieces: Placed[] = [];
+                        for (const group of groups) if (context.lineOf(group[0]) === context.line) pieces.push(beam(group, context));
+                        return geometry(pieces);
+                    },
                 };
             }
             // 有一段不连接同一谱表上音符的连音线（如连到休止、文字）整条仍画简谱
@@ -437,7 +448,12 @@ export function staffRelations(model: StaffModel) {
                     for (const slur of slurred ?? []) slurReads(slur, lines, lineOf, out);
                     return out;
                 },
-                createGeometry: context => geometry(slurs(slurred ?? [], context, ties(tied ?? [], context))),
+                createGeometry(context) {
+                    const { line, lineOf } = context;
+                    const here = ({ from, to }: Slur) => lineOf(from) <= line && line <= lineOf(to);
+                    const pieces = ties(tied?.filter(here) ?? [], context);
+                    return geometry(slurs(slurred?.filter(here) ?? [], context, pieces));
+                },
             };
         },
     };

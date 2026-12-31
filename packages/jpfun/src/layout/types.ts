@@ -189,8 +189,8 @@ export interface AttachmentLayoutContext extends LayoutContext {
      * 纵向取主体内容和此前已测附件的占用，重测沿用初测时的范围
      */
     getRangeExtents(range?: LayoutRange | { left: number; right: number }, track?: Track): Readonly<Extent> | undefined;
-    /** 附件在这一行的区域，不在这一行或记谱法不画时为 undefined；须在 reads 里声明，保证它先测量且在框架之内 */
-    regionsOf(attachment: LayoutAttachment): readonly LayoutRegion[] | undefined;
+    /** 附件在这一行的绘制几何，坐标相对当前框架。须在 reads 里声明，不在这一行或记谱法不画时为 undefined */
+    geometryOf(attachment: LayoutAttachment): Pick<AttachmentGeometry, "regions" | "paint"> | undefined;
     /**
      * 谱面行 line 的横向结构，取后置平移之前的位置：left 是 track 所在行首个占时值主体的左边界（跳过声部名等前缀，空槽取所在分组的，
      * 再没有取全行最早的、末个主体右边界或版心左沿），right 是全行主体的最大右边界（空行取版心右沿）
@@ -325,7 +325,7 @@ export interface AttachmentGeometry {
 /**
  * reads 的一项，决定附件在哪些谱面行上各有一段、各段的框架与锚：
  * - 节点：它所在的行；可见节点是锚
- * - LineView：本谱面行全部在场的轨和谱表。单视觉行按登记顺序测量，调用 regionsOf(other) 时须把 other 也列入读集
+ * - LineView：本谱面行全部在场的轨和谱表。单视觉行按登记顺序测量，调用 geometryOf(other) 时须把 other 也列入读集
  * - 附件：它在各行的几何，先于读者测量；读图不能有环，本轮不画的附件不是读项
  * - { line, track }：这一行的行结构（见 lineSpan），依托 track 所在的行，横向锚定；line 可以是没有视图的省略尾行
  * - { line, track, through: true }：贯穿 track 所在的行（如谱表）：缺席的声部因此在场，两轴都锚定

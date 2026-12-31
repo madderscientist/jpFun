@@ -105,7 +105,7 @@ export interface StaffModel {
     drawsOn(staff: Staff, view: LineView): boolean;
     readonly items: ReadonlyMap<TemporalNodeBase, Item>;
     /** 每行要刻印的节点，即 items 按行分组 */
-    readonly lines: ReadonlyMap<number, readonly TemporalNodeBase[]>;
+    nodesOn(line: number): readonly TemporalNodeBase[];
     readonly prefixes: ReadonlyMap<number, Prefix>;
     /** 并入所在行行首记号的调号与拍号：写在谱表或包着谱表的轨上（如 @voices 之外），它们不再单独画出 */
     readonly absorbed: ReadonlySet<TemporalNodeBase>;
@@ -312,6 +312,18 @@ function separateVoices(spans: Span[]) {
             rest.avoid = rest.avoid === undefined ? edge : up ? Math.max(rest.avoid, edge) : Math.min(rest.avoid, edge);
         }
     }
+}
+
+const EMPTY_LINE: readonly never[] = [];
+
+/** 按绘制顺序收集每行的内容，跨行的关系留在经过的每一行 */
+export function byLine<T>(items: Iterable<T>, start: (item: T) => number, end?: (item: T) => number) {
+    const lines: T[][] = [];
+    for (const item of items) {
+        const first = start(item), last = end?.(item) ?? first;
+        for (let line = first; line <= last; line++) (lines[line] ??= []).push(item);
+    }
+    return (line: number): readonly T[] => lines[line] ?? EMPTY_LINE;
 }
 
 /** 从固化后的时间列投影出五线谱语义：谱表划分只依赖 lowering，时值按本轮的行划分拆分，在排版开始前投影一次 */
@@ -683,8 +695,6 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
         }
     }
 
-    const lines = new Map<number, TemporalNodeBase[]>();
-    for (const node of items.keys()) push(lines, lineOf(node), node);
     return {
         staffOf,
         staves: [...new Set([...items.keys()].map(node => staffOf(node.track)!))],
@@ -694,6 +704,6 @@ export function buildModel(lowering: LoweringResult, lineOf: LineOf): StaffModel
             return staff?.voices.includes(track) && prefixes.has(line) ? staff : undefined;
         },
         drawsOn: (staff, view) => prefixes.has(view.index) && staff.voices.some(voice => view.trackRuns.has(voice)),
-        items, lines, prefixes, absorbed, beams, ties, slurs, partial,
+        items, nodesOn: byLine(items.keys(), lineOf), prefixes, absorbed, beams, ties, slurs, partial,
     };
 }

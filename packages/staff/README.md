@@ -52,7 +52,8 @@ const { layout } = compileScore(source, { notation: staffOverJianpu });
 
 - On systems with a staff, the main voice name moves to the middle staff line. Each staff is one notation attachment. Main noteheads sit over their jianpu numbers, and a multi-measure rest is centered over the jianpu one. Grace groups move outward as needed to clear the chord and each other. Where the staff ink is wider than the jianpu, as with chords carrying several accidentals, the attachment widens the column.
 - On each line, a part's staff goes above its topmost voice row. Layers stack outward from the jianpu: first the jianpu attachments that read only the part's voices, such as boxes, tuplet brackets, ties, slurs, octave lines and dynamics; then the staff, with every piece of ink at least 1.5 staff spaces above the jianpu right under it, including its own ties and slurs; then attachments that read the whole line, such as voltas and bar numbers. The vertical solver makes room for each layer.
-- Beams, ties, slurs, line-start signatures and staff lines are engraved by the same code as `staff`; only the placement of the ink differs. Line-start signatures go before the first column with notes, rests or barlines, so jianpu text at the line start may sit under them.
+- Beams, ties, slurs, line-start signatures and staff lines are engraved by the same code as `staff`. Inline text in its own column also appears on the middle staff line, aligned with the jianpu text below. Line-start signatures go before the first column with notes, rests, barlines or inline text.
+- Each `@dyn` hairpin also appears below the staff, or above it with `side=up`. Each segment shares its horizontal span and opening with the jianpu and clears the staff notation in that span.
 - The factory declares each staff's extent, so the systemic line, the `@voices` bracket and the brace run from the first part's staff to the last part's jianpu row.
 
 ## Glyphs

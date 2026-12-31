@@ -1,6 +1,10 @@
 import {
+    DynAttachment,
     paintRichLine,
+    paintVisual,
     reserveHost,
+    TextNode,
+    TranslatingPainter,
     VoiceNameTemporal,
     type AttachmentLayoutContext,
     type HostPainter,
@@ -8,16 +12,50 @@ import {
     type LayoutHost,
     type LineView,
     type NotationFactory,
+    type Painter,
     type PreparedRichLine,
+    type Rect,
     type TemporalNodeBase,
 } from "jpfun";
 import type { Ink } from "./engrave.js";
-import { buildModel, isFold, isGrace, isWrapper, rootOf, type Staff } from "./model.js";
+import { buildModel, byLine, isFold, isGrace, isWrapper, rootOf, type Slur, type Staff } from "./model.js";
 import { GRACE_GAP, inkOf } from "./painters.js";
-import { engraving, geometry, staffLines, type Placement } from "./relations.js";
+import { engraving, geometry, type Placed, type Placement } from "./relations.js";
 
-/** 谱表墨迹与正下方简谱的最小间隙，以间距为单位 */
-const GAP = 1.5;
+/** 简谱主体与附件已经按像素排好，沿用横坐标和画法，谱外记号避开横向范围内已有的墨迹 */
+function placeMark(
+    pieces: Placed[], staff: Staff, side: "middle" | "up" | "down",
+    box: Rect, paint: (painter: Painter) => void,
+) {
+    let y = -box.h / 2;
+    if (side !== "middle") {
+        const up = side === "up";
+        let edge = up ? staff.extent.top : staff.extent.bottom;
+        for (const piece of pieces) {
+            const { ink, x, space } = piece;
+            if (x + ink.right * space <= box.x || x + ink.left * space >= box.x + box.w) continue;
+            edge = up ? Math.min(edge, piece.y + ink.top * space) : Math.max(edge, piece.y + ink.bottom * space);
+        }
+        const gap = staff.size * 0.1;
+        y = up ? edge - gap - box.h : edge + gap;
+    }
+    const ink: Placed["ink"] = {
+        left: 0, right: box.w, top: 0, bottom: box.h,
+        paint(painter, x, y) { paint(new TranslatingPainter(painter, x - box.x, y - box.y)); },
+    };
+    pieces.push({ ink, x: box.x, y, space: 1 });
+}
+
+/** 谱表中线相对最上方声部轴的高度，每块墨迹与正下方的简谱和附件至少相隔 1.5 个间距 */
+function staffHeight(pieces: readonly Placed[], context: AttachmentLayoutContext, top: number, space: number) {
+    let middle = Infinity;
+    for (const { ink, x, y, space: scale } of pieces) {
+        if (ink.top > ink.bottom) continue;
+        const under = context.getRangeExtents({ left: x + ink.left * scale, right: x + ink.right * scale });
+        middle = Math.min(middle, (under?.top ?? top) - y - ink.bottom * scale);
+    }
+    return middle - top - 1.5 * space;
+}
 
 /** 声部名上移到五线谱绘制时，原主体只保留横向占位与排版好的文本，不再画在简谱行 */
 const voiceNameHolder: HostPainter<PreparedRichLine | null> = {
@@ -40,8 +78,11 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
     const model = buildModel(lowering, lineOf);
     const { staffOf } = model;
     const inks = new Map<TemporalNodeBase, Ink>();
-    // 简谱的列只在刻有谱面元素时占着谱表，调号拍号与文字之类可以与行首记号上下错开
-    const columns = new Set<TemporalNodeBase>();
+    // 独立占列的文字和刻印节点一起占用谱表
+    const columnNodes = lowering.columns.flat();
+    const texts = columnNodes.filter(node => node.ast instanceof TextNode && model.staffOn(node.track, lineOf(node)));
+    const dynamics = lowering.attachments.filter(attachment => attachment instanceof DynAttachment);
+    const columns = new Set(texts);
     const folds = new Map<TemporalNodeBase, TemporalNodeBase>();
     for (const [node, item] of model.items) {
         inks.set(node, inkOf(node, item, staffOf(node.track)!.clef));
@@ -62,7 +103,7 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
         for (let part: TemporalNodeBase | undefined = node; part; part = part.foldedInto) x += graceOffsets.get(part) ?? 0;
         return { ink: inks.get(node)!, x, y: 0, space: staffOf(node.track)!.space };
     };
-    const { beams, ties, slurs, prefixes, staves } = engraving(model, { place, middle: () => 0, occupies: host => columns.has(host.node) });
+    const { beam, ties, slurs, prefixes, staves } = engraving(model, { place, middle: () => 0, occupies: host => columns.has(host.node) });
 
     /** 各套谱表在各行的谱表中线相对最上方声部轴的高度，首次测量时定下 */
     const heights = new Map<Staff, number[]>();
@@ -74,26 +115,37 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
         for (const voice of voicesOn(staff, context.lines[context.line])) top = Math.min(top ?? Infinity, context.getVisualAxis(voice));
         return top;
     };
+    // 按谱表和谱面行取要画的内容，保留各组在原谱中的次序
+    const beamGroups = [...model.beams.values()].flat();
+    const allTies = [...model.ties.values()].flat();
+    const allSlurs = [...model.slurs.values()].flat();
     const overlays = model.staves.map((staff): LayoutAttachment => {
         const on = (node: TemporalNodeBase) => staffOf(node.track) === staff;
+        const linksByLine = <T extends Slur>(list: readonly T[]) => byLine(
+            list.filter(link => on(link.from)), link => lineOf(link.from), link => lineOf(link.to),
+        );
         const nodes = [...inks.keys()].filter(on);
         const containers = [...folds.keys()].filter(node => on(node) && !inks.has(node));
-        const groups = [...model.beams.values()].flat().filter(group => on(group[0]));
-        const tied = [...model.ties.values()].flat().filter(({ from }) => on(from));
-        const slurred = [...model.slurs.values()].flat().filter(({ from }) => on(from));
+        const labels = texts.filter(on);
+        const ramps = dynamics.filter(dyn => on(dyn.endPoints[0]));
+        const textsOn = byLine(labels, lineOf);
+        const rampsOn = byLine(ramps, dyn => lineOf(dyn.endPoints[0]), dyn => lineOf(dyn.endPoints[1]));
+        const beamsOn = byLine(beamGroups.filter(group => on(group[0])), group => lineOf(group[0]));
+        const tiesOn = linksByLine(allTies);
+        const slursOn = linksByLine(allSlurs);
         const measured: number[] = [];
         heights.set(staff, measured);
         return {
             kind: "staff",
             layer: "background",
             endPoints: [...nodes, ...containers],
-            // 每行贯穿谱表所在的行，读刻印节点与在场的每个声部（没有刻印节点的声部读它的首个主体），topOf 因此看得见它们
+            // 读刻印节点、行内文字和力度渐变，每个在场声部再读首个主体，供 topOf 取轴
             reads: lines => [
                 ...lines.flatMap(view => {
                     const voices = voicesOn(staff, view);
                     return voices.length ? [{ line: view.index, track: staff.track, through: true }, ...voices.map(voice => view.trackRuns.get(voice)![0].node)] : [];
                 }),
-                ...nodes,
+                ...nodes, ...labels, ...ramps,
             ],
             // 墨迹比简谱宽时撑开它的列
             reserve(host) {
@@ -126,32 +178,32 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
             },
             prepareHorizontal: prefixes,
             createGeometry(context) {
+                const { line } = context;
                 const top = topOf(staff, context);
                 if (top === undefined) return { regions: [], paint() {} };
                 const pieces = staves(context, staff);
-                for (const node of model.lines.get(context.line) ?? []) if (on(node)) pieces.push(place(node, context));
-                beams(groups, context, pieces);
-                ties(tied, context, pieces);
-                slurs(slurred, context, pieces);
-                // 谱表叠在框架里的全部简谱之上（含 @stack 的分支与先测量的简谱附件），每块墨迹都与正下方的简谱隔开 GAP；
-                // 正下方什么也没有时落在最上方声部的轴上。高度是排版的决定，首次测量时按布局位置取一次，后置平移只移动符头
-                let height = measured[context.line];
-                if (height === undefined) {
-                    let middle = Infinity;
-                    for (const { ink, x, y, space } of pieces) {
-                        if (ink.top > ink.bottom) continue;
-                        const under = context.getRangeExtents({ left: x + ink.left * space, right: x + ink.right * space });
-                        middle = Math.min(middle, (under?.top ?? top) - y - (ink.bottom + GAP) * space);
-                    }
-                    height = measured[context.line] = middle - top;
+                for (const node of model.nodesOn(line)) if (on(node)) pieces.push(place(node, context));
+                for (const node of textsOn(line)) {
+                    const host = context.hostOf(node);
+                    placeMark(pieces, staff, "middle", host.box, painter => paintVisual(painter, host));
                 }
-                return geometry(pieces.map(piece => ({ ...piece, y: piece.y + top + height })));
+                for (const group of beamsOn(line)) pieces.push(beam(group, context));
+                ties(tiesOn(line), context, pieces);
+                slurs(slursOn(line), context, pieces);
+                // 沿用简谱这一段的横向范围和开口，按谱表已有墨迹重新定高度
+                for (const dyn of rampsOn(line)) {
+                    const segment = context.geometryOf(dyn);
+                    if (segment?.regions.length) placeMark(pieces, staff, dyn.ast.side, segment.regions[0], segment.paint);
+                }
+                // 首次测量定下整套谱表的高度，后置平移只移动各自的墨迹
+                const height = measured[line] ??= staffHeight(pieces, context, top, staff.space);
+                return geometry(pieces, top + height);
             },
         };
     });
     // 本行画有五线谱的主轨声部名上移到五线谱垂直居中；纯文字行或 @stack 子轨的名称留在原行
     const movedNames = new Set<VoiceNameTemporal>();
-    for (const node of lowering.columns.flat()) {
+    for (const node of columnNodes) {
         if (!(node instanceof VoiceNameTemporal) || !node.visual || !node.ast.name) continue;
         const line = lineOf(node);
         const staff = model.staffOn(node.track, line);
@@ -165,7 +217,7 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
             reads: () => [node, staffOverlay],
             createGeometry(context) {
                 if (context.line !== line) return { regions: [], paint() {} };
-                const [lines] = context.regionsOf(staffOverlay) ?? [];
+                const lines = context.geometryOf(staffOverlay)?.regions[0];
                 const host = context.hostOf(node) as LayoutHost<PreparedRichLine | null>;
                 const name = host.data;
                 if (!lines || !name) return { regions: [], paint() {} };
@@ -185,10 +237,12 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
         // 谱表这一行画出、高度却还没定，是读者留在了谱表的框架里：首测与重测会看到不同的谱身，直接报错
         staffExtent(track, context) {
             const staff = model.staffOn(track, context.line);
-            if (!staff || !voicesOn(staff, context.lines[context.line]).length) return undefined;
+            if (!staff) return undefined;
+            const top = topOf(staff, context);
+            if (top === undefined) return undefined;
             const height = heights.get(staff)![context.line];
             if (height === undefined) throw new Error("Staff extent is read before its staff is measured; its reads must reach beyond the staff's frame");
-            return { top: staffLines(staff, topOf(staff, context)! + height).top, bottom: context.getVisualAxis(track) + staff.size / 2 };
+            return { top: top + height + staff.extent.top, bottom: context.getVisualAxis(track) + staff.size / 2 };
         },
     };
 };

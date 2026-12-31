@@ -107,7 +107,7 @@ class BarNumberAttachment implements LayoutAttachment {
         // 有连谱号时落在它与谱表上沿之上，否则还要高过最上方声部的首个内容
         let connectorTop = Infinity;
         for (const attachment of this.startsOf(context.lines, context).get(line) ?? []) {
-            for (const region of context.regionsOf(attachment) ?? []) connectorTop = Math.min(connectorTop, region.y);
+            for (const region of context.geometryOf(attachment)?.regions ?? []) connectorTop = Math.min(connectorTop, region.y);
         }
         const y = Math.min(staffTop, connectorTop < Infinity ? connectorTop : ref.box.y) - fontSize * 0.04;
         const region = { x: port ? x - metrics.w / 2 : x - metrics.w, y: y - metrics.baseline, w: metrics.w, h: metrics.baseline };

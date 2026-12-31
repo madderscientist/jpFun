@@ -65,10 +65,6 @@ export function displace(hosts: readonly LayoutHost[]) {
     }
 }
 
-export function shiftRegions(regions: readonly LayoutRegion[], dx: number, dy: number): readonly LayoutRegion[] {
-    return dx || dy ? regions.map(region => shifted(region, dx, dy, region.line)) : regions;
-}
-
 /** 节点连同所在各层复合体（放置时带动成员）声明的平移之和，算到 until 之内 */
 export function displacementOf(node: TemporalNodeBase, until: TemporalNodeBase | undefined): LayoutPoint {
     let x = 0, y = 0;
@@ -92,11 +88,11 @@ function shifted({ x, y, w, h, sourceSpan }: LayoutRegion, dx: number, dy: numbe
     return region;
 }
 
-/** 几何的副本整体平移，区域记下所在的谱面行 */
-function translateGeometry(geometry: AttachmentGeometry, dx: number, dy: number, line: number): AttachmentGeometry {
+/** 只投影绘制几何，原附件的 occupancy 属于它自己的框架。交付时给区域记下所在的谱面行 */
+export function translateGeometry(geometry: AttachmentGeometry, dx: number, dy: number, line?: number): AttachmentGeometry {
+    const moved = dx !== 0 || dy !== 0;
     return {
-        regions: geometry.regions.map(region => shifted(region, dx, dy, line)),
-        // attachment 的绘制大多用闭包保存几何，只能代理 painter
-        paint: dx || dy ? painter => geometry.paint(new TranslatingPainter(painter, dx, dy)) : geometry.paint.bind(geometry),
+        regions: moved || line !== undefined ? geometry.regions.map(region => shifted(region, dx, dy, line ?? region.line)) : geometry.regions,
+        paint: moved ? painter => geometry.paint(new TranslatingPainter(painter, dx, dy)) : geometry.paint.bind(geometry),
     };
 }
