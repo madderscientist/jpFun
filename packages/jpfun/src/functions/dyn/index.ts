@@ -207,7 +207,7 @@ export class DynNode extends ASTFunctionNode {
 
 DynNode satisfies ASTFunctionClass;
 
-export class DynAttachment implements LayoutAttachment {
+class DynAttachment implements LayoutAttachment {
     readonly kind = "dyn";
     readonly layer = "foreground" as const;
     readonly playbackSetup = prepareDynamics;

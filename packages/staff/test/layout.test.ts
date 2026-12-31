@@ -363,26 +363,17 @@ test("简线谱对照：行内文字在谱表中线与简谱同列，行首文�
     deepStrictEqual(texts(other.layout).filter(t => t === "上" || t === "独白"), ["上", "独白"]);
 });
 
-test("简线谱对照：渐强渐弱沿用简谱各段的开口和横坐标，在谱表上方或下方避让", () => {
+test("简线谱对照：跨行渐强渐弱只在简谱侧画一次，遵循指定的上下位置", () => {
     for (const [args, up] of [["24", false], ["-24,side=up", true]] as const) {
         const source = `1@a 2 @br() 3 4 @br() 5 6@b @adjust(@dyn(a,b,${args},left=4px,right=8px),dx=2px)`;
         const { layout } = compile(source, staffOverJianpu);
         const staff = firstRegions(layout, "staff"), dyn = firstRegions(layout, "dyn");
-        // 五线谱在背景层，简谱的楔形在前景层
         const lines = commands(layout).filter(c => c.kind === "line");
-        const jianpu = lines.slice(dyn.length * 2);
-        ok(dyn.length === 3 && lines.length === 12);
-        for (const [i, box] of dyn.entries()) {
-            const ink = staff.filter(r => r.line === box.line);
-            const wedge = ink.pop()!;
-            ok(near(wedge.x, box.x) && near(wedge.w, box.w) && near(wedge.h, box.h));
-            ok(ink.every(r => r.x + r.w <= wedge.x || wedge.x + wedge.w <= r.x
-                || (up ? wedge.y + wedge.h < r.y : wedge.y > r.y + r.h)));
-            for (const j of [2 * i, 2 * i + 1]) {
-                const a = lines[j], b = jianpu[j];
-                ok(near(a.x1, b.x1) && near(a.x2, b.x2));
-                ok(near(a.y1 - b.y1, wedge.y - box.y) && near(a.y2 - b.y2, wedge.y - box.y));
-            }
+        ok(dyn.length === 3 && lines.length === 2 * dyn.length);
+        for (const box of dyn) {
+            const note = layout.hosts.find(host => layout.lineOf(host.node) === box.line && host.node.ast instanceof NoteNode)!.box;
+            ok(up ? box.y + box.h < note.y : box.y > note.y + note.h);
+            ok(staff.every(r => r.line !== box.line || r.y + r.h < box.y));
         }
     }
 });

@@ -1,5 +1,4 @@
 import {
-    DynAttachment,
     paintRichLine,
     paintVisual,
     reserveHost,
@@ -81,7 +80,6 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
     // 独立占列的文字和刻印节点一起占用谱表
     const columnNodes = lowering.columns.flat();
     const texts = columnNodes.filter(node => node.ast instanceof TextNode && model.staffOn(node.track, lineOf(node)));
-    const dynamics = lowering.attachments.filter(attachment => attachment instanceof DynAttachment);
     const columns = new Set(texts);
     const folds = new Map<TemporalNodeBase, TemporalNodeBase>();
     for (const [node, item] of model.items) {
@@ -127,9 +125,7 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
         const nodes = [...inks.keys()].filter(on);
         const containers = [...folds.keys()].filter(node => on(node) && !inks.has(node));
         const labels = texts.filter(on);
-        const ramps = dynamics.filter(dyn => on(dyn.endPoints[0]));
         const textsOn = byLine(labels, lineOf);
-        const rampsOn = byLine(ramps, dyn => lineOf(dyn.endPoints[0]), dyn => lineOf(dyn.endPoints[1]));
         const beamsOn = byLine(beamGroups.filter(group => on(group[0])), group => lineOf(group[0]));
         const tiesOn = linksByLine(allTies);
         const slursOn = linksByLine(allSlurs);
@@ -139,13 +135,13 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
             kind: "staff",
             layer: "background",
             endPoints: [...nodes, ...containers],
-            // 读刻印节点、行内文字和力度渐变，每个在场声部再读首个主体，供 topOf 取轴
+            // 读刻印节点和行内文字，每个在场声部再读首个主体，供 topOf 取轴
             reads: lines => [
                 ...lines.flatMap(view => {
                     const voices = voicesOn(staff, view);
                     return voices.length ? [{ line: view.index, track: staff.track, through: true }, ...voices.map(voice => view.trackRuns.get(voice)![0].node)] : [];
                 }),
-                ...nodes, ...labels, ...ramps,
+                ...nodes, ...labels,
             ],
             // 墨迹比简谱宽时撑开它的列
             reserve(host) {
@@ -190,11 +186,6 @@ export const staffOverJianpu: NotationFactory = (lowering, { lineOf }) => {
                 for (const group of beamsOn(line)) pieces.push(beam(group, context));
                 ties(tiesOn(line), context, pieces);
                 slurs(slursOn(line), context, pieces);
-                // 沿用简谱这一段的横向范围和开口，按谱表已有墨迹重新定高度
-                for (const dyn of rampsOn(line)) {
-                    const segment = context.geometryOf(dyn);
-                    if (segment?.regions.length) placeMark(pieces, staff, dyn.ast.side, segment.regions[0], segment.paint);
-                }
                 // 首次测量定下整套谱表的高度，后置平移只移动各自的墨迹
                 const height = measured[line] ??= staffHeight(pieces, context, top, staff.space);
                 return geometry(pieces, top + height);
