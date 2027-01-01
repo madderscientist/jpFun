@@ -241,6 +241,12 @@ button:focus-visible, [tabindex]:focus-visible {
 .setting-option { display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer; }
 .setting-option input { margin: 0; accent-color: var(--accent); }
 .setting-option small { margin-left: auto; color: var(--muted); font-size: 10px; }
+.shortcuts { width: 100%; border-collapse: collapse; font-size: 11px; }
+.shortcuts th, .shortcuts td { padding: 5px 0; border-bottom: 1px solid var(--line-subtle); }
+.shortcuts th { text-align: left; font-weight: 400; }
+.shortcuts th[scope=rowgroup] { padding-top: 16px; font-weight: 600; }
+.shortcuts td { padding-left: 8px; text-align: right; color: var(--muted); }
+.shortcuts kbd { color: var(--ink); font: 11px "Cascadia Mono", "SFMono-Regular", Consolas, monospace; white-space: nowrap; }
 .source-size { color: var(--muted); font-family: "Cascadia Mono", monospace; font-size: 10px; white-space: nowrap; }
 .docs-link {
     display: inline-flex;

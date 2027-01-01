@@ -19,6 +19,53 @@ function isLeftTab(value: string | null | undefined): value is LeftTab {
     return value === "source" || value === "playback" || value === "visual" || value === "settings";
 }
 
+function renderShortcuts(table: HTMLTableElement) {
+    const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+    const mod = mac ? "⌘+" : "Ctrl+";
+    const alt = mac ? "Option+" : "Alt+";
+    const docKey = mod + ".";
+    const row = (action: string, ...keys: string[]) =>
+        `<tr><th scope="row">${action}</th><td>${keys.map(key => `<kbd>${key}</kbd>`).join(" / ")}</td></tr>`;
+
+    requiredElement("#docKey").textContent = docKey;
+    table.innerHTML = `
+        <tbody>
+            ${row("保存曲谱", mod + "S")}
+            ${row("撤销 / 重做", mod + "Z", mac ? "⌘+Shift+Z" : "Ctrl+Y")}
+            ${row("缩放预览", "Ctrl+滚轮")}
+        </tbody>
+        <tbody>
+            <tr><th scope="rowgroup" colspan="2">源码编辑</th></tr>
+            ${row("查看光标处的函数文档", docKey)}
+            ${row("关闭文档或提示", "Esc")}
+            ${row("触发补全", mac ? "Option+I" : "Ctrl+Space")}
+            ${row("接受补全", "Tab")}
+            ${row("跳转到标签定义", mod + "点击标签")}
+            ${row("重命名标签", "F2")}
+            ${row("立即编译", mod + "Enter")}
+            ${row("切换自动折行", alt + "Z")}
+            ${row("切换行注释", mod + "/")}
+            ${row("查找和替换", mod + "F")}
+            ${row("选中下一个匹配项", mod + "D")}
+            ${row("上移 / 下移一行", alt + "↑", alt + "↓")}
+        </tbody>
+        <tbody>
+            <tr><th scope="rowgroup" colspan="2">交互编辑</th></tr>
+            ${row("音符 / 隐形占位", "1–7", "8")}
+            ${row("节奏音 / 休止符", "9 或 X", "0 或 Z")}
+            ${row("增时线 / 小节线", "-", "|")}
+            ${row("切换减时线", "/")}
+            ${row("切换附点", ".")}
+            ${row("升号 / 降号 / 还原号", "#", "b", "n")}
+            ${row("升八度 / 降八度", "↑", "↓")}
+            ${row("左右移动，按住 Shift 扩选", "←", "→")}
+            ${row("下一空位 / 上一空位", "Tab", "Shift+Tab")}
+            ${row("移到选中项后，再按一次换行", "Enter")}
+            ${row("删除或撤回选取", "Backspace", "Delete")}
+            ${row("取消操作或选中上层", "Esc")}
+        </tbody>`;
+}
+
 export function createWorkspaceController(
     editor: EditorView,
     options?: {
@@ -34,6 +81,7 @@ export function createWorkspaceController(
     const playbackPane = requiredElement<HTMLElement>("#playbackPane");
     const visualPane = requiredElement<HTMLElement>("#visualPane");
     const settingsPane = requiredElement<HTMLElement>("#settingsPane");
+    const shortcuts = requiredElement<HTMLTableElement>(".shortcuts");
     const previewPane = requiredElement<HTMLElement>("#previewPane");
     const problemsPane = requiredElement<HTMLElement>("#problemsPane");
     const previewTools = requiredElement<HTMLElement>("#previewTools");
@@ -68,6 +116,7 @@ export function createWorkspaceController(
         playbackPane.hidden = tab !== "playback";
         visualPane.hidden = tab !== "visual";
         settingsPane.hidden = tab !== "settings";
+        if (tab === "settings" && !shortcuts.rows.length) renderShortcuts(shortcuts);
         sourceSize.hidden = tab !== "source";
         for (const button of leftTabs) button.setAttribute("aria-selected", String(button.dataset.leftTab === tab));
         storeValue("jpfun-left-tab", tab);

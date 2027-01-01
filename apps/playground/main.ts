@@ -54,6 +54,7 @@ const POSSIBLE_SCORE_MIME_TYPES = new Set([
 
 const editorHost = requiredElement<HTMLElement>("#sourceEditor");
 const autoFormat = requiredElement<HTMLInputElement>("#autoFormat");
+const hoverDocs = requiredElement<HTMLInputElement>("#hoverDocs");
 const statusMessage = requiredElement<HTMLElement>("#statusMessage");
 const layoutStats = requiredElement<HTMLElement>("#layoutStats");
 const layoutTime = requiredElement<HTMLElement>("#layoutTime");
@@ -106,6 +107,7 @@ for (const input of [jianpuNotation, staffNotation]) {
 }
 for (const [input, key] of [
     [autoFormat, "jpfun-auto-format"],
+    [hoverDocs, "jpfun-hover-docs"],
     [equalMeasure, "jpfun-equal-measure"],
     [jianpuNotation, "jpfun-jianpu-notation"],
     [staffNotation, "jpfun-staff-notation"],
@@ -122,6 +124,7 @@ const editor = createSourceEditor({
     parent: editorHost,
     doc: loadDraftSource(PLAYGROUND_EXAMPLE),
     isAutoFormatEnabled: () => autoFormat.checked,
+    isHoverEnabled: () => hoverDocs.checked,
     onCompile: compileAndRender,
     onDocChanged(changes) {
         documents.sourceChanged();

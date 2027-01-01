@@ -2,7 +2,7 @@ import { insertCompletionText, pickedCompletion, snippet, startCompletion, type 
 import MarkdownIt from "markdown-it";
 import { insertNewlineAndIndent } from "@codemirror/commands";
 import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type StateCommand } from "@codemirror/state";
-import { activateHover, closeHoverTooltips, Decoration, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type DecorationSet, type Tooltip } from "@codemirror/view";
+import { activateHover, closeHoverTooltip, Decoration, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type DecorationSet, type Tooltip } from "@codemirror/view";
 import { analyzeScoreSyntax, parseGrammar, type ASTNodeBase, type Grammar, type SourceSpan, type SyntaxAnalysis, type SyntaxTokenKind } from "jpfun";
 import { editorFunctions, expandFunction } from "@jpfun/editor-tools/edit";
 import { argumentDoc, completionsAt, functionDefinitions as defByName, functionDoc, functionNodeAt, labelJumpAt as getLabelJump, labelSymbolAt, parameterCompletionEdit, parameterDocAt } from "@jpfun/editor-tools/language";
@@ -153,58 +153,93 @@ function hoverAt(view: EditorView, boundary: number, side: -1 | 1): Tooltip | nu
     return docTooltip(span.start, span.end, functionDoc(node.def), expanded === original ? undefined : expanded);
 }
 
-let locking = false;
-
-const functionHover = hoverTooltip((view, pos, side) => {
-    if (view.plugin(hoverControl)?.suppressed) return null;
-    if (locking) return hoverAt(view, pos, side);
-    // 借 CM 的触发时机与定位，但必须开成 locked 悬浮框：否则鼠标一离开 token 就被 CM 关掉，根本走不进去
-    locking = true;
-    try { activateHover(view, pos, side, { tooltip: functionHover }); } finally { locking = false; }
-    return null;
-}, { hideOnChange: true });
-
-function staysOnHover(view: EditorView, event: MouseEvent) {
+function staysOnHover(view: EditorView, event: MouseEvent, tip: Tooltip) {
     const rect = view.dom.querySelector(".cm-tooltip-hover")?.getBoundingClientRect();
     if (rect && event.x >= rect.left - HOVER_KEEP_MARGIN && event.x <= rect.right + HOVER_KEEP_MARGIN
         && event.y >= rect.top - HOVER_KEEP_MARGIN && event.y <= rect.bottom + HOVER_KEEP_MARGIN) return true;
     const pos = view.posAtCoords(event, false);
-    return view.state.field(functionHover.active).some(tip => pos >= tip.pos && pos <= (tip.end ?? tip.pos));
+    return pos >= tip.pos && pos <= (tip.end ?? tip.pos);
 }
 
-/** 悬浮框的开关时机：点击后不再唤起，离开 token 后延时关闭，好让鼠标有机会走进去 */
-const hoverControl = ViewPlugin.define(view => {
-    const listeners = new AbortController();
-    const signal = listeners.signal;
-    let suppressed = false;
-    let last = { x: 0, y: 0 };
-    let hideTimer = -1;
+export function functionDocs(isHoverEnabled: () => boolean) {
+    const functionHover = hoverTooltip((view, pos, side): Tooltip | null =>
+        view.plugin(control)?.hover(pos, side) ?? null, { hideOnChange: true });
 
-    const cancelHide = () => { window.clearTimeout(hideTimer); hideTimer = -1; };
-    const hide = () => {
-        cancelHide();
-        if (view.state.field(functionHover.active).length) view.dispatch({ effects: closeHoverTooltips });
-    };
+    const control = ViewPlugin.define(view => {
+        const listeners = new AbortController();
+        const { signal } = listeners;
+        let opening: Tooltip | null = null;
+        let pinned = false;
+        let suppressed = false;
+        const last = { x: 0, y: 0 };
+        let hideTimer = -1;
 
-    view.dom.addEventListener("mousedown", () => { suppressed = true; }, { signal });
-    view.dom.addEventListener("mouseleave", hide, { signal });
-    view.dom.addEventListener("mousemove", event => {
-        if (event.x !== last.x || event.y !== last.y) suppressed = false;   // 鼠标真的挪了窝
-        last = { x: event.x, y: event.y };
-        if (!view.state.field(functionHover.active).length || staysOnHover(view, event)) return cancelHide();
-        if (hideTimer < 0) hideTimer = window.setTimeout(() => {
-            hide();
-            // CM 在悬浮框开着时不重算 hover，关掉后得自己补一次，否则停在相邻函数上不出新的
-            const hit = view.posAndSideAtCoords(last);
-            if (hit) activateHover(view, hit.pos, hit.assoc, { tooltip: functionHover });
-        }, HOVER_HIDE_DELAY);
-    }, { signal });
+        const active = () => view.state.field(functionHover.active)[0];
+        const cancelHide = () => {
+            if (hideTimer < 0) return;
+            window.clearTimeout(hideTimer);
+            hideTimer = -1;
+        };
+        const setDoc = (tip: Tooltip | null, manual = false) => {
+            cancelHide();
+            pinned = manual && !!tip;
+            if (manual) suppressed = true;
+            if (!tip) {
+                if (active()) view.dispatch({ effects: closeHoverTooltip(functionHover) });
+                return;
+            }
+            // activateHover 回调 hover 取走文档，锁住浮窗，鼠标才能移进去点「替换」
+            opening = tip;
+            try { activateHover(view, tip.pos, 1, { tooltip: functionHover }); } finally { opening = null; }
+        };
+        const hover = (pos: number, side: -1 | 1): Tooltip | null => {
+            if (opening) return opening;
+            setDoc(!suppressed && isHoverEnabled() ? hoverAt(view, pos, side) : null);
+            return null;
+        };
 
-    return {
-        get suppressed() { return suppressed; },
-        destroy() { cancelHide(); listeners.abort(); },
-    };
-});
+        view.dom.addEventListener("mousedown", () => { suppressed = true; }, { signal });
+        view.dom.addEventListener("mouseleave", () => { if (!pinned) setDoc(null); }, { signal });
+        view.dom.addEventListener("mousemove", event => {
+            const tip = active();
+            const moved = event.x !== last.x || event.y !== last.y;
+            last.x = event.x;
+            last.y = event.y;
+            if (tip && pinned) return;
+            if (moved) suppressed = false;
+            if (!tip || staysOnHover(view, event, tip)) return cancelHide();
+            if (hideTimer >= 0) return;
+            hideTimer = window.setTimeout(() => {
+                // CM 在浮窗开着时不重算悬停，移到相邻函数上时直接换成它的文档
+                hideTimer = -1;
+                if (!active()) return;
+                const hit = view.posAndSideAtCoords(last);
+                if (hit) hover(hit.pos, hit.assoc);
+                else setDoc(null);
+            }, HOVER_HIDE_DELAY);
+        }, { signal });
+
+        return {
+            hover,
+            showAtCursor() {
+                const { head } = view.state.selection.main;
+                setDoc(hoverAt(view, head, 1) ?? hoverAt(view, head, -1), true);
+                return true;
+            },
+            dismiss() {
+                if (!active()) return false;
+                setDoc(null, true);
+                return true;
+            },
+            destroy() { cancelHide(); listeners.abort(); },
+        };
+    });
+
+    return [functionHover, control, keymap.of([
+        { key: "Mod-.", run: view => view.plugin(control)?.showAtCursor() ?? false },
+        { key: "Escape", run: view => view.plugin(control)?.dismiss() ?? false },
+    ])];
+}
 
 const dismissParameter = StateEffect.define<void>();
 
@@ -392,8 +427,6 @@ export const jpFunLanguage = [
     }]),
     sourceField,
     parameterField,
-    functionHover,
-    hoverControl,
     labelLinkField,
     labelLinkControl,
     labelLinkClick,

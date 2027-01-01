@@ -21,7 +21,7 @@ import {
 } from "@codemirror/view";
 import { type Diagnostic, ErrorDiagnostic, type SourceEdit } from "jpfun";
 import type { ScoreChange } from "@jpfun/editor-tools/edit";
-import { insertFormattedNewline, jpFunLanguage, labelJumped, sourceField } from "./jpfun-language.js";
+import { functionDocs, insertFormattedNewline, jpFunLanguage, labelJumped, sourceField } from "./jpfun-language.js";
 
 export interface SourceRange {
     from: number;
@@ -52,6 +52,7 @@ interface SourceEditorOptions {
     parent: HTMLElement;
     doc: string;
     isAutoFormatEnabled: () => boolean;
+    isHoverEnabled: () => boolean;
     onCompile: () => void;
     onDocChanged: (changes: ChangeSet) => void;
     onCursorClick: (position: number) => void;
@@ -238,6 +239,7 @@ export function createSourceEditor(options: SourceEditorOptions): EditorView {
                 crosshairCursor(),
                 highlightActiveLine(),
                 highlightSelectionMatches(),
+                functionDocs(options.isHoverEnabled),
                 jpFunLanguage,
                 selectedWhitespaceField,
                 selectionStatePlugin,
