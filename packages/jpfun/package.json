@@ -1,6 +1,6 @@
 {
   "name": "jpfun",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "A functional numbered musical notation typesetting engine",
   "type": "module",
   "main": "./dist/index.js",
@@ -58,7 +58,7 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^7.1.2"
   }
 }
